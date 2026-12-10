@@ -18,7 +18,6 @@ namespace vise_menu {
 
 namespace {
 
-constexpr int kMaxVisibleRows = 12;
 constexpr int kAutoSearchableMinRows = 12;
 constexpr std::size_t kLargePageRowThreshold = 128u;
 constexpr float kLargePageRefreshIntervalSec = 0.35f;
@@ -471,7 +470,7 @@ void draw_speedometer(ImDrawList* dl, float screen_w, float screen_h,
     const float rpm_val = has_rpm ? std::clamp(hud.engine_rpm, 0.0f, 30000.0f) : 0.0f;
 
     const float base_scale = std::clamp(screen_h / 1080.0f, 0.72f, 1.35f);
-    const float scale = std::clamp(base_scale * sanitize_ui_scale(ui_scale), 0.65f, 1.90f);
+    const float scale = std::clamp(base_scale * sanitize_ui_scale(ui_scale), 0.65f, 6.75f);
     const float box_w = snap_px(196.0f * scale);
     const float box_h = snap_px((has_rpm ? 94.0f : 76.0f) * scale);
     const float margin_x = snap_px(28.0f * scale);
@@ -600,7 +599,7 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
                         float bg_opacity = kMenuOpacityDefault) {
     const float panel_alpha = sanitize_menu_opacity(bg_opacity);
     const float base_scale = std::clamp(screen_h / 1080.0f, 0.72f, 1.35f);
-    const float scale = std::clamp(base_scale * sanitize_ui_scale(ui_scale), 0.65f, 1.90f);
+    const float scale = std::clamp(base_scale * sanitize_ui_scale(ui_scale), 0.65f, 6.75f);
     const float label_sz = std::clamp(11.0f * scale, 9.5f, 20.0f);
     const float val_sz = std::clamp(14.5f * scale, 12.0f, 26.0f);
     const float pad_x = snap_px(12.0f * scale);
@@ -997,12 +996,18 @@ MenuPanelBounds MenuUi::menu_panel_bounds(float screen_w, float screen_h) const 
     const float row_h = snap_px(std::clamp(0.035f * screen_h, 27.0f, 40.0f) * ui_scale);
     const float footer_h = snap_px(std::clamp(0.030f * screen_h, 22.0f, 34.0f) * ui_scale);
 
-    const int row_count = filtered_indices_.empty()
-        ? (active_page_.rows.empty() ? kMaxVisibleRows : 1)
-        : std::min(static_cast<int>(filtered_indices_.size()), kMaxVisibleRows);
-    const float list_h = static_cast<float>(std::max(row_count, 1)) * row_h;
     const float est_desc_h = snap_px(std::clamp(0.085f * screen_h, 58.0f, 96.0f) * ui_scale);
-    const float total_h = header_h + sub_h + filter_h + list_h + footer_h + snap_px(5.0f * ui_scale) + est_desc_h;
+    const float chrome_h = header_h + sub_h + filter_h + footer_h + snap_px(5.0f * ui_scale) + est_desc_h;
+    // Never let the panel grow past the bottom of the screen: shrink the list viewport first,
+    // so a large ui_scale still leaves the footer and description panel reachable.
+    const int fit_rows = std::clamp(
+        static_cast<int>(std::floor((screen_h - menu_y - 8.0f - chrome_h) / std::max(row_h, 1.0f))),
+        1, kMaxVisibleRows);
+    const int row_count = filtered_indices_.empty()
+        ? (active_page_.rows.empty() ? fit_rows : 1)
+        : std::min(static_cast<int>(filtered_indices_.size()), fit_rows);
+    const float list_h = static_cast<float>(std::max(row_count, 1)) * row_h;
+    const float total_h = chrome_h + list_h;
 
     const float clamped_w = std::clamp(menu_w, 16.0f, std::max(16.0f, screen_w - menu_x));
     const float clamped_h = std::clamp(total_h, 16.0f, std::max(16.0f, screen_h - menu_y));
@@ -1339,15 +1344,15 @@ void MenuUi::clamp_selection() {
         selected_index_ = (found >= 0) ? found : 0;
     }
 
-    if (n <= kMaxVisibleRows) {
+    if (n <= visible_rows_) {
         scroll_offset_ = 0;
         return;
     }
 
     if (selected_index_ < scroll_offset_) {
         scroll_offset_ = selected_index_;
-    } else if (selected_index_ >= scroll_offset_ + kMaxVisibleRows) {
-        scroll_offset_ = selected_index_ - kMaxVisibleRows + 1;
+    } else if (selected_index_ >= scroll_offset_ + visible_rows_) {
+        scroll_offset_ = selected_index_ - visible_rows_ + 1;
     }
 
     // Keep an immediately preceding SectionHeader visible above the selected row.
@@ -1359,7 +1364,7 @@ void MenuUi::clamp_selection() {
         }
     }
 
-    scroll_offset_ = std::clamp(scroll_offset_, 0, n - kMaxVisibleRows);
+    scroll_offset_ = std::clamp(scroll_offset_, 0, n - visible_rows_);
 }
 
 void MenuUi::enter_submenu(const std::string& target_id) {
@@ -1451,7 +1456,7 @@ void MenuUi::nav_page_up() {
     for (int i = selected_index_ - 1; i >= 0; --i) {
         if (is_selectable(i)) {
             cand = i;
-            if (++jumped >= kMaxVisibleRows) {
+            if (++jumped >= visible_rows_) {
                 break;
             }
         }
@@ -1846,9 +1851,16 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         const float row_h = snap_px(std::clamp(0.035f * screen_h, 27.0f, 40.0f) * ui_scale);
         const float footer_h = snap_px(std::clamp(0.030f * screen_h, 22.0f, 34.0f) * ui_scale);
 
+        const float est_desc_h = snap_px(std::clamp(0.085f * screen_h, 58.0f, 96.0f) * ui_scale);
+        const float chrome_h = header_h + sub_h + filter_h + footer_h + snap_px(5.0f * ui_scale) + est_desc_h;
+        visible_rows_ = std::clamp(
+            static_cast<int>(std::floor((screen_h - menu_y - 8.0f - chrome_h) / std::max(row_h, 1.0f))),
+            1, kMaxVisibleRows);
+        clamp_selection();
+
         const int total_rows = static_cast<int>(filtered_indices_.size());
-        const int visible_rows = std::min(total_rows, kMaxVisibleRows);
-        const bool has_scrollbar = (total_rows > kMaxVisibleRows);
+        const int visible_rows = std::min(total_rows, visible_rows_);
+        const bool has_scrollbar = (total_rows > visible_rows);
         const float list_h = static_cast<float>(std::max(visible_rows, 1)) * row_h;
 
         // O(1) 1-based selectable item counter (skips SectionHeaders), precomputed in rebuild_filtered_indices().
@@ -2341,7 +2353,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
 
             // Smooth vertical scrollbar track & exponentially smoothed thumb
             if (has_scrollbar) {
-                const int max_scroll = std::max(1, total_rows - kMaxVisibleRows);
+                const int max_scroll = std::max(1, total_rows - visible_rows);
                 const float target_frac = std::clamp(
                     static_cast<float>(scroll_offset_) / static_cast<float>(max_scroll), 0.0f, 1.0f);
                 if (!std::isfinite(smooth_scroll_frac_) || smooth_scroll_frac_ < 0.0f || clamped_dt <= 0.0f) {

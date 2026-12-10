@@ -13864,7 +13864,8 @@ MenuPage Trainer::build_settings_page() {
 
     p.rows.push_back(make_choice("UI Scale",
         "Scales menu dimensions, typography, speedometer, and telemetry HUD for 1440p/4K or Steam Deck.",
-        {"0.85x", "1.0x", "1.15x", "1.3x", "1.5x"}, ui_scale_to_preset_index(cfg.ui_scale),
+        {"0.85x", "1.0x", "1.25x", "1.5x", "2.0x", "2.5x", "3.0x", "4.0x", "5.0x"},
+        ui_scale_to_preset_index(cfg.ui_scale),
         [this](int idx) {
             auto s = menu_settings();
             const std::size_t ci = static_cast<std::size_t>(

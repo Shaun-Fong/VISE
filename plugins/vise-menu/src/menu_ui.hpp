@@ -36,10 +36,13 @@ enum class MenuSoundEvent {
     Favorite,
 };
 
+inline constexpr int kMaxVisibleRows = 12;
+
 inline constexpr float kUiScaleMin = 0.85f;
-inline constexpr float kUiScaleMax = 1.50f;
-inline constexpr std::array<float, 5> kUiScalePresets = {
-    0.85f, 1.00f, 1.15f, 1.30f, 1.50f,
+inline constexpr float kUiScaleMax = 5.00f;
+inline constexpr float kUiScaleDefault = 2.00f;
+inline constexpr std::array<float, 9> kUiScalePresets = {
+    0.85f, 1.00f, 1.25f, 1.50f, 2.00f, 2.50f, 3.00f, 4.00f, 5.00f,
 };
 
 inline constexpr float kMenuOpacityMin = 0.80f;
@@ -51,14 +54,14 @@ inline constexpr std::array<float, 4> kMenuOpacityPresets = {
 
 [[nodiscard]] inline float sanitize_ui_scale(float v) noexcept {
     if (!std::isfinite(v)) {
-        return 1.0f;
+        return kUiScaleDefault;
     }
     return std::clamp(v, kUiScaleMin, kUiScaleMax);
 }
 
 [[nodiscard]] inline int ui_scale_to_preset_index(float v) noexcept {
     const float clamped = sanitize_ui_scale(v);
-    int best_idx = 1; // 1.00x
+    int best_idx = 4; // 2.00x
     float best_diff = 999.0f;
     for (std::size_t i = 0u; i < kUiScalePresets.size(); ++i) {
         const float diff = std::fabs(clamped - kUiScalePresets[i]);
@@ -114,7 +117,7 @@ struct MenuSettings {
     float pos_x = 0.024f;
     float pos_y = 0.036f;
     float width = 0.225f; // Classic GTAVMenuBase 22.5% screen width
-    float ui_scale = 1.0f; // Global UI & HUD scale multiplier (0.85x..1.50x)
+    float ui_scale = kUiScaleDefault; // Global UI & HUD scale multiplier (0.85x..5.00x)
     float menu_opacity = kMenuOpacityDefault; // Panel background opacity (0.80..1.00, default 0.95)
     int toggle_vk = 0x73; // VK_F4 (also VK_INSERT accepted as secondary)
     bool show_telemetry_hud = false; // Compact corner Telemetry HUD bar (default OFF)
@@ -310,6 +313,9 @@ private:
     std::unordered_map<std::string, int> last_selected_;
     int selected_index_ = 0;
     int scroll_offset_ = 0;
+    // Rows that currently fit the menu list viewport; recomputed every render from the
+    // screen height, the panel chrome and the UI scale (never exceeds kMaxVisibleRows).
+    int visible_rows_ = kMaxVisibleRows;
     float smooth_sel_y_ = -1.0f;
     float smooth_scroll_frac_ = -1.0f;
     float smoothed_fps_ = 0.0f;

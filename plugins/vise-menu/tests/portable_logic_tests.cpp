@@ -100,7 +100,7 @@ void test_menu_settings() {
     raw_ui.toggle_vk = 0x1234;
     const MenuSettings clean_ui = sanitize_menu_settings(raw_ui);
     CHECK(clean_ui.theme == static_cast<int>(ThemeId::Count) - 1);
-    CHECK(clean_ui.ui_scale <= 1.50f && clean_ui.menu_opacity >= 0.80f);
+    CHECK(clean_ui.ui_scale <= 5.00f && clean_ui.ui_scale >= 0.85f && clean_ui.menu_opacity >= 0.80f);
     CHECK(clean_ui.toggle_vk == 0x73);
 
     ScopedTempDir tmp("settings");

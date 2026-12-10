@@ -397,7 +397,19 @@ void append_glyph_codepoints(std::vector<unsigned int>& out) {
 }
 
 void append_glyph_ranges(std::vector<unsigned short>& out) {
+    // Latin-1 (printable ASCII plus accents) is always baked: the localized menu
+    // mixes Chinese labels with English values, counts, key hints and hashes, and
+    // those characters share the same atlas page. The dictionary table only lists
+    // the code points that produced translations, so seed the base range here.
+    constexpr unsigned int kLatinFirst = 0x0020;
+    constexpr unsigned int kLatinLast = 0x00FF;
+    out.push_back(static_cast<unsigned short>(kLatinFirst));
+    out.push_back(static_cast<unsigned short>(kLatinLast));
+
     std::size_t i = 0;
+    while (i < std::size(kCodepoints) && kCodepoints[i] <= kLatinLast) {
+        ++i;
+    }
     while (i < std::size(kCodepoints)) {
         unsigned int start = kCodepoints[i];
         unsigned int end = start;

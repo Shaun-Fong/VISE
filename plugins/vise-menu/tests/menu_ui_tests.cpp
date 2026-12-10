@@ -4478,6 +4478,12 @@ void test_overlay_visibility_and_panel_bounds() {
     ui.set_open(true);
     CHECK(ui.has_visible_content(hud));
 
+    // The 280..480 px envelope describes the unscaled panel; pin 1.0x here so the check
+    // stays about the compact HWND fallback rather than the 2.0x default.
+    auto bounds_cfg = ui.settings();
+    bounds_cfg.ui_scale = 1.0f;
+    ui.set_settings(bounds_cfg);
+
     const auto est = ui.menu_panel_bounds(1920.0f, 1080.0f);
     CHECK(est.x >= 8.0f && est.y >= 8.0f);
     CHECK(est.width >= 280.0f && est.width <= 480.0f);
@@ -5466,17 +5472,21 @@ void test_ui_scale_persistence_clamping_and_rendering() {
     using namespace vise_menu;
 
     // 1. Sanitization & preset index mapping.
-    CHECK(approx_eq(sanitize_ui_scale(std::numeric_limits<float>::quiet_NaN()), 1.0f));
-    CHECK(approx_eq(sanitize_ui_scale(std::numeric_limits<float>::infinity()), 1.0f));
+    CHECK(approx_eq(sanitize_ui_scale(std::numeric_limits<float>::quiet_NaN()), kUiScaleDefault));
+    CHECK(approx_eq(sanitize_ui_scale(std::numeric_limits<float>::infinity()), kUiScaleDefault));
     CHECK(approx_eq(sanitize_ui_scale(0.10f), kUiScaleMin));
-    CHECK(approx_eq(sanitize_ui_scale(4.00f), kUiScaleMax));
-    CHECK(approx_eq(sanitize_ui_scale(1.15f), 1.15f));
+    CHECK(approx_eq(sanitize_ui_scale(9.00f), kUiScaleMax));
+    CHECK(approx_eq(sanitize_ui_scale(3.75f), 3.75f));
 
     CHECK(ui_scale_to_preset_index(0.85f) == 0);
     CHECK(ui_scale_to_preset_index(1.00f) == 1);
-    CHECK(ui_scale_to_preset_index(1.15f) == 2);
-    CHECK(ui_scale_to_preset_index(1.30f) == 3);
-    CHECK(ui_scale_to_preset_index(1.50f) == 4);
+    CHECK(ui_scale_to_preset_index(1.25f) == 2);
+    CHECK(ui_scale_to_preset_index(1.50f) == 3);
+    CHECK(ui_scale_to_preset_index(2.00f) == 4);
+    CHECK(ui_scale_to_preset_index(2.50f) == 5);
+    CHECK(ui_scale_to_preset_index(3.00f) == 6);
+    CHECK(ui_scale_to_preset_index(4.00f) == 7);
+    CHECK(ui_scale_to_preset_index(5.00f) == 8);
 
     // 2. MenuSettingsStore JSON round-trip and out-of-range clamping.
     MenuSettingsStore store{};
@@ -5490,14 +5500,14 @@ void test_ui_scale_persistence_clamping_and_rendering() {
     CHECK(MenuSettingsStore::parse_json(json, parsed));
     CHECK(approx_eq(parsed.ui.ui_scale, 1.30f));
 
-    // Out-of-range JSON values clamp cleanly to [0.85, 1.50].
+    // Out-of-range JSON values clamp cleanly to [0.85, 5.00].
     MenuProfileData clamped_lo{};
     CHECK(MenuSettingsStore::parse_json("{\"ui\":{\"ui_scale\":0.25}}", clamped_lo));
     CHECK(approx_eq(clamped_lo.ui.ui_scale, 0.85f));
 
     MenuProfileData clamped_hi{};
-    CHECK(MenuSettingsStore::parse_json("{\"ui\":{\"ui_scale\":3.75}}", clamped_hi));
-    CHECK(approx_eq(clamped_hi.ui.ui_scale, 1.50f));
+    CHECK(MenuSettingsStore::parse_json("{\"ui\":{\"ui_scale\":9.50}}", clamped_hi));
+    CHECK(approx_eq(clamped_hi.ui.ui_scale, kUiScaleMax));
 
     // 3. Settings -> Appearance exposes UI Scale choice and updates MenuSettings.
     Trainer trainer{};
@@ -5514,12 +5524,12 @@ void test_ui_scale_persistence_clamping_and_rendering() {
     CHECK(appearance_hdr != nullptr);
     CHECK(ui_scale_row != nullptr && ui_scale_row->kind == RowKind::Choice);
     if (ui_scale_row) {
-        CHECK(ui_scale_row->choices.size() == 5u);
-        CHECK(ui_scale_row->choice_index == 1); // 1.0x default
+        CHECK(ui_scale_row->choices.size() == 9u);
+        CHECK(ui_scale_row->choice_index == 4); // 2.0x default
         if (ui_scale_row->on_choice) {
-            ui_scale_row->on_choice(4); // 1.5x
+            ui_scale_row->on_choice(8); // 5.0x
         }
-        CHECK(approx_eq(trainer.menu_settings().ui_scale, 1.50f));
+        CHECK(approx_eq(trainer.menu_settings().ui_scale, 5.00f));
         if (ui_scale_row->on_choice) {
             ui_scale_row->on_choice(0); // 0.85x
         }
