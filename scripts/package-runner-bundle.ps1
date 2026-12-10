@@ -270,6 +270,19 @@ if ($includeMenuBool) {
             Bytes      = $null
             IsPeX64    = $true
         })
+        foreach ($fontName in @('ViseSans-Regular.ttf', 'ViseSans-Bold.ttf', 'LICENSE-NotoSansSC.txt')) {
+            $fontSource = Join-Path $RepoRoot "viseFonts/$fontName"
+            if (Test-Path -LiteralPath $fontSource -PathType Leaf) {
+                $items.Add([PSCustomObject]@{
+                    RelPath    = "viseFonts/$fontName"
+                    SourcePath = $fontSource
+                    Bytes      = $null
+                    IsPeX64    = $false
+                })
+            } else {
+                Write-Warning "Menu font asset '$fontSource' is missing; the localized menu will fall back to Latin-only system fonts."
+            }
+        }
     } else {
         Write-Warning "vise-menu.asi not found at '$menuPluginPath'; omitting from runner bundle."
     }

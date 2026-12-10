@@ -1,6 +1,7 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-title VISE - VI Script Extender 1-Click Installer
+chcp 65001 >nul
+title VISE - VI 脚本扩展器 一键安装程序
 set "VISE_SCRIPT_PATH=%~f0"
 set "VISE_BUNDLE_DIR=%~dp0"
 set "VISE_ARG1=%~1"
@@ -19,14 +20,14 @@ if /I "%~1"=="-h" set "VISE_NONINTERACTIVE=1"
 if "%~1"=="/?" set "VISE_NONINTERACTIVE=1"
 set "PS_EXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 if not exist "%PS_EXE%" set "PS_EXE=powershell.exe"
-rem Clear PSModulePath so Windows PowerShell 5.1 never loads incompatible PowerShell 7 modules when launched from pwsh.
+rem 清空 PSModulePath，避免从 pwsh 启动时 Windows PowerShell 5.1 加载不兼容的 PowerShell 7 模块。
 set "PSModulePath="
 "%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $p=$env:VISE_SCRIPT_PATH; $src=[System.IO.File]::ReadAllText($p); $m='#__VISE_'+'PS_START__'; $i=$src.IndexOf($m); if($i -lt 0){throw 'Installer payload marker not found.'}; $code=$src.Substring($i+$m.Length); & ([scriptblock]::Create($code))"
 set "VISE_EXIT=%ERRORLEVEL%"
 if not "%VISE_EXIT%"=="0" (
     if "%VISE_NONINTERACTIVE%"=="0" (
         echo.
-        echo [ERROR] VISE Installer exited with code %VISE_EXIT%.
+        echo [ERROR] VISE 安装程序已退出，退出代码 %VISE_EXIT%。
         pause
     )
 )
@@ -37,7 +38,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 # ---------------------------------------------------------------------------
-# Constants & Configuration
+# 常量与配置
 # ---------------------------------------------------------------------------
 $FLUXER_URL    = 'https://fluxer.gg/qVj9nZUv'
 $NATIVE_DB_URL = 'https://letilav0.github.io/VISE/'
@@ -114,7 +115,7 @@ if ($BundleDir -match '^[A-Za-z]:$') {
 $BundleFolderName = Split-Path -Leaf $BundleDir
 
 # ---------------------------------------------------------------------------
-# Console & UI Helpers
+# 控制台与界面辅助函数
 # ---------------------------------------------------------------------------
 function Test-IsInteractiveConsole {
     try {
@@ -142,14 +143,14 @@ function Read-PromptLine {
 }
 
 function Wait-ForEnter {
-    param([string]$Message = 'Press Enter to return to the menu...')
+    param([string]$Message = '按 Enter 键返回菜单...')
     Write-Host ''
     $null = Read-PromptLine "  $Message"
 }
 
 function Show-Banner {
     Clear-ScreenSafe
-    try { $Host.UI.RawUI.WindowTitle = 'VISE - VI Script Extender 1-Click Installer' } catch {}
+    try { $Host.UI.RawUI.WindowTitle = 'VISE - VI 脚本扩展器 一键安装程序' } catch {}
     Write-Host ''
     Write-Host '  ======================================================================' -ForegroundColor Cyan
     Write-Host '   __      __  _____   _____   ______' -ForegroundColor Cyan
@@ -159,10 +160,10 @@ function Show-Banner {
     Write-Host '      \  /     _| |_  ____) | | |____' -ForegroundColor Cyan
     Write-Host '       \/     |_____||_____/  |______|' -ForegroundColor Cyan
     Write-Host ''
-    Write-Host '         VISE - VI Script Extender 1-Click Installer' -ForegroundColor White
+    Write-Host '         VISE - VI 脚本扩展器 一键安装程序' -ForegroundColor White
     Write-Host '  ======================================================================' -ForegroundColor Cyan
-    Write-Host "  Bundle : $BundleDir" -ForegroundColor DarkGray
-    Write-Host '  Fluxer : https://fluxer.gg/qVj9nZUv   |   Docs: letilav0.github.io/VISE' -ForegroundColor DarkGray
+    Write-Host "  安装包 : $BundleDir" -ForegroundColor DarkGray
+    Write-Host '  Fluxer : https://fluxer.gg/qVj9nZUv   |   文档: letilav0.github.io/VISE' -ForegroundColor DarkGray
     Write-Host ''
 }
 
@@ -191,18 +192,18 @@ function Open-UrlSafe {
         [Parameter(Mandatory = $true)][string]$Url,
         [Parameter(Mandatory = $true)][string]$Label
     )
-    Write-Info "Opening $Label ($Url)..."
+    Write-Info "正在打开 $Label ($Url)..."
     try {
         Start-Process $Url | Out-Null
-        Write-Ok 'Opened in your default browser.'
+        Write-Ok '已在默认浏览器中打开。'
     } catch {
-        Write-Warn 'Could not launch browser automatically. Open this link manually:'
+        Write-Warn '无法自动启动浏览器。请手动打开以下链接：'
         Write-Host "      $Url" -ForegroundColor White
     }
 }
 
 # ---------------------------------------------------------------------------
-# Path & File Helpers (wildcard-safe for spaces, parens, brackets, &, !)
+# 路径与文件辅助函数（对空格、括号、方括号、&、! 等通配符安全）
 # ---------------------------------------------------------------------------
 function Normalize-DirPath {
     param([string]$Path)
@@ -268,16 +269,16 @@ function Test-LooksLikeTempZip {
 }
 
 function Show-MissingPayloadMessage {
-    Write-Err 'Required VISE files (xinput1_4.dll / vise_core.dll) were not found next to Install-VISE.cmd!'
+    Write-Err '未在 Install-VISE.cmd 旁边找到必需的 VISE 文件（xinput1_4.dll / vise_core.dll）！'
     Write-Host ''
     if (Test-LooksLikeTempZip) {
-        Write-Host '  It looks like you double-clicked Install-VISE.cmd directly inside the ZIP archive.' -ForegroundColor Yellow
+        Write-Host '  看起来你直接在 ZIP 压缩包内双击了 Install-VISE.cmd。' -ForegroundColor Yellow
     } else {
-        Write-Host '  Did you double-click Install-VISE.cmd directly inside the ZIP archive,' -ForegroundColor Yellow
-        Write-Host '  or move Install-VISE.cmd away from the rest of the extracted files?' -ForegroundColor Yellow
+        Write-Host '  你是否直接在 ZIP 压缩包内双击了 Install-VISE.cmd，' -ForegroundColor Yellow
+        Write-Host '  或者把 Install-VISE.cmd 移到了已解压文件之外？' -ForegroundColor Yellow
     }
-    Write-Host '  Please right-click the ZIP file -> "Extract All...", open the extracted' -ForegroundColor Yellow
-    Write-Host '  folder, and run Install-VISE.cmd from there.' -ForegroundColor Yellow
+    Write-Host '  请右键点击 ZIP 文件 -> “全部解压...”，打开解压后的' -ForegroundColor Yellow
+    Write-Host '  文件夹，然后从那里运行 Install-VISE.cmd。' -ForegroundColor Yellow
 }
 
 function Get-RunnerExesInDir {
@@ -399,8 +400,8 @@ function Resolve-SubfolderRedirect {
         $binExes = @(Get-RunnerExesInDir -Dir $binDir -PrimaryOnly)
         if ($binExes.Count -gt 0) {
             $normBin = Normalize-DirPath $binDir
-            $verb = if ($Mode -eq 'uninstall') { 'uninstalling from' } else { 'installing into' }
-            Write-Info "Detected CNF-Larp/GIMZZY bin\ folder -> $verb $normBin"
+            $verb = if ($Mode -eq 'uninstall') { '从以下位置卸载' } else { '安装到' }
+            Write-Info "检测到 CNF-Larp/GIMZZY 的 bin\ 文件夹 -> $verb $normBin"
             return [PSCustomObject]@{
                 DirPath    = $normBin
                 RunnerExes = $binExes
@@ -415,8 +416,8 @@ function Resolve-SubfolderRedirect {
         $larpBinExes = @(Get-RunnerExesInDir -Dir $larpBinDir -PrimaryOnly)
         if ($larpBinExes.Count -gt 0) {
             $normLarpBin = Normalize-DirPath $larpBinDir
-            $verb = if ($Mode -eq 'uninstall') { 'uninstalling from' } else { 'installing into' }
-            Write-Info "Detected Ignition larp\bin\ folder -> $verb $normLarpBin"
+            $verb = if ($Mode -eq 'uninstall') { '从以下位置卸载' } else { '安装到' }
+            Write-Info "检测到 Ignition 的 larp\bin\ 文件夹 -> $verb $normLarpBin"
             return [PSCustomObject]@{
                 DirPath    = $normLarpBin
                 RunnerExes = $larpBinExes
@@ -432,8 +433,8 @@ function Resolve-SubfolderRedirect {
             $subExes = @(Get-RunnerExesInDir -Dir $subDir -PrimaryOnly)
             if ($subExes.Count -gt 0) {
                 $normSub = Normalize-DirPath $subDir
-                $verb = if ($Mode -eq 'uninstall') { 'uninstalling from' } else { 'installing into' }
-                Write-Info "Detected runner in $sub\ -> $verb $normSub"
+                $verb = if ($Mode -eq 'uninstall') { '从以下位置卸载' } else { '安装到' }
+                Write-Info "在 $sub\ 中检测到 runner -> $verb $normSub"
                 return [PSCustomObject]@{
                     DirPath    = $normSub
                     RunnerExes = $subExes
@@ -600,7 +601,7 @@ function Find-CandidateRunnerFolders {
 }
 
 function Show-FolderBrowserDialog {
-    param([string]$Description = 'Select your runner folder (containing larp.exe, vesper.exe, victory.exe, foxhound.exe, darner.exe, or oceandrive.exe)')
+    param([string]$Description = '选择你的 runner 文件夹（包含 larp.exe、vesper.exe、victory.exe、foxhound.exe、darner.exe 或 oceandrive.exe）')
     try {
         Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
         $owner = New-Object System.Windows.Forms.Form
@@ -622,7 +623,7 @@ function Show-FolderBrowserDialog {
             $owner.Dispose()
         }
     } catch {
-        Write-Warn 'Folder picker dialog is unavailable in this session. Paste or drag-and-drop the folder path instead.'
+        Write-Warn '当前会话无法使用文件夹选择对话框。请改为粘贴或拖放文件夹路径。'
     }
     return ''
 }
@@ -635,20 +636,20 @@ function Resolve-ExplicitTargetPath {
 
     $cleaned = Sanitize-UserPath $RawPath
     if ([string]::IsNullOrWhiteSpace($cleaned)) {
-        Write-Err 'Target path is empty.'
+        Write-Err '目标路径为空。'
         return $null
     }
 
     if ([System.IO.File]::Exists($cleaned)) {
         $leafName = Split-Path -Leaf $cleaned
         $parentDir = Split-Path -Parent $cleaned
-        Write-Info "File '$leafName' detected -> using its folder: $parentDir"
+        Write-Info "检测到文件 '$leafName' -> 使用其所在文件夹：$parentDir"
         $cleaned = $parentDir
     }
 
     $targetDir = Normalize-DirPath $cleaned
     if ([string]::IsNullOrWhiteSpace($targetDir) -or -not [System.IO.Directory]::Exists($targetDir)) {
-        Write-Err "Target folder does not exist: $RawPath"
+        Write-Err "目标文件夹不存在：$RawPath"
         return $null
     }
 
@@ -657,17 +658,17 @@ function Resolve-ExplicitTargetPath {
     $runnerExes = @($resolved.RunnerExes)
 
     if ($runnerExes.Count -eq 0 -and $Mode -eq 'install' -and (Test-IsPureGameDataFolder -Dir $targetDir)) {
-        Write-Err "Target looks like a raw GTA VI .rpf data folder with no runner executable: $targetDir"
-        Write-Host '      Select your runner folder instead (e.g. larp\bin\, vesper\, or victory\).' -ForegroundColor Yellow
+        Write-Err "目标看起来是未包含 runner 可执行文件的 GTA VI .rpf 原始数据文件夹：$targetDir"
+        Write-Host '      请改选你的 runner 文件夹（例如 larp\bin\、vesper\ 或 victory\）。' -ForegroundColor Yellow
         return $null
     }
 
     if ($runnerExes.Count -gt 0) {
-        Write-Ok "Runner verified: $($runnerExes -join ', ') in $targetDir"
+        Write-Ok "已验证 runner：$($runnerExes -join ', ') 位于 $targetDir"
     } elseif ($Mode -eq 'uninstall' -and (Test-HasViseInstalled -Dir $targetDir)) {
-        Write-Ok "Existing VISE installation detected in $targetDir"
+        Write-Ok "在 $targetDir 中检测到已安装的 VISE"
     } else {
-        Write-Warn "No known runner executable found in '$targetDir'; proceeding with explicit target."
+        Write-Warn "在 '$targetDir' 中未找到已知的 runner 可执行文件；将继续使用指定目标。"
     }
 
     return [PSCustomObject]@{
@@ -681,36 +682,36 @@ function Resolve-TargetRunnerFolder {
         [Parameter(Mandatory = $true)][string]$Mode # 'install' or 'uninstall'
     )
 
-    Write-Info 'Scanning for runner folders (larp.exe, larpslop.exe, vesper.exe, victory.exe, foxhound.exe, darner.exe, oceandrive.exe)...'
+    Write-Info '正在扫描 runner 文件夹（larp.exe、larpslop.exe、vesper.exe、victory.exe、foxhound.exe、darner.exe、oceandrive.exe）...'
     $detected = @(Find-CandidateRunnerFolders)
 
     while ($true) {
         Write-Host ''
         if ($detected.Count -gt 0) {
-            Write-Host '  Detected runner folder(s):' -ForegroundColor White
+            Write-Host '  检测到的 runner 文件夹：' -ForegroundColor White
             for ($i = 0; $i -lt $detected.Count; $i++) {
                 $item = $detected[$i]
                 $tags = [System.Collections.Generic.List[string]]::new()
                 $tags.Add($item.ExeName)
-                if ($item.IsRunning) { $tags.Add('RUNNING') }
-                if ($item.ViseInstalled) { $tags.Add('VISE installed') }
+                if ($item.IsRunning) { $tags.Add('运行中') }
+                if ($item.ViseInstalled) { $tags.Add('VISE 已安装') }
                 $tagText = "[$($tags -join ' | ')]"
                 $color = if ($item.IsRunning) { 'Yellow' } elseif ($item.ViseInstalled) { 'Green' } else { 'Cyan' }
                 Write-Host ("    [{0}] {1}  " -f ($i + 1), $item.DirPath) -NoNewline -ForegroundColor White
                 Write-Host $tagText -ForegroundColor $color
             }
             Write-Host ''
-            Write-Host '  Enter a number above, paste/drag-and-drop a folder (or runner .exe),' -ForegroundColor Gray
-            Write-Host '  type B to open Folder Browser, or press Enter / 0 to cancel.' -ForegroundColor Gray
+            Write-Host '  输入上方序号，粘贴/拖放文件夹（或 runner .exe），' -ForegroundColor Gray
+            Write-Host '  输入 B 打开文件夹浏览，或按 Enter / 0 取消。' -ForegroundColor Gray
         } else {
-            Write-Warn 'No runner folders were auto-detected.'
+            Write-Warn '未自动检测到 runner 文件夹。'
             Write-Host ''
-            Write-Host '  Paste or drag-and-drop your runner folder (or runner .exe) below,' -ForegroundColor Gray
-            Write-Host '  type B to open Folder Browser, or press Enter / 0 to cancel.' -ForegroundColor Gray
+            Write-Host '  在下方粘贴或拖放你的 runner 文件夹（或 runner .exe），' -ForegroundColor Gray
+            Write-Host '  输入 B 打开文件夹浏览，或按 Enter / 0 取消。' -ForegroundColor Gray
         }
         Write-Host ''
 
-        $rawInput = Read-PromptLine '  Target folder > '
+        $rawInput = Read-PromptLine '  目标文件夹 > '
         if ($null -eq $rawInput) { return $null }
         $trimmed = $rawInput.Trim()
         if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed -eq '0' -or $trimmed -ieq 'q' -or $trimmed -ieq 'cancel') {
@@ -728,7 +729,7 @@ function Resolve-TargetRunnerFolder {
             if ($idx -ge 0 -and $idx -lt $detected.Count) {
                 $chosenPath = $detected[$idx].DirPath
             } else {
-                Write-Warn "Invalid selection '$trimmed'. Pick 1..$($detected.Count) or paste a folder path."
+                Write-Warn "无效选择 '$trimmed'。请选择 1..$($detected.Count) 或粘贴文件夹路径。"
                 continue
             }
         } else {
@@ -736,7 +737,7 @@ function Resolve-TargetRunnerFolder {
         }
 
         if ([string]::IsNullOrWhiteSpace($chosenPath)) {
-            Write-Warn 'Empty path. Please try again.'
+            Write-Warn '路径为空。请重试。'
             continue
         }
 
@@ -744,13 +745,13 @@ function Resolve-TargetRunnerFolder {
         if ([System.IO.File]::Exists($chosenPath)) {
             $leafName = Split-Path -Leaf $chosenPath
             $parentDir = Split-Path -Parent $chosenPath
-            Write-Info "File '$leafName' detected -> using its folder: $parentDir"
+            Write-Info "检测到文件 '$leafName' -> 使用其所在文件夹：$parentDir"
             $chosenPath = $parentDir
         }
 
         $targetDir = Normalize-DirPath $chosenPath
         if ([string]::IsNullOrWhiteSpace($targetDir) -or -not [System.IO.Directory]::Exists($targetDir)) {
-            Write-Err "Folder does not exist: $chosenPath"
+            Write-Err "文件夹不存在：$chosenPath"
             continue
         }
 
@@ -763,19 +764,19 @@ function Resolve-TargetRunnerFolder {
         if ($runnerExes.Count -eq 0 -and (Test-IsPureGameDataFolder -Dir $targetDir)) {
             Write-Host ''
             Write-Host '  ====================================================================' -ForegroundColor Red
-            Write-Err  'WRONG FOLDER DETECTED!'
-            Write-Host '      This looks like your GTA VI .rpf game files folder (no runner .exe).' -ForegroundColor Red
-            Write-Host '      Select your RUNNER folder instead (where larp.exe, vesper.exe,' -ForegroundColor Yellow
-            Write-Host '      victory.exe, foxhound.exe, darner.exe, or oceandrive.exe lives).' -ForegroundColor Yellow
+            Write-Err  '文件夹选择错误！'
+            Write-Host '      这看起来是你的 GTA VI .rpf 游戏文件文件夹（没有 runner .exe）。' -ForegroundColor Red
+            Write-Host '      请改选你的 RUNNER 文件夹（即 larp.exe、vesper.exe、' -ForegroundColor Yellow
+            Write-Host '      victory.exe、foxhound.exe、darner.exe 或 oceandrive.exe 所在的位置）。' -ForegroundColor Yellow
             Write-Host '  ====================================================================' -ForegroundColor Red
             continue
         }
 
         if ($runnerExes.Count -gt 0) {
             if ($runnerExes.Count -eq 1 -and $runnerExes[0] -ieq 'game_scarlett_master.exe') {
-                Write-Warn 'Note: game_scarlett_master.exe detected. Most runners (CNF-Larp, Vesper, VIctory) use their own runner folder (e.g. larp\bin\).'
+                Write-Warn '注意：检测到 game_scarlett_master.exe。大多数 runner（CNF-Larp、Vesper、VIctory）使用各自的 runner 文件夹（例如 larp\bin\）。'
             }
-            Write-Ok "Runner verified: $($runnerExes -join ', ') in $targetDir"
+            Write-Ok "已验证 runner：$($runnerExes -join ', ') 位于 $targetDir"
             return [PSCustomObject]@{
                 DirPath    = $targetDir
                 RunnerExes = $runnerExes
@@ -784,7 +785,7 @@ function Resolve-TargetRunnerFolder {
 
         # For uninstall, allow proceeding if VISE files are already present even without a known exe.
         if ($Mode -eq 'uninstall' -and (Test-HasViseInstalled -Dir $targetDir)) {
-            Write-Ok "Existing VISE installation detected in $targetDir"
+            Write-Ok "在 $targetDir 中检测到已安装的 VISE"
             return [PSCustomObject]@{
                 DirPath    = $targetDir
                 RunnerExes = @()
@@ -793,18 +794,18 @@ function Resolve-TargetRunnerFolder {
 
         # Neither a known runner nor game folder -> warn clearly and require explicit confirmation.
         Write-Host ''
-        Write-Warn "No supported runner executable ($($RUNNER_EXES -join ', ')) was found in:"
+        Write-Warn "在以下位置未找到受支持的 runner 可执行文件（$($RUNNER_EXES -join ', ')）："
         Write-Host "      $targetDir" -ForegroundColor White
         $otherExes = @()
         try {
             $otherExes = @(Get-ChildItem -LiteralPath $targetDir -Filter '*.exe' -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -First 8)
         } catch {}
         if ($otherExes.Count -gt 0) {
-            Write-Host "      Other .exe files here: $($otherExes -join ', ')" -ForegroundColor DarkGray
+            Write-Host "      此处的其他 .exe 文件：$($otherExes -join ', ')" -ForegroundColor DarkGray
         } else {
-            Write-Host '      No .exe files were found in this folder at all.' -ForegroundColor DarkGray
+            Write-Host '      此文件夹中完全没有 .exe 文件。' -ForegroundColor DarkGray
         }
-        $confirm = Read-PromptLine '  Continue with this folder anyway (custom/renamed runner)? [y/N]: '
+        $confirm = Read-PromptLine '  仍要继续使用此文件夹吗（自定义/重命名的 runner）？[y/N]: '
         if ($null -ne $confirm -and $confirm.Trim() -match '^[Yy]') {
             return [PSCustomObject]@{
                 DirPath    = $targetDir
@@ -828,12 +829,12 @@ function Wait-ForRunnerClosed {
         }
         $names = ($runningHere | ForEach-Object { "$($_.Name) (PID $($_.Pid))" }) -join ', '
         Write-Host ''
-        Write-Warn "Runner is currently running from this folder: $names"
-        Write-Host '      Please close the runner before installing/uninstalling so DLLs are not locked.' -ForegroundColor Yellow
+        Write-Warn "runner 当前正在从此文件夹运行：$names"
+        Write-Host '      请在安装/卸载前关闭 runner，以免 DLL 被锁定。' -ForegroundColor Yellow
         if (-not $Interactive) {
             return $false
         }
-        $ans = Read-PromptLine '  Press Enter to re-check after closing, or type C to cancel: '
+        $ans = Read-PromptLine '  关闭后按 Enter 重新检查，或输入 C 取消：'
         if ($null -eq $ans -or $ans.Trim() -ieq 'c' -or $ans.Trim() -ieq 'cancel') {
             return $false
         }
@@ -868,7 +869,7 @@ function Copy-DirectoryRecursiveTracked {
         $relTarget = ($RelRoot + '/' + ($relInside -replace '\\', '/'))
         $destFile  = Join-Path $DestRoot ($relTarget -replace '/', '\')
         if ($preserveSet.Contains($relTarget) -and [System.IO.File]::Exists($destFile)) {
-            Write-Info "Preserved existing $relTarget"
+            Write-Info "已保留现有 $relTarget"
             continue
         }
         if (-not $SameFolder) {
@@ -881,7 +882,7 @@ function Copy-DirectoryRecursiveTracked {
 }
 
 # ---------------------------------------------------------------------------
-# Core Install / Upgrade Implementation (returns integer exit code)
+# 安装 / 升级核心实现（返回整数退出代码）
 # ---------------------------------------------------------------------------
 function Invoke-InstallCore {
     param(
@@ -898,18 +899,18 @@ function Invoke-InstallCore {
     $sameFolder = ($TargetDir -ieq $BundleDir)
 
     if (-not (Wait-ForRunnerClosed -TargetDir $TargetDir -Interactive $Interactive)) {
-        Write-Err 'Runner process is still running from the target folder; close it and try again.'
+        Write-Err 'runner 进程仍在从目标文件夹运行；请关闭后重试。'
         return 3
     }
 
     Write-Host ''
-    Write-Info "Installing VISE into: $TargetDir"
+    Write-Info "正在将 VISE 安装到：$TargetDir"
     if ($sameFolder) {
-        Write-Info 'Bundle is already extracted directly inside the runner folder; verifying layout in place.'
+        Write-Info '安装包已直接解压到 runner 文件夹内；正在就地校验布局。'
     }
 
     $trackedFiles = [System.Collections.Generic.List[string]]::new()
-    $iniStatus = 'created'
+    $iniStatus = '已创建'
 
     try {
         # 1. Backup a pre-existing non-VISE xinput1_4.dll ONCE (NEVER overwrite existing backup!).
@@ -922,7 +923,7 @@ function Invoke-InstallCore {
                 $dstHash = Get-FileSha256Lower -LiteralPath $targetXinput
                 if ($srcHash -cne $dstHash) {
                     Copy-FileLiteral -Source $targetXinput -Destination $xinputBak -Overwrite $false
-                    Write-Info 'Backed up pre-existing xinput1_4.dll to xinput1_4.dll.pre-vise.bak'
+                    Write-Info '已将原有的 xinput1_4.dll 备份为 xinput1_4.dll.pre-vise.bak'
                 }
             }
         }
@@ -936,7 +937,7 @@ function Invoke-InstallCore {
                 Copy-FileLiteral -Source $src -Destination $dst -Overwrite $true
             }
             $trackedFiles.Add($dll)
-            Write-Ok "Installed $dll"
+            Write-Ok "已安装 $dll"
         }
 
         # 2b. Machine-readable bundle manifest (when present in bundle).
@@ -947,7 +948,7 @@ function Invoke-InstallCore {
                 Copy-FileLiteral -Source $srcBundleManifest -Destination $dstBundleManifest -Overwrite $true
             }
             $trackedFiles.Add('vise-bundle.json')
-            Write-Ok 'Installed vise-bundle.json'
+            Write-Ok '已安装 vise-bundle.json'
         }
 
         # 3. vise.ini: preserve existing config unconditionally on upgrade; create default only if missing.
@@ -960,29 +961,35 @@ function Invoke-InstallCore {
         }
 
         if ([System.IO.File]::Exists($targetIni)) {
-            $iniStatus = 'preserved (existing config kept)'
-            Write-Ok 'Preserved existing vise.ini'
+            $iniStatus = '已保留（沿用现有配置）'
+            Write-Ok '已保留现有 vise.ini'
         } else {
             [System.IO.File]::WriteAllText($targetIni, $bundleIniText, $UTF8_NO_BOM)
-            $iniStatus = 'created'
-            Write-Ok 'Created default vise.ini'
+            $iniStatus = '已创建'
+            Write-Ok '已创建默认 vise.ini'
         }
         $trackedFiles.Add('vise.ini')
 
         # 4. Copy profiles/, plugins/ (preserving user plugin configs), scripts/ (preserving user scripts), tools/.
         $profilesCount = Copy-DirectoryRecursiveTracked -SourceDir (Join-Path $BundleDir 'profiles') -DestRoot $TargetDir -RelRoot 'profiles' -TrackedFiles $trackedFiles -SameFolder $sameFolder
-        Write-Ok "Installed profiles/ ($profilesCount file(s))"
+        Write-Ok "已安装 profiles/（$profilesCount 个文件）"
 
         $pluginsCount = Copy-DirectoryRecursiveTracked -SourceDir (Join-Path $BundleDir 'plugins') -DestRoot $TargetDir -RelRoot 'plugins' -TrackedFiles $trackedFiles -SameFolder $sameFolder -PreserveIfExists $PRESERVED_PLUGIN_FILES
-        Write-Ok "Installed plugins/ ($pluginsCount file(s))"
+        Write-Ok "已安装 plugins/（$pluginsCount 个文件）"
+
+        $fontsDir = Join-Path $BundleDir 'viseFonts'
+        if ([System.IO.Directory]::Exists($fontsDir)) {
+            $fontsCount = Copy-DirectoryRecursiveTracked -SourceDir $fontsDir -DestRoot $TargetDir -RelRoot 'viseFonts' -TrackedFiles $trackedFiles -SameFolder $sameFolder
+            Write-Ok "已安装 viseFonts/（$fontsCount 个文件）"
+        }
 
         $scriptsCount = Copy-DirectoryRecursiveTracked -SourceDir (Join-Path $BundleDir 'scripts') -DestRoot $TargetDir -RelRoot 'scripts' -TrackedFiles $trackedFiles -SameFolder $sameFolder
-        Write-Ok "Installed scripts/ ($scriptsCount file(s))"
+        Write-Ok "已安装 scripts/（$scriptsCount 个文件）"
 
         $bundleToolsDir = Join-Path $BundleDir 'tools'
         if ([System.IO.Directory]::Exists($bundleToolsDir)) {
             $toolsCount = Copy-DirectoryRecursiveTracked -SourceDir $bundleToolsDir -DestRoot $TargetDir -RelRoot 'tools' -TrackedFiles $trackedFiles -SameFolder $sameFolder
-            Write-Ok "Installed tools/ ($toolsCount file(s))"
+            Write-Ok "已安装 tools/（$toolsCount 个文件）"
         }
 
         # 5. Prepare mods/ and mods/stream/ (preserving any user mods!).
@@ -1006,7 +1013,7 @@ function Invoke-InstallCore {
             [System.IO.File]::WriteAllText($dstStreamReadme, $DEFAULT_STREAM_README, $UTF8_NO_BOM)
             $trackedFiles.Add('mods/stream/README.txt')
         }
-        Write-Ok 'Prepared mods/ and mods/stream/ (existing user mods preserved)'
+        Write-Ok '已准备 mods/ 和 mods/stream/（现有用户 mod 已保留）'
 
         # 6. Save clean install manifest for reliable future uninstall.
         $uniqueTracked = @($trackedFiles | Select-Object -Unique | Sort-Object)
@@ -1030,48 +1037,48 @@ function Invoke-InstallCore {
 
         Write-Host ''
         Write-Host '  ====================================================================' -ForegroundColor Green
-        Write-Host '   VISE INSTALLED SUCCESSFULLY!' -ForegroundColor Green
+        Write-Host '   VISE 安装成功！' -ForegroundColor Green
         Write-Host '  ====================================================================' -ForegroundColor Green
-        Write-Host "  Target folder : $TargetDir" -ForegroundColor White
+        Write-Host "  目标文件夹    : $TargetDir" -ForegroundColor White
         if ($RunnerExes.Count -gt 0) {
             Write-Host "  Runner        : $($RunnerExes -join ', ')" -ForegroundColor White
         }
-        Write-Host "  Plugins       : $($installedPlugins -join ', ')" -ForegroundColor White
-        Write-Host "  Config        : vise.ini ($iniStatus)" -ForegroundColor White
+        Write-Host "  插件          : $($installedPlugins -join ', ')" -ForegroundColor White
+        Write-Host "  配置          : vise.ini ($iniStatus)" -ForegroundColor White
         Write-Host ''
-        Write-Host '  Next steps:' -ForegroundColor Cyan
-        Write-Host '    1. Launch your runner as usual -- VISE loads automatically.' -ForegroundColor Gray
+        Write-Host '  后续步骤：' -ForegroundColor Cyan
+        Write-Host '    1. 照常启动你的 runner —— VISE 会自动加载。' -ForegroundColor Gray
         if ($installedPlugins -contains 'vise-menu.asi') {
-            Write-Host '    2. Press F4 in-game to open the VISE Trainer Menu.' -ForegroundColor Gray
+            Write-Host '    2. 在游戏中按 F4 打开 VISE 修改器菜单。' -ForegroundColor Gray
         }
         if ($installedPlugins -contains 'vise-mnk.asi') {
-            Write-Host '    3. PC Mouse & Keyboard (vise-mnk.asi) is active by default (F2 = Mouse Look).' -ForegroundColor Gray
+            Write-Host '    3. 键鼠支持（vise-mnk.asi）默认启用（F2 = 鼠标视角）。' -ForegroundColor Gray
         }
-        Write-Host '    4. Drop Luau scripts into scripts/ (auto hot-reload) and asset' -ForegroundColor Gray
-        Write-Host '       overrides/add-ons into mods/ or mods/stream/.' -ForegroundColor Gray
-        Write-Host '    5. Need help or want mods? Join Fluxer: https://fluxer.gg/qVj9nZUv' -ForegroundColor Gray
+        Write-Host '    4. 将 Luau 脚本放入 scripts/（自动热重载），将资源' -ForegroundColor Gray
+        Write-Host '       覆盖/附加内容放入 mods/ 或 mods/stream/。' -ForegroundColor Gray
+        Write-Host '    5. 需要帮助或想获取 mod？加入 Fluxer：https://fluxer.gg/qVj9nZUv' -ForegroundColor Gray
         Write-Host ''
         return 0
     } catch [System.UnauthorizedAccessException] {
         Write-Host ''
-        Write-Err "Permission denied while writing to '$TargetDir'."
-        Write-Host '      Try right-clicking Install-VISE.cmd -> "Run as administrator",' -ForegroundColor Yellow
-        Write-Host '      or move your runner folder outside Program Files.' -ForegroundColor Yellow
+        Write-Err "写入 '$TargetDir' 时权限被拒绝。"
+        Write-Host '      请尝试右键点击 Install-VISE.cmd -> “以管理员身份运行”，' -ForegroundColor Yellow
+        Write-Host '      或将你的 runner 文件夹移出 Program Files。' -ForegroundColor Yellow
         return 1
     } catch [System.IO.IOException] {
         Write-Host ''
-        Write-Err "File copy failed (file may be locked by a running runner): $($_.Exception.Message)"
-        Write-Host '      Close your runner completely and run Install-VISE.cmd again.' -ForegroundColor Yellow
+        Write-Err "文件复制失败（文件可能被正在运行的 runner 锁定）：$($_.Exception.Message)"
+        Write-Host '      请完全关闭 runner，然后重新运行 Install-VISE.cmd。' -ForegroundColor Yellow
         return 3
     } catch {
         Write-Host ''
-        Write-Err "Install failed: $($_.Exception.Message)"
+        Write-Err "安装失败：$($_.Exception.Message)"
         return 1
     }
 }
 
 # ---------------------------------------------------------------------------
-# Core Uninstall Implementation (returns integer exit code)
+# 卸载核心实现（返回整数退出代码）
 # ---------------------------------------------------------------------------
 function Invoke-UninstallCore {
     param(
@@ -1080,7 +1087,7 @@ function Invoke-UninstallCore {
     )
 
     if (-not (Wait-ForRunnerClosed -TargetDir $TargetDir -Interactive $Interactive)) {
-        Write-Err 'Runner process is still running from the target folder; close it and try again.'
+        Write-Err 'runner 进程仍在从目标文件夹运行；请关闭后重试。'
         return 3
     }
 
@@ -1099,7 +1106,7 @@ function Invoke-UninstallCore {
                 }
             }
         } catch {
-            Write-Warn "Could not parse $MANIFEST_NAME; falling back to standard VISE file list."
+            Write-Warn "无法解析 $MANIFEST_NAME；将回退到标准 VISE 文件列表。"
         }
     }
 
@@ -1169,26 +1176,26 @@ function Invoke-UninstallCore {
 
     if ($existingTargets.Count -eq 0 -and -not $hasManifest -and -not $hasBackup) {
         Write-Host ''
-        Write-Warn "No VISE files were found in: $TargetDir"
+        Write-Warn "在以下位置未找到 VISE 文件：$TargetDir"
         return 4
     }
 
     Write-Host ''
-    Write-Host "  Target folder: $TargetDir" -ForegroundColor White
-    Write-Host "  VISE files to remove ($($existingTargets.Count)):" -ForegroundColor Yellow
+    Write-Host "  目标文件夹：$TargetDir" -ForegroundColor White
+    Write-Host "  要移除的 VISE 文件（$($existingTargets.Count)）：" -ForegroundColor Yellow
     foreach ($rel in $existingTargets) {
         Write-Host "    - $rel" -ForegroundColor DarkGray
     }
     if ($hasBackup) {
-        Write-Host '  Backup to restore: xinput1_4.dll.pre-vise.bak -> xinput1_4.dll' -ForegroundColor Cyan
+        Write-Host '  将恢复的备份：xinput1_4.dll.pre-vise.bak -> xinput1_4.dll' -ForegroundColor Cyan
     }
     Write-Host ''
-    Write-Host '  Your runner .exe, SDL3.dll, game saves, and custom mods/scripts/plugins will NOT be touched.' -ForegroundColor Green
+    Write-Host '  你的 runner .exe、SDL3.dll、游戏存档以及自定义 mod/脚本/插件都不会被改动。' -ForegroundColor Green
 
     if ($Interactive) {
-        $confirm = Read-PromptLine '  Proceed with uninstalling VISE? [y/N]: '
+        $confirm = Read-PromptLine '  确认卸载 VISE 吗？[y/N]: '
         if ($null -eq $confirm -or $confirm.Trim() -notmatch '^[Yy]') {
-            Write-Info 'Uninstall cancelled.'
+            Write-Info '已取消卸载。'
             return 0
         }
     }
@@ -1213,7 +1220,7 @@ function Invoke-UninstallCore {
                 [System.IO.File]::Delete($targetXinput)
             }
             [System.IO.File]::Move($xinputBak, $targetXinput)
-            Write-Ok 'Restored pre-existing xinput1_4.dll from xinput1_4.dll.pre-vise.bak'
+            Write-Ok '已从 xinput1_4.dll.pre-vise.bak 恢复原有的 xinput1_4.dll'
         }
 
         # Remove VISE directories ONLY if completely empty (never touch user files!).
@@ -1242,28 +1249,28 @@ function Invoke-UninstallCore {
 
         Write-Host ''
         Write-Host '  ====================================================================' -ForegroundColor Green
-        Write-Host "   VISE UNINSTALLED CLEANLY! ($removedCount file(s) removed)" -ForegroundColor Green
+        Write-Host "   VISE 已干净卸载！（已移除 $removedCount 个文件）" -ForegroundColor Green
         Write-Host '  ====================================================================' -ForegroundColor Green
         if ($keptNonEmpty.Count -gt 0) {
-            Write-Info "Kept non-empty folder(s) containing your custom files: $($keptNonEmpty -join ', ')"
+            Write-Info "已保留包含你自定义文件的非空文件夹：$($keptNonEmpty -join ', ')"
         }
-        Write-Host '  Runner executable, SDL3.dll, custom mods/scripts, and saves were left untouched.' -ForegroundColor Gray
+        Write-Host '  runner 可执行文件、SDL3.dll、自定义 mod/脚本以及存档均未改动。' -ForegroundColor Gray
         return 0
     } catch {
         Write-Host ''
-        Write-Err "Uninstall encountered an error: $($_.Exception.Message)"
-        Write-Host '      Make sure your runner is closed and try again.' -ForegroundColor Yellow
+        Write-Err "卸载时发生错误：$($_.Exception.Message)"
+        Write-Host '      请确认 runner 已关闭，然后重试。' -ForegroundColor Yellow
         return 1
     }
 }
 
 # ---------------------------------------------------------------------------
-# Interactive Menu Wrappers
+# 交互式菜单包装函数
 # ---------------------------------------------------------------------------
 function Invoke-InstallViseInteractive {
     param([string]$PreselectedPath = '')
     Show-Banner
-    Write-Host '  --- Install / Update VISE ---' -ForegroundColor White
+    Write-Host '  --- 安装 / 更新 VISE ---' -ForegroundColor White
     Write-Host ''
 
     if (-not (Test-BundleReady)) {
@@ -1278,7 +1285,7 @@ function Invoke-InstallViseInteractive {
         Resolve-TargetRunnerFolder -Mode 'install'
     }
     if ($null -eq $selection) {
-        Write-Info 'Install cancelled.'
+        Write-Info '已取消安装。'
         Wait-ForEnter
         return
     }
@@ -1289,12 +1296,12 @@ function Invoke-InstallViseInteractive {
 
 function Invoke-UninstallViseInteractive {
     Show-Banner
-    Write-Host '  --- Uninstall VISE ---' -ForegroundColor White
+    Write-Host '  --- 卸载 VISE ---' -ForegroundColor White
     Write-Host ''
 
     $selection = Resolve-TargetRunnerFolder -Mode 'uninstall'
     if ($null -eq $selection) {
-        Write-Info 'Uninstall cancelled.'
+        Write-Info '已取消卸载。'
         Wait-ForEnter
         return
     }
@@ -1304,17 +1311,17 @@ function Invoke-UninstallViseInteractive {
 }
 
 function Show-CliUsage {
-    Write-Host 'VISE 1-Click Installer CLI Usage:' -ForegroundColor Cyan
-    Write-Host '  Install-VISE.cmd                           Launch interactive installer menu'
-    Write-Host '  Install-VISE.cmd /install   "<runner_dir>" Non-interactive install / upgrade'
-    Write-Host '  Install-VISE.cmd /uninstall "<runner_dir>" Non-interactive clean uninstall'
-    Write-Host '  Install-VISE.cmd /help                     Show this help text'
+    Write-Host 'VISE 一键安装程序命令行用法：' -ForegroundColor Cyan
+    Write-Host '  Install-VISE.cmd                           启动交互式安装菜单'
+    Write-Host '  Install-VISE.cmd /install   "<runner_dir>" 非交互式安装 / 升级'
+    Write-Host '  Install-VISE.cmd /uninstall "<runner_dir>" 非交互式干净卸载'
+    Write-Host '  Install-VISE.cmd /help                     显示此帮助文本'
     Write-Host ''
-    Write-Host 'Exit codes: 0=OK, 1=Error/Bad args, 2=Missing bundle DLLs, 3=Runner running/locked, 4=Nothing to uninstall'
+    Write-Host '退出代码：0=正常，1=错误/参数无效，2=缺少安装包 DLL，3=Runner 正在运行/被锁定，4=没有可卸载的内容'
 }
 
 # ---------------------------------------------------------------------------
-# Entry Point: CLI Mode vs Interactive Menu
+# 入口点：命令行模式与交互式菜单
 # ---------------------------------------------------------------------------
 $arg1 = if ($null -ne $env:VISE_ARG1) { $env:VISE_ARG1.Trim() } else { '' }
 $arg2 = if ($null -ne $env:VISE_ARG2) { $env:VISE_ARG2.Trim() } else { '' }
@@ -1327,7 +1334,7 @@ if (-not [string]::IsNullOrWhiteSpace($arg1)) {
                 exit 2
             }
             if ([string]::IsNullOrWhiteSpace($arg2)) {
-                Write-Err 'Missing target folder for /install.'
+                Write-Err '缺少 /install 的目标文件夹。'
                 Show-CliUsage
                 exit 1
             }
@@ -1340,7 +1347,7 @@ if (-not [string]::IsNullOrWhiteSpace($arg1)) {
         }
         '^(/|\-\-?)uninstall$' {
             if ([string]::IsNullOrWhiteSpace($arg2)) {
-                Write-Err 'Missing target folder for /uninstall.'
+                Write-Err '缺少 /uninstall 的目标文件夹。'
                 Show-CliUsage
                 exit 1
             }
@@ -1358,7 +1365,7 @@ if (-not [string]::IsNullOrWhiteSpace($arg1)) {
         default {
             # Dragging a runner folder or .exe directly onto Install-VISE.cmd in Windows Explorer.
             if ($arg1.StartsWith('/') -or $arg1.StartsWith('-')) {
-                Write-Err "Unknown argument: $arg1"
+                Write-Err "未知参数：$arg1"
                 Show-CliUsage
                 exit 1
             }
@@ -1368,26 +1375,26 @@ if (-not [string]::IsNullOrWhiteSpace($arg1)) {
     }
 }
 
-# Interactive Main Menu Loop
+# 交互式主菜单循环
 while ($true) {
     Show-Banner
 
     if (-not (Test-BundleReady)) {
-        Write-Warn 'Bundle DLLs (xinput1_4.dll / vise_core.dll) not found next to Install-VISE.cmd.'
-        Write-Host '      Extract the ENTIRE ZIP archive before choosing [1] Install.' -ForegroundColor Yellow
+        Write-Warn '未在 Install-VISE.cmd 旁边找到安装包 DLL（xinput1_4.dll / vise_core.dll）。'
+        Write-Host '      请先完整解压 ZIP 压缩包，再选择 [1] 安装。' -ForegroundColor Yellow
         Write-Host ''
     }
 
-    Write-Host '  What would you like to do?' -ForegroundColor White
+    Write-Host '  你想执行什么操作？' -ForegroundColor White
     Write-Host ''
-    Write-Host '    [1] Install / Update VISE        (1-Click setup into your runner folder)' -ForegroundColor Green
-    Write-Host '    [2] Uninstall VISE               (Clean removal; keeps runner & saves)' -ForegroundColor Yellow
-    Write-Host '    [3] Open VISE Fluxer Community   (https://fluxer.gg/qVj9nZUv)' -ForegroundColor Cyan
-    Write-Host '    [4] Open VISE Native DB          (https://letilav0.github.io/VISE/)' -ForegroundColor Cyan
-    Write-Host '    [0] Exit' -ForegroundColor DarkGray
+    Write-Host '    [1] 安装 / 更新 VISE            （一键安装到你的 runner 文件夹）' -ForegroundColor Green
+    Write-Host '    [2] 卸载 VISE                   （干净移除；保留 runner 和存档）' -ForegroundColor Yellow
+    Write-Host '    [3] 打开 VISE Fluxer 社区       (https://fluxer.gg/qVj9nZUv)' -ForegroundColor Cyan
+    Write-Host '    [4] 打开 VISE Native DB         (https://letilav0.github.io/VISE/)' -ForegroundColor Cyan
+    Write-Host '    [0] 退出' -ForegroundColor DarkGray
     Write-Host ''
 
-    $choice = Read-PromptLine '  Select an option [1-4, 0 to exit]: '
+    $choice = Read-PromptLine '  请选择操作 [1-4，0 退出]: '
     if ($null -eq $choice) {
         break
     }
@@ -1396,7 +1403,7 @@ while ($true) {
         '1' { Invoke-InstallViseInteractive }
         '2' { Invoke-UninstallViseInteractive }
         '3' {
-            Open-UrlSafe -Url $FLUXER_URL -Label 'VISE Fluxer Community'
+            Open-UrlSafe -Url $FLUXER_URL -Label 'VISE Fluxer 社区'
             Wait-ForEnter
         }
         '4' {
@@ -1407,7 +1414,7 @@ while ($true) {
         'q' { break }
         'Q' { break }
         default {
-            Write-Warn "Unknown option '$choice'. Please enter 1, 2, 3, 4, or 0."
+            Write-Warn "未知选项 '$choice'。请输入 1、2、3、4 或 0。"
             Start-Sleep -Milliseconds 900
         }
     }

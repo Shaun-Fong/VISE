@@ -57,6 +57,9 @@ jobs:
               'plugins/vise-mnk.asi'
               'plugins/vise-luau.asi'
               'plugins/.disabled/hello.asi'
+              'viseFonts/ViseSans-Regular.ttf'
+              'viseFonts/ViseSans-Bold.ttf'
+              'viseFonts/LICENSE-NotoSansSC.txt'
               'profiles/1.0.2.1.json'
               'profiles/natives.1.0.2.1.json'
               'tools/vise-manage.py'
@@ -85,7 +88,7 @@ jobs:
           Set-Content -LiteralPath (Join-Path $fakeRunner 'xinput1_4.dll') -Value 'orig-xinput' -NoNewline
           & $installerCmd /install (Join-Path $e2eRoot 'CNF-Larp (CI)')
           if ($LASTEXITCODE -ne 0) { throw "Install-VISE.cmd /install failed with exit code $LASTEXITCODE" }
-          foreach ($chk in @('xinput1_4.dll', 'xinput1_4.dll.pre-vise.bak', 'vise_core.dll', 'vise.ini', 'plugins\vise-menu.asi', 'plugins\vise-vfs.asi', 'plugins\vise-mnk.asi', 'plugins\vise-luau.asi')) {
+          foreach ($chk in @('xinput1_4.dll', 'xinput1_4.dll.pre-vise.bak', 'vise_core.dll', 'vise.ini', 'plugins\vise-menu.asi', 'plugins\vise-vfs.asi', 'plugins\vise-mnk.asi', 'plugins\vise-luau.asi', 'viseFonts\ViseSans-Regular.ttf', 'viseFonts\ViseSans-Bold.ttf')) {
             if (-not (Test-Path -LiteralPath (Join-Path $fakeRunner $chk) -PathType Leaf)) {
               throw "Install-VISE.cmd CI E2E missing expected file '$chk'"
             }
