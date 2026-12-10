@@ -23,6 +23,9 @@ Chinese, and the UI fonts ship with the bundle. Release notes:
 - **Chinese one-click installer (`scripts/Install-VISE.cmd`):** menu, `/help`, interactive directory prompts, backup/overwrite warnings, errors and the uninstall output are Chinese. The payload is still ASCII-only PowerShell sourced from `$env:windir` so a default Windows PowerShell 5.1 host can run it in 936; the cmd shim runs `chcp 65001` so the Chinese renders in a stock console.
 - **Runtime bundles ship the fonts:** `package-runner-bundle.ps1` adds `viseFonts/*.ttf` and the OFL licence to the menu block, the installer copies `viseFonts/` after the plugins and records it in the uninstall manifest, and `release.yml`'s required-entry preflight checks the font files.
 
+### Fixed
+- **D3D11 overlay lost its Latin glyphs:** `zh::append_glyph_ranges()` emitted only the dictionary's CJK ranges, so the D3D11 window — which replaces its built-in Latin range with the table — rendered ASCII values, counters and key hints as tofu. The range list now always starts with Latin-1 (`0x0020-0x00FF`) before the CJK runs.
+
 ### Notes
 - Menu, logs, `vise.ini`, `vise-menu-settings.json`, plugin ABI exports, Luau API and the search index stay English; a menu-extension plugin's own strings are shown as provided, so plugin authors may pass Chinese directly.
 
