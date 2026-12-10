@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.3.3-zhc] - 2026-12-11
+
+`v0.3.3-zhc` is the `zhc` branch build on top of `v0.3.2-zhc`: the Chinese menus, plugin submenus,
+installer and 2.0x-5.0x UI scale are unchanged, and a system-font fallback now renders Chinese text
+that is not part of the bundled dictionary instead of `?`. Release notes:
+[docs/releases/v0.3.3-zhc.md](docs/releases/v0.3.3-zhc.md).
+
+### Fixed
+- **Chinese text rendered as `?`:** the bundled `ViseSans` subset only carries the dictionary's 927
+  code points, so Chinese added by Luau mods (custom menu labels, script names, menu-extension ABI
+  titles) and a few `vise-mnk`/`vise-vfs` strings fell back to ImGui's missing-glyph `?` (11 MnK
+  characters and 15 VFS characters were outside the subset). Both the D3D11 overlay and the core
+  DX12 overlay now merge an installed Windows CJK font (Microsoft YaHei, then DengXian/SimHei/SimSun)
+  over the full ideograph block for the 17px body font and the 2500 common characters for bold;
+  bundled glyphs still win, so Latin metrics are unchanged, and a system without any CJK font keeps
+  the previous dictionary-only behaviour. The fallback also covers installations where `viseFonts/`
+  was never deployed.
+
 ## [0.3.2-zhc] - 2026-12-10
 
 `v0.3.2-zhc` is the Chinese branch (`zhc`) build of `v0.3.2`: the features, native ABI and plugin
