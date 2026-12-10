@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.3.2-zhc] - 2026-12-10
+
+`v0.3.2-zhc` is the Chinese branch (`zhc`) build of `v0.3.2`: the features, native ABI and plugin
+exports are identical, the menus, plugin submenus and one-click installer render in Simplified
+Chinese, and the UI fonts ship with the bundle. Release notes:
+[docs/releases/v0.3.2-zhc.md](docs/releases/v0.3.2-zhc.md).
+
+### Added
+- **Simplified Chinese menu (`vise-menu`):** the menu model keeps its English labels (the CTest suite, the `/` search index and the plugin ABI read them), and a display-time dictionary of 1367 entries replaces page titles, breadcrumbs, all 655 builder rows (actions, submenus, toggles, sliders, choices, text inputs), the trainer pages, 196 static toasts, prefixed lines carrying runtime values, and the HUD/shell text (`XYZ`, `HDG`, `TIME`, `FPS`, `NOCLIP`, `BACK`, `FILTER:`, `INPUT`). Unknown strings fall back to English; typing English still filters (`weapon`, `vehicle`) and `MAIN` stays English.
+- **`vise-mnk` and `vise-vfs` plugin submenus in Chinese:** titles, descriptions, every toggle and slider, the MnK status lines (`状态：原生 Runner 键鼠（待机）`, `视角：开/关`, sensitivity hint) and the VFS L1/L2 status formatters (`已挂接`, `已禁用`, `失败`, hit/mount counts). `vise-vfs`'s unit tests assert the new Chinese fragments. `vise-luau` has no host-owned UI text (its notices are script-authored) and is unchanged.
+- **Bundled Simplified Chinese fonts:** `viseFonts/ViseSans-Regular.ttf` and `ViseSans-Bold.ttf` are static instances of Noto Sans SC (SIL OFL 1.1) subset to the dictionary's 1026 codepoints plus ASCII and common punctuation, about 326 KiB each. The D3D11 overlay loads them first and the DX12 in-game overlay loads them from its `viseFonts/` asset root; `core` gained `Dx12ImGuiOverlay::set_extra_glyph_codepoints()` so the atlas is built from the dictionary's codepoints instead of `GetGlyphRangesDefault()`. Missing files or glyphs still degrade to the previous Latin path, and `resolve_display_text()` keeps ASCII substitutions for punctuation.
+- **Dictionary maintenance toolchain:** `plugins/vise-menu/tools/localization/` holds `extract.py` (inventories the English literals), `gen.py` (writes `src/localization.{hpp,cpp}`, refusing untranslated or unknown entries) and `make-fonts.ps1` (re-instances and re-subsets the fonts after new characters appear); behavior and invariants are documented in [docs/localization.md](docs/localization.md).
+
+### Changed
+- **Chinese one-click installer (`scripts/Install-VISE.cmd`):** menu, `/help`, interactive directory prompts, backup/overwrite warnings, errors and the uninstall output are Chinese. The payload is still ASCII-only PowerShell sourced from `$env:windir` so a default Windows PowerShell 5.1 host can run it in 936; the cmd shim runs `chcp 65001` so the Chinese renders in a stock console.
+- **Runtime bundles ship the fonts:** `package-runner-bundle.ps1` adds `viseFonts/*.ttf` and the OFL licence to the menu block, the installer copies `viseFonts/` after the plugins and records it in the uninstall manifest, and `release.yml`'s required-entry preflight checks the font files.
+
+### Notes
+- Menu, logs, `vise.ini`, `vise-menu-settings.json`, plugin ABI exports, Luau API and the search index stay English; a menu-extension plugin's own strings are shown as provided, so plugin authors may pass Chinese directly.
+
 ## [Unreleased]
 
 ### Added
