@@ -1114,6 +1114,53 @@ std::string bundled_font_path(const char* file_name) {
     return path;
 }
 
+// Absolute path of a Windows system font with broad Simplified-Chinese coverage.
+// It is merged as a glyph fallback for text outside the bundled ViseSans subset
+// (custom Luau menus, MnK/VFS strings) so ImGui never falls back to '?'.
+std::string system_cjk_font_path(bool bold) {
+    static const char* const kRegularCandidates[] = {
+        "msyh.ttc", "msyh.ttf", "Deng.ttf", "simhei.ttf", "simsun.ttc",
+    };
+    static const char* const kBoldCandidates[] = {
+        "msyhbd.ttc", "msyhbd.ttf", "Dengb.ttf", "simhei.ttf",
+    };
+    char win_dir[MAX_PATH]{};
+    const UINT len = GetWindowsDirectoryA(win_dir, MAX_PATH);
+    if (len == 0u || len >= MAX_PATH) {
+        return {};
+    }
+    const std::string fonts = std::string(win_dir) + "\\Fonts\\";
+    const char* const* candidates = bold ? kBoldCandidates : kRegularCandidates;
+    const std::size_t count = bold ? (sizeof(kBoldCandidates) / sizeof(kBoldCandidates[0]))
+                                   : (sizeof(kRegularCandidates) / sizeof(kRegularCandidates[0]));
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::string path = fonts + candidates[i];
+        if (file_exists_ansi(path.c_str())) {
+            return path;
+        }
+    }
+    return {};
+}
+
+// Merge a system CJK font into the most recently added ImGui font. Existing
+// glyphs (bundled ViseSans) win, so Latin shapes stay intact while every CJK
+// range the bundled subset lacks becomes renderable.
+bool merge_system_cjk_font(ImGuiIO& io, float size_px, bool bold, const ImWchar* ranges) {
+    if (ranges == nullptr || io.Fonts->Fonts.Size == 0) {
+        return false;
+    }
+    const std::string path = system_cjk_font_path(bold);
+    if (path.empty()) {
+        return false;
+    }
+    ImFontConfig cfg{};
+    cfg.MergeMode = true;
+    cfg.OversampleH = 1;
+    cfg.OversampleV = 1;
+    cfg.PixelSnapH = true;
+    return io.Fonts->AddFontFromFileTTF(path.c_str(), size_px, &cfg, ranges) != nullptr;
+}
+
 ImFont* load_first_font(ImGuiIO& io, const char* const* candidates, std::size_t count, float size_px,
                         const ImWchar* ranges = nullptr) {
     static constexpr ImWchar kOverlayGlyphRanges[] = {
@@ -1697,7 +1744,17 @@ void OverlayD3D11::thread_main() {
         };
 
         body_font = load_first_font(io, kBodyFonts, 3, 17.0f, glyph_ranges.data());
+        if (body_font) {
+            // The bundled subset covers the localized menu strings only; text added
+            // by Luau mods can use any ideograph. Merge a system CJK font over the
+            // full block so those characters never render as ImGui's '?' fallback.
+            (void)merge_system_cjk_font(io, 17.0f, false, io.Fonts->GetGlyphRangesChineseFull());
+        }
         bold_font = load_first_font(io, kBoldFonts, 3, 17.0f, glyph_ranges.data());
+        if (bold_font) {
+            (void)merge_system_cjk_font(io, 17.0f, true,
+                                        io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+        }
         title_font = load_first_font(io, kTitleFonts, 4, 30.0f, glyph_ranges.data());
         if (!body_font) {
             body_font = io.Fonts->AddFontDefault();

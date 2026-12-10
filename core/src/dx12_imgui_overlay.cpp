@@ -60,6 +60,27 @@ std::filesystem::path utf8_path(std::string_view utf8)
         u8.push_back(static_cast<char8_t>(static_cast<unsigned char>(ch)));
     return std::filesystem::path(u8);
 }
+
+// First installed Windows font with broad Simplified-Chinese coverage. Used as
+// a merged fallback for glyphs outside the host-provided code point set.
+std::filesystem::path system_cjk_font_path()
+{
+    static const wchar_t* const candidates[] = {
+        L"msyh.ttc", L"msyh.ttf", L"Deng.ttf", L"simhei.ttf", L"simsun.ttc",
+    };
+    wchar_t win_dir[MAX_PATH]{};
+    const UINT length = GetWindowsDirectoryW(win_dir, MAX_PATH);
+    if (length == 0u || length >= MAX_PATH)
+        return {};
+    const std::filesystem::path fonts = std::filesystem::path(win_dir) / L"Fonts";
+    for (const wchar_t* name : candidates) {
+        const std::filesystem::path path = fonts / name;
+        std::error_code error;
+        if (std::filesystem::is_regular_file(path, error))
+            return path;
+    }
+    return {};
+}
 #endif
 
 constexpr UINT kTempWidth = 64u;
@@ -1657,6 +1678,34 @@ void Dx12ImGuiOverlay::rebuild_custom_fonts()
     }
     const ImWchar* glyph_range_ptr = glyph_ranges.empty() ? nullptr : glyph_ranges.data();
 
+    // Menus that ask for CJK code points can also receive text from user mods
+    // (custom menu labels, script names) that is outside the requested set.
+    // Merge a system CJK font for the small text sizes so those characters never
+    // fall back to ImGui's '?' glyph.
+    std::vector<unsigned char> cjk_fallback;
+    const ImWchar* cjk_ranges = nullptr;
+    if (!glyph_ranges.empty()) {
+        const auto cjk_path = system_cjk_font_path();
+        if (!cjk_path.empty()) {
+            std::ifstream file(cjk_path, std::ios::binary);
+            if (file) {
+                file.seekg(0, std::ios::end);
+                const std::streamoff length = file.tellg();
+                file.seekg(0, std::ios::beg);
+                if (length > 0 && static_cast<uint64_t>(length) <= kMaxFontFileBytes) {
+                    cjk_fallback.resize(static_cast<std::size_t>(length));
+                    file.read(reinterpret_cast<char*>(cjk_fallback.data()), length);
+                    if (!file) {
+                        cjk_fallback.clear();
+                    }
+                }
+            }
+        }
+        if (!cjk_fallback.empty()) {
+            cjk_ranges = io.Fonts->GetGlyphRangesChineseSimplifiedCommon();
+        }
+    }
+
     {
         std::lock_guard<std::mutex> lock(font_mutex_);
         for (FontEntry& entry : fonts_) {
@@ -1701,6 +1750,17 @@ void Dx12ImGuiOverlay::rebuild_custom_fonts()
             entry.font_ptr = font;
             entry.loaded = true;
             entry.failed = false;
+            if (cjk_ranges != nullptr && entry.size_px <= 20.0f) {
+                ImFontConfig merge_cfg{};
+                merge_cfg.MergeMode = true;
+                merge_cfg.RasterizerDensity = entry.rasterizer_density;
+                merge_cfg.OversampleH = 1;
+                merge_cfg.OversampleV = 1;
+                merge_cfg.PixelSnapH = true;
+                (void)io.Fonts->AddFontFromMemoryTTF(
+                    cjk_fallback.data(), static_cast<int>(cjk_fallback.size()),
+                    entry.size_px, &merge_cfg, cjk_ranges);
+            }
         }
         io.Fonts->Build();
         for (FontEntry& entry : fonts_) {
