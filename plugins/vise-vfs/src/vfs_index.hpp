@@ -99,20 +99,20 @@ struct VfsCounters {
                                                            bool hook_active,
                                                            bool hook_failed,
                                                            bool enabled) {
-    const char* hook_str = hook_active ? "active" : (hook_failed ? "failed" : "deferred");
-    char buf[128]{};
+    const char* hook_str = hook_active ? "已挂接" : (hook_failed ? "失败" : "延迟");
+    char buf[256]{};
     if (!enabled) {
         std::snprintf(buf, sizeof(buf),
-                      "L1 Loose: OFF (%s) | %zu files, %zu mounts",
+                      "L1 松散：关（%s）| %zu 文件, %zu 挂载",
                       hook_str, st.file_count, st.mount_count);
     } else if (cnt.redirect_hits > 0u) {
         std::snprintf(buf, sizeof(buf),
-                      "L1 Loose: %s | %zu files, %zu mounts (%llu hits)",
+                      "L1 松散：%s | %zu 文件, %zu 挂载 (%llu 命中)",
                       hook_str, st.file_count, st.mount_count,
                       static_cast<unsigned long long>(cnt.redirect_hits));
     } else {
         std::snprintf(buf, sizeof(buf),
-                      "L1 Loose: %s | %zu files, %zu mounts",
+                      "L1 松散：%s | %zu 文件, %zu 挂载",
                       hook_str, st.file_count, st.mount_count);
     }
     return std::string(buf);

@@ -1,5 +1,6 @@
 #include "menu_ui.hpp"
 #include "menu_overlay.hpp"
+#include "localization.hpp"
 #include "plugin_menu_registry.hpp"
 #include "trainer.hpp"
 
@@ -64,6 +65,10 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         auto rt = std::make_unique<PluginRuntime>();
         rt->host = host;
         rt->trainer.attach_host(host);
+
+        // Render menu text in Simplified Chinese (the menu model itself stays English
+        // so filters, breadcrumbs and automation keep matching their documented keys).
+        vise_menu::zh::set_enabled(true);
 
         const auto initial_settings = rt->trainer.load_settings();
         rt->ui.set_settings(initial_settings);

@@ -241,13 +241,13 @@ std::string format_menu_status_label(MnkRuntime& rt, const vise_mnk::MnkConfig& 
     std::string suffix;
     if (!cfg.enabled) {
         if (rt.native_mnk_runner_detected) {
-            return "Status: Native Runner MnK (Standby)";
+            return "状态：原生 Runner 键鼠（待机）";
         }
-        suffix = " | Disabled";
+        suffix = " | 已禁用";
     } else {
-        suffix = look ? " | Look: ON" : " | Look: OFF";
+        suffix = look ? " | 视角：开" : " | 视角：关";
     }
-    return "Status: " + backend + suffix;
+    return "状态：" + backend + suffix;
 }
 
 void log_status_snapshot(MnkRuntime& rt) {
@@ -863,12 +863,12 @@ void rebuild_vise_menu_items(MnkRuntime& rt) {
     const std::string aim_str = vise_mnk::detail::format_fixed_2(cfg.aim_sens_mult);
     const std::string dz_str = vise_mnk::detail::format_fixed_2(cfg.deadzone_comp);
 
-    const std::string sens_up_label = "Mouse Sensitivity: " + sens_str + " (+0.15)";
-    const std::string sens_dn_label = "Mouse Sensitivity: " + sens_str + " (-0.15)";
-    const std::string aim_up_label = "Aim Sensitivity (RMB): " + aim_str + " (+0.05)";
-    const std::string aim_dn_label = "Aim Sensitivity (RMB): " + aim_str + " (-0.05)";
-    const std::string dz_up_label = "Deadzone Comp: " + dz_str + " (+0.02)";
-    const std::string dz_dn_label = "Deadzone Comp: " + dz_str + " (-0.02)";
+    const std::string sens_up_label = "鼠标灵敏度：" + sens_str + "（+0.15）";
+    const std::string sens_dn_label = "鼠标灵敏度：" + sens_str + "（-0.15）";
+    const std::string aim_up_label = "瞄准灵敏度（右键）：" + aim_str + "（+0.05）";
+    const std::string aim_dn_label = "瞄准灵敏度（右键）：" + aim_str + "（-0.05）";
+    const std::string dz_up_label = "摇杆死区补偿：" + dz_str + "（+0.02）";
+    const std::string dz_dn_label = "摇杆死区补偿：" + dz_str + "（-0.02）";
 
     // Register the refreshed items FIRST, then unregister old handles so the submenu is never
     // momentarily empty and vise-menu keeps the user's selected row index intact.
@@ -891,66 +891,66 @@ void rebuild_vise_menu_items(MnkRuntime& rt) {
 
     add_action(
         status_label,
-        "Live backend & Mouse Look status (read-only). Press Enter to dump full MnK diagnostics to vise.log.",
+        "实时后端与鼠标视角状态（只读）。按回车将完整 MnK 诊断写入 vise.log。",
         &menu_on_dump_status);
 
     add_toggle(
-        "Enable PC Mouse & Keyboard",
-        "Inject virtual SDL3/XInput gamepad from PC keyboard & mouse when no physical controller is connected.",
+        "启用 PC 键鼠映射",
+        "未连接实体手柄时，用 PC 键盘鼠标注入虚拟 SDL3/XInput 手柄。",
         cfg.enabled,
         &menu_on_toggle_enabled);
 
     add_toggle(
-        "Mouse Look Lock [F2]",
-        "Lock cursor to game window and map raw mouse movement to Right Stick look (also toggled with F2).",
+        "锁定鼠标视角 [F2]",
+        "将光标锁定到游戏窗口，并把原始鼠标位移映射为右摇杆视角（也可用 F2 切换）。",
         mouse_look,
         &menu_on_toggle_mouse_look);
 
     add_action(
         sens_up_label,
-        "Increase hip-fire mouse look sensitivity by +0.15 (range 0.10 - 5.00). Auto-saves to vise-mnk.ini.",
+        "腰射鼠标视角灵敏度提高 0.15（范围 0.10 - 5.00），自动保存到 vise-mnk.ini。",
         &menu_on_sens_up);
 
     add_action(
         sens_dn_label,
-        "Decrease hip-fire mouse look sensitivity by -0.15 (range 0.10 - 5.00). Auto-saves to vise-mnk.ini.",
+        "腰射鼠标视角灵敏度降低 0.15（范围 0.10 - 5.00），自动保存到 vise-mnk.ini。",
         &menu_on_sens_down);
 
     add_action(
         aim_up_label,
-        "Increase Aim-Down-Sights (RMB) sensitivity multiplier by +0.05 (range 0.15 - 1.50). Auto-saves.",
+        "开镜（右键）灵敏度倍率提高 0.05（范围 0.15 - 1.50），自动保存。",
         &menu_on_aim_sens_up);
 
     add_action(
         aim_dn_label,
-        "Decrease Aim-Down-Sights (RMB) sensitivity multiplier by -0.05 (range 0.15 - 1.50). Auto-saves.",
+        "开镜（右键）灵敏度倍率降低 0.05（范围 0.15 - 1.50），自动保存。",
         &menu_on_aim_sens_down);
 
     add_action(
         dz_up_label,
-        "Increase right-stick inner deadzone compensation by +0.02 (range 0.00 - 0.35). Auto-saves.",
+        "右摇杆内侧死区补偿提高 0.02（范围 0.00 - 0.35），自动保存。",
         &menu_on_deadzone_up);
 
     add_action(
         dz_dn_label,
-        "Decrease right-stick inner deadzone compensation by -0.02 (range 0.00 - 0.35). Auto-saves.",
+        "右摇杆内侧死区补偿降低 0.02（范围 0.00 - 0.35），自动保存。",
         &menu_on_deadzone_down);
 
     add_toggle(
-        "Invert Y Axis",
-        "Invert vertical mouse look direction. Auto-saves to vise-mnk.ini.",
+        "反转 Y 轴",
+        "反转鼠标视角的垂直方向，自动保存到 vise-mnk.ini。",
         cfg.invert_y,
         &menu_on_toggle_invert_y);
 
     add_toggle(
-        "Mouse Wheel -> D-Pad Up/Down",
-        "Optional scroll wheel pulses to D-Pad Up / D-Pad Down (OFF by default to prevent accidental phone open).",
+        "滚轮 → 十字键上/下",
+        "可选：把滚轮脉冲映射到十字键上/下（默认关闭，避免误触手机）。",
         cfg.mouse_wheel_enabled,
         &menu_on_toggle_mouse_wheel);
 
     add_action(
-        "Reset Defaults",
-        "Restore all vise-mnk settings to recommended defaults (sens=1.00, aim=0.60, dz=0.14) and save.",
+        "恢复默认设置",
+        "将全部 vise-mnk 设置恢复为推荐默认值（sens=1.00, aim=0.60, dz=0.14）并保存。",
         &menu_on_reset_defaults);
 
     for (const auto old_h : rt.menu_item_handles) {
@@ -987,8 +987,8 @@ void try_attach_vise_menu(MnkRuntime& rt) {
             ext,
             rt.menu_query,
             kMenuPageId,
-            "PC Mouse & Keyboard (vise-mnk)",
-            "Universal PC MnK -> virtual SDL3/XInput gamepad (X=Xbox X QTE fix, F2=Mouse Look, RMB=ADS mult).",
+            "PC 鼠标键盘（vise-mnk）",
+            "通用 PC 键鼠 → 虚拟 SDL3/XInput 手柄（X=Xbox X 键 QTE 修复，F2=鼠标视角，右键=开镜倍率）。",
             rt.submenu_handle)) {
         return;
     }

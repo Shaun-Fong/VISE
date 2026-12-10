@@ -1,6 +1,7 @@
 #include "overlay_dx12.hpp"
 
 #include "input_nav.hpp"
+#include "localization.hpp"
 #include "menu_ui.hpp"
 
 #include <vise/dx12_imgui_overlay.hpp>
@@ -491,6 +492,13 @@ bool OverlayDx12::start(MenuUi* ui,
         exe_dir = std::filesystem::current_path(ec);
     }
     overlay_->set_asset_root(exe_dir / "viseFonts");
+    {
+        // The localized menu renders Simplified Chinese; bake those codepoints
+        // into the bundled font subsets so no full-coverage font is required.
+        std::vector<uint32_t> codepoints;
+        zh::append_glyph_codepoints(codepoints);
+        overlay_->set_extra_glyph_codepoints(std::move(codepoints));
+    }
 
     overlay_->set_render_fn([this]() { render(); });
 
@@ -630,9 +638,16 @@ void OverlayDx12::render() {
             density = 4.0f;
         }
         if (std::fabs(density - font_density_) > 0.01f) {
-            const auto body = overlay_->load_font("LiberationSans-Regular.ttf", 17.0f, density);
-            const auto bold = overlay_->load_font("LiberationSans-Bold.ttf", 17.0f, density);
-            const auto title = overlay_->load_font("LiberationSans-Bold.ttf", 30.0f, density);
+            auto load_menu_font = [this, density](const char* bundled, const char* legacy, float px) {
+                const uint32_t handle = overlay_->load_font(bundled, px, density);
+                if (handle != 0u) {
+                    return handle;
+                }
+                return overlay_->load_font(legacy, px, density);
+            };
+            const auto body = load_menu_font("ViseSans-Regular.ttf", "LiberationSans-Regular.ttf", 17.0f);
+            const auto bold = load_menu_font("ViseSans-Bold.ttf", "LiberationSans-Bold.ttf", 17.0f);
+            const auto title = load_menu_font("ViseSans-Bold.ttf", "LiberationSans-Bold.ttf", 30.0f);
             if (body != 0u) {
                 font_body_ = body;
             }

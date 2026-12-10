@@ -836,16 +836,16 @@ void test_layer1_excludes_stream_and_layer2_rsc8_safety() {
         cnt.redirect_hits = 17u;
         const std::string s1_active = vise_vfs::format_layer1_menu_status(l1_stats, cnt, true, false, true);
         check(s1_active.size() <= 80u &&
-                  s1_active.find("active") != std::string::npos &&
-                  s1_active.find("2 files") != std::string::npos &&
-                  s1_active.find("2 mounts") != std::string::npos &&
-                  s1_active.find("17 hits") != std::string::npos,
+                  s1_active.find("已挂接") != std::string::npos &&
+                  s1_active.find("2 文件") != std::string::npos &&
+                  s1_active.find("2 挂载") != std::string::npos &&
+                  s1_active.find("17 命中") != std::string::npos,
               "Layer 1 active menu status formats hook, files, mounts, and hits crisply");
 
         const std::string s1_off = vise_vfs::format_layer1_menu_status(l1_stats, cnt, false, false, false);
         check(s1_off.size() <= 80u &&
-                  s1_off.find("OFF") != std::string::npos &&
-                  s1_off.find("deferred") != std::string::npos,
+                  s1_off.find("关") != std::string::npos &&
+                  s1_off.find("延迟") != std::string::npos,
               "Layer 1 disabled/deferred menu status formats crisply");
 
         vise_vfs::StreamStateCounts sc{};
@@ -855,13 +855,13 @@ void test_layer1_excludes_stream_and_layer2_rsc8_safety() {
         sc.failed = 1u;
         const std::string s2_active = vise_vfs::format_layer2_menu_status(l2_stats, sc, true, false, true);
         check(s2_active.size() <= 80u &&
-                  s2_active.find("active") != std::string::npos &&
-                  s2_active.find("2 bound") != std::string::npos &&
-                  s2_active.find("1 failed") != std::string::npos,
+                  s2_active.find("已挂接") != std::string::npos &&
+                  s2_active.find("2 绑定") != std::string::npos &&
+                  s2_active.find("1 失败") != std::string::npos,
               "Layer 2 active menu status formats hook, bound, and failed counts crisply");
 
         const std::string s2_fail = vise_vfs::format_layer2_menu_status(l2_stats, sc, false, true, true);
-        check(s2_fail.size() <= 80u && s2_fail.find("failed") != std::string::npos,
+        check(s2_fail.size() <= 80u && s2_fail.find("失败") != std::string::npos,
               "Layer 2 failed hook menu status formats crisply");
     }
 

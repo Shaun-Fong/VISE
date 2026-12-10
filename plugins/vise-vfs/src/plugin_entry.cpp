@@ -460,19 +460,19 @@ void refresh_vise_menu_stats(VfsRuntime& rt, bool force = false) {
         rt.l2_stats_handle = 0u;
     }
 
-    char l1_desc[240]{};
+    char l1_desc[512]{};
     std::snprintf(l1_desc, sizeof(l1_desc),
-                  "Layer 1 fiDevice VFS (mods/): %zu loose mount(s), %zu override file(s), "
-                  "%llu lookup(s), %llu hit(s). Press Enter to log full stats.",
+                  "第一层 fiDevice 虚拟文件系统（mods/）：%zu 个松散挂载，%zu 个覆盖文件，"
+                  "%llu 次查询，%llu 次命中。按回车将完整统计写入 vise.log。",
                   st.mount_count,
                   st.file_count,
                   static_cast<unsigned long long>(cnt.lookups_total),
                   static_cast<unsigned long long>(cnt.redirect_hits));
 
-    char l2_desc[240]{};
+    char l2_desc[512]{};
     std::snprintf(l2_desc, sizeof(l2_desc),
-                  "Layer 2 RawStreamer (mods/stream/): %zu bound, %zu failed, %llu mount intercept(s), "
-                  "%llu add-on(s), %llu late replace(s). Press Enter to log full stats.",
+                  "第二层 RawStreamer（mods/stream/）：%zu 个已绑定，%zu 个失败，%llu 次挂载拦截，"
+                  "%llu 个附加资源，%llu 次延迟替换。按回车将完整统计写入 vise.log。",
                   stream_sc.active_bound(),
                   stream_sc.failed,
                   static_cast<unsigned long long>(stream_cnt.mount_intercepts),
@@ -520,16 +520,16 @@ void try_attach_vise_menu(VfsRuntime& rt) {
 
     if (ext->register_submenu(
             kMenuPageId,
-            "VISE VFS (mods/ & stream/)",
-            "Layer 1 loose mount overrides (mods/) and Layer 2 single streaming assets (mods/stream/) with zero RPF edits.",
+            "VISE 虚拟文件系统（mods/ 与 stream/）",
+            "第一层松散挂载覆盖（mods/）与第二层单文件流式资源（mods/stream/），无需改动任何 RPF。",
             &rt.submenu_handle) != VISE_OK) {
         return;
     }
 
     (void)ext->register_toggle(
         kMenuPageId,
-        "Enable Loose-File Redirection",
-        "Toggle live mods/ loose-file overrides on or off without restarting.",
+        "启用松散文件重定向",
+        "无需重启即可开启或关闭 mods/ 松散文件覆盖。",
         rt.index.enabled() ? 1 : 0,
         &menu_on_toggle_enabled,
         &rt,
@@ -537,8 +537,8 @@ void try_attach_vise_menu(VfsRuntime& rt) {
 
     (void)ext->register_toggle(
         kMenuPageId,
-        "Enable Stream Overrides (mods/stream/)",
-        "Toggle Layer 2 mods/stream/ single-file streaming overrides and add-on assets.",
+        "启用流式覆盖（mods/stream/）",
+        "开启或关闭第二层 mods/stream/ 单文件流式覆盖与附加资源。",
         rt.stream_index.enabled() ? 1 : 0,
         &menu_on_toggle_stream_enabled,
         &rt,
@@ -546,16 +546,16 @@ void try_attach_vise_menu(VfsRuntime& rt) {
 
     (void)ext->register_action(
         kMenuPageId,
-        "Rescan mods/ & mods/stream/",
-        "Hot-reload both mods/ loose overrides and mods/stream/ streaming assets.",
+        "重新扫描 mods/ 与 mods/stream/",
+        "热重载 mods/ 松散覆盖与 mods/stream/ 流式资源。",
         &menu_on_rescan,
         &rt,
         &rt.rescan_action_handle);
 
     (void)ext->register_toggle(
         kMenuPageId,
-        "Verbose Redirect Logging",
-        "Log every redirected VFS file open and Layer 2 stream event to vise.log.",
+        "详细重定向日志",
+        "将每次被重定向的 VFS 文件打开与第二层流事件写入 vise.log。",
         rt.verbose_log.load(std::memory_order_relaxed) ? 1 : 0,
         &menu_on_toggle_verbose,
         &rt,
@@ -563,8 +563,8 @@ void try_attach_vise_menu(VfsRuntime& rt) {
 
     (void)ext->register_action(
         kMenuPageId,
-        "Log VFS Status & Hit Stats",
-        "Write active mounts, loose overrides, stream asset stats, and hit counters to vise.log.",
+        "记录 VFS 状态与命中统计",
+        "将当前挂载、松散覆盖、流式资源统计与命中计数写入 vise.log。",
         &menu_on_dump_status,
         &rt,
         &rt.status_action_handle);

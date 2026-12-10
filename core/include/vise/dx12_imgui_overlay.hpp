@@ -212,6 +212,11 @@ public:
     // rebuilds on the render thread before the next NewFrame. 0 means rejected.
     uint32_t load_font(const std::string& relative_path, float size_px,
                        float rasterizer_density = 1.0f);
+    // Extra BMP codepoints baked into every custom font on top of Basic
+    // Latin/Latin-1 and General Punctuation. Lets a caller render CJK text with
+    // a bundled font subset instead of shipping a full-coverage font. Rebuilds
+    // the atlas; duplicates, values below 0x20 and above 0xFFFF are dropped.
+    void set_extra_glyph_codepoints(std::vector<uint32_t> codepoints);
     int push_font(uint32_t font_id);
     void pop_font();
     void measure_text(const char* text, uint32_t font_id, float* out_w, float* out_h);
@@ -365,6 +370,7 @@ private:
     static constexpr std::size_t max_custom_fonts = 32u;
     mutable std::mutex font_mutex_{};
     std::vector<FontEntry> fonts_{};
+    std::vector<uint32_t> extra_glyph_codepoints_{};
     bool fonts_dirty_ = false;
     bool imgui_in_frame_ = false;
     float ui_scale_ = 1.0f;

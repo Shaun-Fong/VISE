@@ -139,17 +139,17 @@ struct StreamStateCounts {
                                                            bool hook_active,
                                                            bool hook_failed,
                                                            bool enabled) {
-    const char* hook_str = hook_active ? "active" : (hook_failed ? "failed" : "deferred");
+    const char* hook_str = hook_active ? "已挂接" : (hook_failed ? "失败" : "延迟");
     const std::size_t bound = sc.active_bound();
     const std::size_t total = (sc.total > 0u) ? sc.total : st.file_count;
-    char buf[128]{};
+    char buf[256]{};
     if (!enabled) {
         std::snprintf(buf, sizeof(buf),
-                      "L2 Stream: OFF (%s) | %zu bound, %zu failed",
+                      "L2 流式：关（%s）| %zu 绑定, %zu 失败",
                       hook_str, bound, sc.failed);
     } else {
         std::snprintf(buf, sizeof(buf),
-                      "L2 Stream: %s | %zu bound, %zu failed (%zu files)",
+                      "L2 流式：%s | %zu 绑定, %zu 失败 (%zu 文件)",
                       hook_str, bound, sc.failed, total);
     }
     return std::string(buf);

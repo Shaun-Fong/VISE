@@ -1516,6 +1516,20 @@ ImFont* Dx12ImGuiOverlay::custom_font(uint32_t font_id)
     return reinterpret_cast<ImFont*>(find_custom_font(font_id));
 }
 
+void Dx12ImGuiOverlay::set_extra_glyph_codepoints(std::vector<uint32_t> codepoints)
+{
+    codepoints.erase(std::remove_if(codepoints.begin(), codepoints.end(),
+                                    [](uint32_t cp) { return cp < 0x20u || cp >= 0x10000u; }),
+                     codepoints.end());
+    std::sort(codepoints.begin(), codepoints.end());
+    codepoints.erase(std::unique(codepoints.begin(), codepoints.end()), codepoints.end());
+    std::lock_guard<std::mutex> lock(font_mutex_);
+    if (extra_glyph_codepoints_ == codepoints)
+        return;
+    extra_glyph_codepoints_ = std::move(codepoints);
+    fonts_dirty_ = true;
+}
+
 void* Dx12ImGuiOverlay::find_custom_font(uint32_t font_id)
 {
     if (font_id == 0u)
@@ -1622,6 +1636,27 @@ void Dx12ImGuiOverlay::rebuild_custom_fonts()
     io.Fonts->Clear();
     io.Fonts->AddFontDefault();
 
+    // ImGui keeps the glyph-range pointer until Build(), so this vector must
+    // outlive every AddFontFromMemoryTTF call below.
+    std::vector<ImWchar> glyph_ranges;
+    {
+        std::lock_guard<std::mutex> lock(font_mutex_);
+        if (!extra_glyph_codepoints_.empty()) {
+            glyph_ranges.reserve(extra_glyph_codepoints_.size() * 2u + 9u);
+            glyph_ranges.push_back(0x0020);
+            glyph_ranges.push_back(0x00FF);
+            glyph_ranges.push_back(0x2010);
+            glyph_ranges.push_back(0x2027);
+            for (const uint32_t cp : extra_glyph_codepoints_) {
+                const auto as_wchar = static_cast<ImWchar>(cp);
+                glyph_ranges.push_back(as_wchar);
+                glyph_ranges.push_back(as_wchar);
+            }
+            glyph_ranges.push_back(0);
+        }
+    }
+    const ImWchar* glyph_range_ptr = glyph_ranges.empty() ? nullptr : glyph_ranges.data();
+
     {
         std::lock_guard<std::mutex> lock(font_mutex_);
         for (FontEntry& entry : fonts_) {
@@ -1657,8 +1692,8 @@ void Dx12ImGuiOverlay::rebuild_custom_fonts()
             }
             ImFontConfig font_config{};
             font_config.RasterizerDensity = entry.rasterizer_density;
-            ImFont* font =
-                io.Fonts->AddFontFromMemoryTTF(owned, font_bytes, entry.size_px, &font_config);
+            ImFont* font = io.Fonts->AddFontFromMemoryTTF(
+                owned, font_bytes, entry.size_px, &font_config, glyph_range_ptr);
             if (font == nullptr) {
                 entry.failed = true;
                 continue;

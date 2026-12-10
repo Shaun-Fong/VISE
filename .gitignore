@@ -1,5 +1,6 @@
 # Build trees
 build/
+build-*/
 out/
 cmake-build-*/
 CMakeCache.txt
@@ -65,3 +66,8 @@ logs/
 *.temp
 Thumbs.db
 .DS_Store
+
+# Localization toolchain intermediates
+plugins/vise-menu/tools/localization/records.json
+plugins/vise-menu/tools/localization/dynamic.json
+plugins/vise-menu/tools/localization/toasts.json

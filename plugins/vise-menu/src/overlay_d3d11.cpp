@@ -1,6 +1,7 @@
 #include "overlay_d3d11.hpp"
 
 #include "input_nav.hpp"
+#include "localization.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -1076,7 +1077,45 @@ bool file_exists_ansi(const char* path) noexcept {
     return (attrs != INVALID_FILE_ATTRIBUTES) && ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0);
 }
 
-ImFont* load_first_font(ImGuiIO& io, const char* const* candidates, std::size_t count, float size_px) {
+// Directory that holds the plugin DLL (usually <game>/plugins); the bundled menu
+// font lives in <game>/viseFonts, i.e. one level up in the runner layout.
+std::string overlay_module_directory() {
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCSTR>(&overlay_module_directory), &module) ||
+        module == nullptr) {
+        return {};
+    }
+    char path[MAX_PATH]{};
+    const DWORD len = GetModuleFileNameA(module, path, MAX_PATH);
+    if (len == 0u || len >= MAX_PATH) {
+        return {};
+    }
+    std::string dir(path, len);
+    const std::size_t slash = dir.find_last_of("\\/");
+    if (slash == std::string::npos) {
+        return {};
+    }
+    dir.resize(slash);
+    return dir;
+}
+
+// Absolute path of a font shipped next to the plugins, or empty when the bundle
+// does not carry it (older installs keep using the Windows system fonts).
+std::string bundled_font_path(const char* file_name) {
+    static const std::string dir = overlay_module_directory();
+    if (dir.empty()) {
+        return {};
+    }
+    std::string path = dir + "\\..\\viseFonts\\" + file_name;
+    if (!file_exists_ansi(path.c_str())) {
+        return {};
+    }
+    return path;
+}
+
+ImFont* load_first_font(ImGuiIO& io, const char* const* candidates, std::size_t count, float size_px,
+                        const ImWchar* ranges = nullptr) {
     static constexpr ImWchar kOverlayGlyphRanges[] = {
         0x0020, 0x00FF, // Basic Latin + Latin-1 Supplement
         0x2010, 0x2027, // General Punctuation (en-dash, em-dash, quotes, bullet, ellipsis)
@@ -1088,9 +1127,10 @@ ImFont* load_first_font(ImGuiIO& io, const char* const* candidates, std::size_t 
     cfg.OversampleV = 1;
     cfg.PixelSnapH = true;
 
+    const ImWchar* glyph_ranges = ranges != nullptr ? ranges : kOverlayGlyphRanges;
     for (std::size_t i = 0; i < count; ++i) {
         if (file_exists_ansi(candidates[i])) {
-            if (ImFont* f = io.Fonts->AddFontFromFileTTF(candidates[i], size_px, &cfg, kOverlayGlyphRanges)) {
+            if (ImFont* f = io.Fonts->AddFontFromFileTTF(candidates[i], size_px, &cfg, glyph_ranges)) {
                 return f;
             }
         }
@@ -1631,24 +1671,34 @@ void OverlayD3D11::thread_main() {
         io.LogFilename = nullptr;
         io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
 
-        // Load crisp Windows system fonts (never CJK fallback fonts).
-        static constexpr const char* kBodyFonts[] = {
+        // Prefer the bundled Vise font (covers every glyph the localized menu can
+        // emit, CJK included), then fall back to crisp Windows system fonts.
+        static const std::string kBundleBody = bundled_font_path("ViseSans-Regular.ttf");
+        static const std::string kBundleBold = bundled_font_path("ViseSans-Bold.ttf");
+        static std::vector<ImWchar> glyph_ranges;
+        if (glyph_ranges.empty()) {
+            zh::append_glyph_ranges(glyph_ranges);
+        }
+        const char* kBodyFonts[] = {
+            kBundleBody.c_str(),
             "C:\\Windows\\Fonts\\segoeui.ttf",
             "C:\\Windows\\Fonts\\arial.ttf",
         };
-        static constexpr const char* kBoldFonts[] = {
+        const char* kBoldFonts[] = {
+            kBundleBold.c_str(),
             "C:\\Windows\\Fonts\\segoeuib.ttf",
             "C:\\Windows\\Fonts\\arialbd.ttf",
         };
-        static constexpr const char* kTitleFonts[] = {
+        const char* kTitleFonts[] = {
+            kBundleBold.c_str(),
             "C:\\Windows\\Fonts\\georgiaz.ttf",
             "C:\\Windows\\Fonts\\georgiab.ttf",
             "C:\\Windows\\Fonts\\timesbi.ttf",
         };
 
-        body_font = load_first_font(io, kBodyFonts, 2, 17.0f);
-        bold_font = load_first_font(io, kBoldFonts, 2, 17.0f);
-        title_font = load_first_font(io, kTitleFonts, 3, 30.0f);
+        body_font = load_first_font(io, kBodyFonts, 3, 17.0f, glyph_ranges.data());
+        bold_font = load_first_font(io, kBoldFonts, 3, 17.0f, glyph_ranges.data());
+        title_font = load_first_font(io, kTitleFonts, 4, 30.0f, glyph_ranges.data());
         if (!body_font) {
             body_font = io.Fonts->AddFontDefault();
         }

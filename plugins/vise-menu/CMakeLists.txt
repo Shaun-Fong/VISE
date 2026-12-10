@@ -65,6 +65,7 @@ endif()
 add_library(vise_menu_asi SHARED
     src/plugin_entry.cpp
     src/menu_ui.cpp
+    src/localization.cpp
     src/menu_overlay.cpp
     src/overlay_d3d11.cpp
     src/overlay_dx12.cpp
@@ -124,6 +125,7 @@ if(VISE_BUILD_HOSTS AND TARGET vise_offline_core)
     add_executable(vise_menu_ui_tests
         tests/menu_ui_tests.cpp
         src/menu_ui.cpp
+        src/localization.cpp
         src/scarlett_runtime.cpp
         src/trainer.cpp
     )
@@ -148,6 +150,7 @@ if(VISE_BUILD_HOSTS AND TARGET vise_offline_core)
     add_executable(vise_menu_overlay_tests
         tests/overlay_tests.cpp
         src/menu_ui.cpp
+        src/localization.cpp
         src/overlay_d3d11.cpp
     )
     target_compile_definitions(vise_menu_overlay_tests PRIVATE
@@ -180,6 +183,7 @@ if(VISE_BUILD_HOSTS AND TARGET vise_offline_core)
     add_executable(vise_menu_render_preview
         tests/render_preview.cpp
         src/menu_ui.cpp
+        src/localization.cpp
     )
     set_target_properties(vise_menu_render_preview PROPERTIES
         OUTPUT_NAME "render_preview"
