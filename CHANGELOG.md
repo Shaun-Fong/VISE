@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.4.0-zhc] - 2026-12-11
+
+`v0.4.0-zhc` 是 `zhc` 分支合并上游 `v0.4.0` 之后的中文构建：上游功能全量保留，菜单、插件子页、
+一键安装器继续以简体中文显示，随包字体按新的词典重新子集化。Release notes:
+[docs/releases/v0.4.0-zhc.md](docs/releases/v0.4.0-zhc.md).
+
+### Added
+- **上游 v0.4.0：** 原生 GTA VI UI Kit 与共享 Mods 页（`F10` / `LB + RB`）、RGBA8 Canvas 与手机
+  App 框架、`.asi`/`.so` 热重载、CallHook/JumpHook、timecycle 变量覆盖、Ogg Opus 音频、目标行/
+  载具创建/服装集合原语、XInput 虚拟手柄合并模式、DX12 叠加层 Font Size 设置；完整英文说明见
+  [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md)。
+- **新界面的中文词条：** 重新盘点后词典新增 `Font Size`、`Reload Eligible Plugins` 及其描述，
+  共 1371 条、930 个码点，设置页新增行与其他训练器页一样显示中文。
+
+### Changed
+- **字体随词典重建：** `viseFonts/ViseSans-Regular.ttf` 与 `ViseSans-Bold.ttf` 按新的
+  `chars.txt`（1029 个字符）重新实例化并子集化，cmap 覆盖全部字符；`viseFonts/` 仍随包安装与卸载。
+- **安装器适配新 fork 列表：** 中文提示覆盖 `larp`、`vodka`、`minixs`、`jaxe`、`dilih`。
+
+### Fixed
+- **合并后的布局测试基线：** 上游新增的 `compute_menu_layout` 断言按 1.0× 撰写，测试内固定
+  `ui_scale = 1.0f`，避免与 `zhc` 的 2.0× 产品默认值冲突。
+
+### Notes
+- UI Kit 的页面文字由脚本提供，仍是英文；菜单搜索仍按英文原文匹配；本版本对应 GTA VI 1.0.2.1。
+
 ## [0.3.3-zhc] - 2026-12-11
 
 `v0.3.3-zhc` is the `zhc` branch build on top of `v0.3.2-zhc`: the Chinese menus, plugin submenus,

@@ -1,6 +1,7 @@
 # 中文界面（Chinese UI）
 
-VISE `v0.3.2-zhc` 起，`vise-menu` 叠加菜单、`vise-mnk` 与 `vise-vfs` 注册到菜单里的子页，
+VISE `v0.3.2-zhc` 起（`v0.4.0-zhc` 继续），`vise-menu` 叠加菜单、`vise-mnk` 与 `vise-vfs`
+注册到菜单里的子页，
 以及 `scripts/Install-VISE.cmd` 一键安装器都以简体中文显示。菜单模型本身仍保存英文原文，
 中文由**显示期词典**替换：`vise_menu::zh::localize()` 查到词条就返回中文，查不到就原样返回
 英文，因此任何漏翻的词条都只会回落到英文，不会显示空白或乱码。
@@ -11,7 +12,7 @@ VISE `v0.3.2-zhc` 起，`vise-menu` 叠加菜单、`vise-mnk` 与 `vise-vfs` 注
 | --- | --- |
 | 菜单页标题、副标题 | 显示时经词典替换；面包屑逐段替换，`MAIN` 保持英文。 |
 | 行标签、描述、选择项、数值尾注 | 行标签/描述/选择列表/`right_text` 在绘制前替换，搜索时按英文匹配。 |
-| 右键设置页、载具/武器/传送/外观等全部训练器页 | 共 1367 条词条，覆盖 `trainer.cpp` 中所有 `make_*` 行与页面元数据。 |
+| 右键设置页、载具/武器/传送/外观等全部训练器页 | 共 1371 条词条，覆盖 `trainer.cpp` 中所有 `make_*` 行与页面元数据（含 0.4.0 新增的 `Font Size`、`Reload Eligible Plugins`）。 |
 | 提示气泡（toast） | `Trainer::notify()` 的静态文案入词典；含运行时数值的文案按前缀规则翻译。 |
 | HUD 与外壳文字 | `XYZ`/`HDG`/`TIME`/`FPS`/`NOCLIP`/`BACK`/`FILTER:`/`INPUT` 等外壳字符串。 |
 | `vise-mnk` 子页 | `PC 鼠标键盘（vise-mnk）` 及其全部开关、滑杆、状态行。 |
@@ -20,6 +21,7 @@ VISE `v0.3.2-zhc` 起，`vise-menu` 叠加菜单、`vise-mnk` 与 `vise-vfs` 注
 
 不翻译的内容：`vise.log` 日志、`vise.ini`、`vise-menu-settings.json` 等配置键、菜单扩展 ABI 的
 导出名、Luau 脚本 API、游戏自带界面与字幕、以及脚本作者通过 `vise.gameui.notice` 自行提供的文案。
+上游 0.4.0 新增的 UI Kit（`scripts/lib/ui_kit.luau`）页面文字也由脚本自身提供，仍为英文，不在本词典范围。
 
 ## 搜索与键盘
 
@@ -32,8 +34,9 @@ VISE `v0.3.2-zhc` 起，`vise-menu` 叠加菜单、`vise-mnk` 与 `vise-vfs` 注
 中文不能出现在 ImGui 默认字形集里，所以本仓库内置两份子集字体：
 
 - `viseFonts/ViseSans-Regular.ttf`、`viseFonts/ViseSans-Bold.ttf`：Noto Sans SC 400/700 的
-  静态实例，按 `plugins/vise-menu/tools/localization/chars.txt`（词典里出现的全部码位）加
-  ASCII 与常用标点子集化，单份约 326 KiB；许可见 `viseFonts/LICENSE-NotoSansSC.txt`（OFL 1.1）。
+  静态实例，按 `plugins/vise-menu/tools/localization/chars.txt`（词典里出现的全部码位，
+  **1029 个字符**）加 ASCII 与常用标点子集化，单份约 327 KiB（334,784 / 335,428 字节）；
+  许可见 `viseFonts/LICENSE-NotoSansSC.txt`（OFL 1.1）。
 - D3D11 叠加层优先从 `viseFonts/`（`vise-menu.asi` 所在目录的上级目录）加载，找不到时回落到
   系统 `segoeui.ttf`/`arial.ttf`；DX12 游戏内叠加层从 `viseFonts/` 资源根加载。
 - 加载时把词典码位表传给核心的 `Dx12ImGuiOverlay::set_extra_glyph_codepoints()` /
