@@ -2,7 +2,7 @@
 #include <vise.hpp>
 #include <vise_luau.h>
 
-#include "../../offline_plugin.hpp"
+#include <vise/offline_plugin.hpp>
 #include "luau_fixture.hpp"
 #include "tick_source.hpp"
 
@@ -826,10 +826,29 @@ bool natives()
               state.clock_seconds == 12 && state.clock_paused);
         CHECK(state.scalars_called && state.interface_called);
 
-        // Verify showcase trainer script loads and logs clock + coords on first tick.
+        // Verify showcase trainer script loads, logs clock + coords on first tick, then
+        // says its hotkeys stay off until its settings turn them on.
+        auto trainer_before = host.logs.info_count;
         CHECK(host.queue(trainer_source) == VISE_OK);
         CHECK(host.core.dispatch(0.016) == VISE_OK);
         CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.info_count == trainer_before + 2);
+        CHECK(host.logs.last() ==
+              "vise_trainer: hotkeys off; set hotkeys = true at the top of vise_trainer.luau to use them");
+
+        // With hotkeys = true the first tick logs clock + coords only.
+        constexpr std::string_view hotkeys_off = "hotkeys = false";
+        std::string trainer_on = trainer_source;
+        const auto setting = trainer_on.find(hotkeys_off);
+        CHECK(setting != std::string::npos);
+        trainer_on.replace(setting, hotkeys_off.size(), "hotkeys = true");
+        trainer_before = host.logs.info_count;
+        CHECK(host.queue(trainer_on) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        // Reload runs the previous script's on_unload (one info line) before
+        // the new script's first tick logs the clock line.
+        CHECK(host.logs.info_count == trainer_before + 2);
         CHECK(host.logs.last() == "vise_trainer: clock=14:35 | pos=(123.50, -45.25, 18.75)");
 
         host.plugin.stop();
@@ -1411,6 +1430,7 @@ bool ui()
             int push_depth = 0;
             int push_calls = 0;
             int pop_calls = 0;
+            int depth_at_end_window = -1;
             std::vector<uint32_t> drawn_fonts;
             std::vector<std::string> plain_draws;
 
@@ -1419,6 +1439,8 @@ bool ui()
                 vise_luau_ui_bridge_v1 b{};
                 b.size = sizeof(b);
                 b.ctx = this;
+                b.begin_window = &FontMock::begin_window;
+                b.end_window = &FontMock::end_window;
                 b.load_font = &FontMock::load_font;
                 b.push_font = &FontMock::push_font;
                 b.pop_font = &FontMock::pop_font;
@@ -1426,6 +1448,17 @@ bool ui()
                 b.draw_text = &FontMock::draw_text;
                 b.draw_text_ex = &FontMock::draw_text_ex;
                 return b;
+            }
+
+            static int VISE_CALL begin_window(void*, const char*, float, float, float, float, uint32_t)
+            {
+                return 1;
+            }
+
+            static void VISE_CALL end_window(void* ctx)
+            {
+                auto& self = *static_cast<FontMock*>(ctx);
+                self.depth_at_end_window = self.push_depth;
             }
 
             static uint32_t VISE_CALL load_font(void* ctx, const char* path, float size_px)
@@ -1495,9 +1528,10 @@ bool ui()
         {
             std::ofstream ttf(root / "assets" / "Demo.ttf", std::ios::binary);
             ttf << "otf-bytes";
+            std::ofstream empty_ttf(root / "assets" / "Empty.ttf", std::ios::binary);
             std::ofstream png(root / "assets" / "Demo.png", std::ios::binary);
             png << "png";
-            CHECK(ttf && png);
+            CHECK(ttf && empty_ttf && png);
         }
 
         const char* source = R"(
@@ -1507,11 +1541,16 @@ bool ui()
             local bad_abs = vise.ui.load_font("/tmp/nope.ttf", 22)
             local bad_png = vise.ui.load_font("assets/Demo.png", 22)
             local bad_miss = vise.ui.load_font("assets/missing.ttf", 22)
+            local bad_empty = vise.ui.load_font("assets/Empty.ttf", 22)
             vise.log("top=" .. tostring(top))
             vise.ui.on_hud(function()
                 local id = vise.ui.load_font("assets/Demo.ttf", 22)
                 local again = vise.ui.load_font("assets/Demo.ttf", 22.2)
                 local pushed = vise.ui.push_font(id)
+                vise.ui.window("FontScope", function()
+                    vise.ui.pop_font()
+                    vise.ui.push_font(id)
+                end)
                 vise.ui.push_font(id)
                 vise.ui.pop_font()
                 local w, h = vise.ui.measure_text("Hi", id)
@@ -1523,7 +1562,8 @@ bool ui()
                     " w=" .. tostring(w) .. " h=" .. tostring(h) ..
                     " w0=" .. tostring(w0) ..
                     " bad=" .. tostring(bad_size) .. "," .. tostring(bad_dot) .. "," ..
-                    tostring(bad_abs) .. "," .. tostring(bad_png) .. "," .. tostring(bad_miss))
+                    tostring(bad_abs) .. "," .. tostring(bad_png) .. "," .. tostring(bad_miss) ..
+                    "," .. tostring(bad_empty))
             end)
             vise.ui.on_hud(function()
                 local id = vise.ui.load_font("assets/Demo.ttf", 22)
@@ -1575,7 +1615,8 @@ bool ui()
         CHECK(late.logs.ui_failures == prior_ui + 1u);
         CHECK(late.logs.last().find("id=1 again=1 push=true") != std::string_view::npos);
         CHECK(late.logs.last().find("w=40 h=22 w0=10") != std::string_view::npos);
-        CHECK(late.logs.last().find("bad=nil,nil,nil,nil,nil") != std::string_view::npos);
+        CHECK(late.logs.last().find("bad=nil,nil,nil,nil,nil,nil") != std::string_view::npos);
+        CHECK(fonts.depth_at_end_window == 1);
         CHECK(fonts.push_depth == 0);
         CHECK(fonts.push_calls == fonts.pop_calls);
         CHECK(fonts.drawn_fonts.size() == 1u && fonts.drawn_fonts[0] == 1u);

@@ -280,7 +280,7 @@ vise_status_t FiberScheduler::cancel(vise_handle_t handle) noexcept
     if (slot == nullptr || slot->state == SlotState::cancel_requested)
         return VISE_ERR_NOT_FOUND;
 
-    if (slot == FiberSchedulerBridge::active_slot) {
+    if (slot == FiberSchedulerBridge::active_slot || slot->state == SlotState::running) {
         slot->state = SlotState::cancel_requested;
         return VISE_OK;
     }
@@ -366,7 +366,7 @@ void FiberScheduler::clear() noexcept
     for (auto& slot : slots_) {
         if (slot.state == SlotState::empty)
             continue;
-        if (&slot == FiberSchedulerBridge::active_slot) {
+        if (&slot == FiberSchedulerBridge::active_slot || slot.state == SlotState::running) {
             slot.state = SlotState::cancel_requested;
             continue;
         }

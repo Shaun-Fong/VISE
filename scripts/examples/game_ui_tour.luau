@@ -27,7 +27,7 @@ end
 
 local function player_position(): (number?, number?, number?)
     local ok, ped = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
-    if not ok or type(ped) ~= "string" then
+    if not ok or not vise.native.handle_valid(ped) then
         return nil, nil, nil
     end
     local ok_pos, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
@@ -118,5 +118,11 @@ vise.on_tick(function(_dt: number)
         else
             start()
         end
+    end
+end)
+
+vise.on_unload(function(reason: string)
+    if reason ~= "shutdown" and active then
+        stop()
     end
 end)

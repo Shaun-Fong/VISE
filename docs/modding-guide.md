@@ -89,7 +89,7 @@ VISE ships [`scripts/lib/vise_helpers.luau`](../scripts/lib/vise_helpers.luau) (
 | [`world_director.luau`](../scripts/examples/world_director.luau) | Weather, Clock, Slow-Mo, Rain/Wind, Lightning, and City Blackout studio panel + status bar |
 | [`vehicle_sandbox.luau`](../scripts/examples/vehicle_sandbox.luau) | Smooth Nitro Boost (`Hold E`), Instant Repair & Wash (`F5`), Auto-Flip, and pure-Luau Digital Speedometer HUD |
 | [`ped_companions.luau`](../scripts/examples/ped_companions.luau) | Combat Aura, Peacekeeper (Police Ignore / Friendly), Clear Nearby Threats, hostile radar, and Nearest Road Teleport |
-| [`vise_trainer.luau`](../scripts/examples/vise_trainer.luau) | All-in-one hotkey trainer (Godmode, Never Wanted, Infinite Ammo, Waypoint TP, Vehicle Boost/Repair, Clock, Slow-Mo) |
+| [`vise_trainer.luau`](../scripts/examples/vise_trainer.luau) | All-in-one hotkey trainer (Godmode, Never Wanted, Infinite Ammo, Waypoint TP, Vehicle Boost/Repair, Clock, Slow-Mo); hotkeys off until `hotkeys = true` at its top |
 | [`custom_hud_example.luau`](../scripts/examples/custom_hud_example.luau) | Custom-styled *Neon Dusk* floating `vise.ui.on_menu` window paired with a screen-space telemetry HUD |
 | [`heartbeat.luau`](../scripts/examples/heartbeat.luau) & [`state_machine.luau`](../scripts/examples/state_machine.luau) | Minimal `WAIT(ms)` coroutine, `dt` accumulator, and multi-handler state-machine references |
 
@@ -178,14 +178,15 @@ end)
 
 - **Syntax or initialization errors**: Candidate edits compile and initialize inside an isolated VM before committing. On error, the candidate is discarded and the previously running VM and its timers continue uninterrupted.
 - **Undo preservation**: Restoring the exact previously running source after a rejected edit keeps the active VM and its in-flight timers intact without resetting.
-- **Per-handler fault isolation**: A runtime error inside one tick handler retires only that handler and its timer; peer handlers keep ticking.
+- **Per-handler fault isolation**: A runtime error inside one tick handler retires only that handler and its timer; peer handlers keep ticking. The log shows the error, its stack trace (`  at boom.luau:2 function explode`, one line per frame) and `on_tick handler stopped; edit and save boom.luau to reload it`: the script reloads, with all its handlers, once the file is saved with changes.
+- **Too many scripts**: When the scripts folder holds more loadable `.luau` files than `max_scripts`, new files and edits are not loaded (running scripts keep running) and the log says once how many there are, the limit, and to raise `max_scripts` under `[luau]` in `vise.ini` or run `vise-manage scripts disable <name>`. The folder may also hold at most 4 entries of any kind per script (at least 64).
 - **Files over the source limit**: A `.luau` file larger than `max_source_bytes` is not loaded and the log names it and the limit once. If a version of the script is already running it keeps running, unless the folder is at its `max_scripts` limit and a loadable file needs the slot.
 - **Clean replacement**: Valid edits replace the script with a fresh interpreter and automatically clean up prior `vise.events` subscriptions and timers.
 - **Unload handlers**: Before the previous version is released, its `vise.on_unload` handlers run so it can delete what it spawned and put game state back. A rejected edit runs no handlers: the running version stays as it is.
 
 ### Sandbox Limits
 
-The Luau interpreter starts with **no OS/IO libraries** (`os`, `io`, `debug`, `require`, `loadfile`, `dofile` are unavailable). Safe pure libraries (`math`, `string`, `table`, `bit32`, `buffer`) alongside the read-only `vise` table, `WAIT`, and `pcall` are exposed.
+The Luau interpreter starts with **no OS/IO libraries** (`os`, `io`, `debug`, `coroutine`, `utf8`, `require`, `loadfile`, `dofile` are unavailable). `print` raises `print is not available in VISE Luau; use vise.log(message)`, and [`sdk/vscode/settings.recommended.json`](../sdk/vscode/settings.recommended.json) hides these globals from luau-lsp. Safe pure libraries (`math`, `string`, `table`, `bit32`, `buffer`) alongside the read-only `vise` table, `WAIT`, and `pcall` are exposed.
 
 | Resource | Limit |
 | :--- | :--- |
@@ -566,6 +567,7 @@ Place an optional `vise.ini` in the VISE root directory next to `vise_core.dll` 
 | `poll_interval_ms` | `25` | Integer in `[5, 1000]` | Milliseconds between address-space scans (`VirtualQuery` / `/proc/self/maps`) while waiting for a target PE matching `profiles/*.json`. |
 | `log_level` | `info` | `trace`, `debug`, `info`, `warn`, `error` | Minimum severity logged for plugin messages in `vise.log` (core lifecycle messages are always logged). |
 | `enable_luau_watch` | `true` | `true`, `false`, `1`, `0` | Automatically attaches `vise-luau.asi` / `libvise-luau.so` directory watching to `<root_dir>/<scripts_dir>`. |
+| `enable_plugin_watch` | `false` | `true`, `false`, `1`, `0` | Shadow-copy and watch eligible native plugins in `<root_dir>/<plugins_dir>`. |
 | `enable_overlay` | `false` | `true`, `false`, `1`, `0` | Opt-in switch for VISE's in-process DX12 Dear ImGui overlay hook (disabled by default for maximum stability; `vise-menu.asi` uses its own click-through D3D11 overlay and works with `enable_overlay = false`). |
 | `stop_game_watchdog` | `false` | `true`, `false`, `1`, `0` | For debugging plugins only: stops the game's own watchdog thread, which otherwise ends the game after 30 s without progress (see [The game's own 30 s watchdog](#the-games-own-30-s-watchdog)). There is no way back until the game restarts: a real hang then lasts until you close the game. |
 | `profiles_dir` | `profiles` | Safe relative subdirectory | Directory under `<root_dir>` containing `*.json` build profiles and `natives*.json` catalogs. |
@@ -581,11 +583,20 @@ tick_hz = 60
 poll_interval_ms = 25
 log_level = info
 enable_luau_watch = true
+enable_plugin_watch = false
 enable_overlay = false
 profiles_dir = profiles
 plugins_dir = plugins
 scripts_dir = scripts
 ```
+
+### Reloading native plugins
+
+Set `enable_plugin_watch = true` before launching VISE. Rebuild or copy your usual SDK `.asi` on Windows or `.so` on Linux into `plugins/`. VISE loads eligible plugins from `plugins/.vise-hot/` so the source binary is available for replacement. New or changed files are considered after their size and modification time have held steady for at least 300 ms. Plain native libraries and the first-party menu, Luau, VFS, and MnK bridges stay outside the watcher.
+
+If VISE cannot validate or load a replacement, the running generation stays active. Once the replacement loads, VISE clears the previous generation's callbacks and starts the new one. If initialization fails, fix the build and replace the file again. In vise-menu, open **Extensions & Custom Menus → Reload Eligible Plugins** to request a reload, including for quarantined plugins. Runtime hosts can also queue a specific filename through `vise_core_reload_plugin`. Watch mode lets you replace an already-loaded Windows source binary.
+
+Stop background work and unregister external callbacks from `vise_plugin_shutdown`. VISE keeps retired code mapped until runtime teardown and pins quarantined code until process exit. Linux libraries that resolve private dependencies relative to `$ORIGIN` should account for the shadow directory being one level below `plugins/`.
 
 ---
 
@@ -633,7 +644,7 @@ Leave it off for normal play: with the watchdog stopped, a real hang no longer e
 
 | Diagnostic Pattern | Cause | Fix |
 | :--- | :--- | :--- |
-| `missing required export 'vise_plugin_init' (export it with VISE_PLUGIN_ENTRY and C linkage)` | Module does not export an unmangled `vise_plugin_init`. | Define the entry point with `VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)`. |
+| `loaded plain ASI 'name.asi' (no vise_plugin_init, so VISE keeps it loaded but does not call it)` | Module does not export an unmangled `vise_plugin_init`. Plain ASI mods that do their work in `DllMain` are meant to look like this. | Nothing for a plain ASI. For a VISE plugin, define the entry point with `VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)`. |
 | `declared incompatible ABI X.Y (host ABI is 1.1; ABI major version must match 1)` | `info->abi_major` does not match `VISE_ABI_MAJOR` (`1`). | Rebuild against matching SDK headers and use `vise::fill_info` / `VISE_ABI_MAJOR`. |
 | `declared incompatible ABI 1.Y (host ABI is 1.1; plugin requires host ABI minor >= Y)` | Plugin requires a newer ABI minor than the host implements. | Upgrade the host, or compile against an older ABI minor header and gate optional features with `has_capability`. |
 | `rejected host ABI 1.1 (...; vise_plugin_init returned abi_mismatch)` | Plugin returned `VISE_ERR_ABI_MISMATCH` from init. | Verify `api.check()` / `vise_host_compatible()` against the headers you compiled with. |

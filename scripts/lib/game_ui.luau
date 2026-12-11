@@ -903,15 +903,29 @@ function GameUI.blip(opts: BlipOptions): (number?, string?)
     return id, nil
 end
 
+-- MAP::DOES_BLIP_EXIST answers only for blips the calling game script made,
+-- and ticks run under more than one script, so a live blip can read as gone.
+-- MAP::GET_BLIP_COORDS finds a blip by id under any script and gives 0, 0, 0
+-- for one the game does not have; only then is DOES_BLIP_EXIST asked, which
+-- keeps a blip at the origin.
+local function blip_exists(id: number): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local found, x, y, z = pcall(vise.native.call, "MAP::GET_BLIP_COORDS", "i32->v3", id)
+    if found and (x ~= 0 or y ~= 0 or z ~= 0) then
+        return true
+    end
+    local ok, alive = pcall(vise.native.call, "MAP::DOES_BLIP_EXIST", "i32->b", id)
+    return ok and alive == true
+end
+
+-- Blips the game would not remove yet, tried again on every update.
+local leaving: { [number]: boolean } = {}
+
 -- MAP::REMOVE_BLIP reads a 4-byte i32 out-ref, not the handle by value, so the
 -- id goes through a buffer and the native zeroes it.
-local function remove_blip_checked(id: number): (boolean, string?)
-    if not is_valid_id(id) then
-        return false, "not a blip id"
-    end
-    if not vise.native.available() then
-        return false, NOT_AVAILABLE
-    end
+local function game_removes_blip(id: number): (boolean, string?)
     local b = buffer.create(4)
     buffer.writei32(b, 0, id)
     local ok, call_err = pcall(vise.native.call, "MAP::REMOVE_BLIP", "buf->", b)
@@ -919,10 +933,48 @@ local function remove_blip_checked(id: number): (boolean, string?)
         return false, tostring(call_err)
     end
     if buffer.readi32(b, 0) == 0 then
-        blips[id] = nil
         return true, nil
     end
     return false, "the game did not remove the blip"
+end
+
+-- MAP::REMOVE_BLIP, like DOES_BLIP_EXIST, only acts on a blip the calling game
+-- script made. A blip still there after the call belongs to another script,
+-- so it is kept in `leaving` and removed on a tick that script runs.
+local function remove_blip_checked(id: number): (boolean, string?)
+    if not is_valid_id(id) then
+        return false, "not a blip id"
+    end
+    if not vise.native.available() then
+        return false, NOT_AVAILABLE
+    end
+    local ok, why = game_removes_blip(id)
+    if ok then
+        blips[id] = nil
+        leaving[id] = nil
+        return true, nil
+    end
+    if blip_exists(id) then
+        leaving[id] = true
+        return true, nil
+    end
+    return false, why
+end
+
+local function retry_removals()
+    if next(leaving) == nil or not vise.native.available() then
+        return
+    end
+    local ids: { number } = {}
+    for id in leaving do
+        table.insert(ids, id)
+    end
+    for _, id in ids do
+        if game_removes_blip(id) or not blip_exists(id) then
+            leaving[id] = nil
+            blips[id] = nil
+        end
+    end
 end
 
 function GameUI.remove_blip(id: number): boolean
@@ -1027,14 +1079,6 @@ local function add_poi_blip(entry: MapEntry): (number?, string?)
         pcall(vise.native.call, "MAP::_BLIP_SET_TEXT_BY_HASH", "i32,u32->", id, label)
     end
     return id, nil
-end
-
-local function blip_exists(id: number): boolean
-    if not vise.native.available() then
-        return false
-    end
-    local ok, alive = pcall(vise.native.call, "MAP::DOES_BLIP_EXIST", "i32->b", id)
-    return ok and alive == true
 end
 
 -- A blip at `coords`; opts are the same hashes and scale as GameUI.blip.
@@ -1491,6 +1535,7 @@ function GameUI.update()
         end
     end
 
+    retry_removals()
     sync_pois()
 
     local ids: { number } = {}

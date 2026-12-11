@@ -40,6 +40,50 @@ struct VirtualGamepad {
 
 static_assert(sizeof(VirtualGamepad) == 12u, "VirtualGamepad must match XINPUT_GAMEPAD");
 
+// Saturating 64-bit accumulator for Windows Raw Input relative mouse & wheel deltas.
+// Eliminates signed 32-bit overflow UB when multiple WM_INPUT packets arrive in one poll window.
+struct RawMouseAccumulator {
+    static constexpr std::int64_t kMaxDeltaAccum = 1'000'000;
+    static constexpr std::int64_t kMaxWheelAccum = 1'000'000;
+
+    std::int64_t dx = 0;
+    std::int64_t dy = 0;
+    std::int64_t wheel = 0;
+
+    static constexpr std::int64_t saturating_add_clamped(
+        std::int64_t cur, std::int64_t delta, std::int64_t limit) noexcept {
+        if (delta > 0 && cur > limit - delta) {
+            return limit;
+        }
+        if (delta < 0 && cur < -limit - delta) {
+            return -limit;
+        }
+        return std::clamp(cur + delta, -limit, limit);
+    }
+
+    constexpr void add_delta(std::int64_t rel_x, std::int64_t rel_y) noexcept {
+        dx = saturating_add_clamped(dx, rel_x, kMaxDeltaAccum);
+        dy = saturating_add_clamped(dy, rel_y, kMaxDeltaAccum);
+    }
+
+    constexpr void add_wheel(std::int64_t delta) noexcept {
+        wheel = saturating_add_clamped(wheel, delta, kMaxWheelAccum);
+    }
+
+    constexpr void clear() noexcept {
+        dx = 0;
+        dy = 0;
+        wheel = 0;
+    }
+
+    constexpr void consume(float& out_dx, float& out_dy, int& out_wheel) noexcept {
+        out_dx = static_cast<float>(dx);
+        out_dy = static_cast<float>(dy);
+        out_wheel = (wheel > 0) ? 1 : ((wheel < 0) ? -1 : 0);
+        clear();
+    }
+};
+
 // Portable keyboard & mouse snapshot consumed by MnkMapper.
 struct MnkInputSnapshot {
     bool focused = true;
@@ -243,19 +287,25 @@ public:
             const bool has_delta = (dx != 0.0f || dy != 0.0f);
 
             if (has_delta) {
-                const float sens = base_sens * (aiming ? aim_mult : 1.0f) * kBaseMouseScale;
-                const float y_sign = cfg.invert_y ? 1.0f : -1.0f;
-                float raw_x = dx * sens;
-                float raw_y = dy * sens * y_sign;
+                const double sens = static_cast<double>(base_sens) *
+                                    static_cast<double>(aiming ? aim_mult : 1.0f) *
+                                    static_cast<double>(kBaseMouseScale);
+                const double y_sign = cfg.invert_y ? 1.0 : -1.0;
+                const double raw_x_d = static_cast<double>(dx) * sens;
+                const double raw_y_d = static_cast<double>(dy) * sens * y_sign;
 
-                // Clamp radially to unit circle so fast diagonal flicks preserve exact 2D angle.
-                const double raw_mag = std::hypot(static_cast<double>(raw_x), static_cast<double>(raw_y));
-                if (!std::isfinite(raw_mag) || raw_mag <= 0.0) {
-                    raw_x = 0.0f;
-                    raw_y = 0.0f;
-                } else if (raw_mag > 1.0) {
-                    raw_x = static_cast<float>(static_cast<double>(raw_x) / raw_mag);
-                    raw_y = static_cast<float>(static_cast<double>(raw_y) / raw_mag);
+                // Clamp radially to unit circle in double precision so extreme flicks preserve exact 2D angle.
+                float raw_x = 0.0f;
+                float raw_y = 0.0f;
+                const double raw_mag = std::hypot(raw_x_d, raw_y_d);
+                if (std::isfinite(raw_mag) && raw_mag > 0.0) {
+                    if (raw_mag > 1.0) {
+                        raw_x = static_cast<float>(raw_x_d / raw_mag);
+                        raw_y = static_cast<float>(raw_y_d / raw_mag);
+                    } else {
+                        raw_x = static_cast<float>(raw_x_d);
+                        raw_y = static_cast<float>(raw_y_d);
+                    }
                 }
 
                 const float prev_mag = std::hypot(smooth_rx_, smooth_ry_);
@@ -294,7 +344,7 @@ public:
             // Remap non-zero deflection magnitude (0, 1] -> [effective_dz, 1] along exact 2D vector
             // so micro-aim clears console inner deadzones while exact (0, 0) stays drift-free.
             const float mag = std::hypot(smooth_rx_, smooth_ry_);
-            if (mag > kActiveEpsilon) {
+            if (std::isfinite(mag) && mag > kActiveEpsilon) {
                 const float clamped_mag = std::min(mag, 1.0f);
                 float effective_dz = dz;
                 if (!has_delta && idle_ticks_ > 0) {

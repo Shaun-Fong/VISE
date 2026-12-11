@@ -40,4 +40,5 @@ endif()
 
 add_subdirectory(cpp-native-mod)
 add_subdirectory(cpp-telemetry-hud)
+add_subdirectory(cpp-v032-messenger)
 add_subdirectory(v032-reference-showcase)

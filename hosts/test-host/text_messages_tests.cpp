@@ -2348,6 +2348,111 @@ bool test_addresses_from_profile()
     return true;
 }
 
+bool test_dictionary_version_wraps_without_ub()
+{
+    reset_fake();
+    put<int32_t>(g.lists + sh::dictionary_version, std::numeric_limits<int32_t>::max());
+    put<int32_t>(g.states + sh::dictionary_version, std::numeric_limits<int32_t>::max());
+    TextMessagesNative native;
+    make_native(native);
+    CHECK(added(add(native, u1)));
+    CHECK(get<uint32_t>(g.lists + sh::dictionary_version) == 0x80000000u);
+    CHECK(get<uint32_t>(g.states + sh::dictionary_version) == 0x80000000u);
+    CHECK(g.lock_depth == 0);
+    CHECK(!native.disabled.load());
+    return true;
+}
+
+bool test_readable_from_exceeding_span_clamped()
+{
+    reset_fake();
+    TextMessagesNative native;
+    make_native(native);
+    native.readable_from = [](uint64_t, std::size_t) noexcept -> std::size_t {
+        return std::numeric_limits<std::size_t>::max();
+    };
+    // Verify clamping against sh::span prevents uint64 overflow when heap_base is high
+    // or readable_from ignores its `max` argument.
+    const uint64_t saved_base = g.heap_base_value;
+    g.heap_base_value = std::numeric_limits<uint64_t>::max() - sh::span + 1u;
+    CHECK(refused(add(native, m4)));
+    g.heap_base_value = saved_base;
+    CHECK(g.lock_depth == 0);
+    CHECK(!native.disabled.load());
+    return true;
+}
+
+bool test_class_record_wraparound_to_zero_refused()
+{
+    reset_fake();
+    // Place an object with class_record = 0xFFFFFFFFFFFFFFF0 (non-zero, 8-byte aligned,
+    // whose + sh::class_type_id (+0x10) wraps around to address 0).
+    const uint64_t bogus_holder = old_alloc(sv::owner_bytes, 2);
+    put<uint64_t>(bogus_holder, std::numeric_limits<uint64_t>::max() - sh::class_type_id + 1u);
+    put<int32_t>(bogus_holder + sv::owner_version, data_version);
+    put<uint64_t>(bogus_holder + sv::owner_slots, g.save);
+
+    TextMessagesNative native;
+    make_native(native);
+    CHECK(added(add(native, m4)));
+    CHECK(messages_of(lucia) == std::vector<uint32_t>({m1, m2, m3, m4}));
+    CHECK(!native.disabled.load());
+    return true;
+}
+
+uint64_t find_entry_for_test(uint64_t entries, uint32_t key)
+{
+    const uint32_t length = get<uint32_t>(entries + sh::array_length);
+    for (uint32_t i = 0; i < length; ++i) {
+        const uint64_t entry = entries + sh::array_elements + uint64_t{i} * sh::entry_size;
+        if (get<int32_t>(entry + sh::entry_hash_code) >= 0 &&
+            get<uint32_t>(entry + sh::entry_key) == key)
+            return entry;
+    }
+    return 0u;
+}
+
+uint64_t g_aliased_phone_items = 0u;
+void* fake_new_array_aliasing_phone(uint32_t length, uint32_t capacity, void* element_class)
+{
+    if (element_class == &hash_items_class && length == 4u && g_aliased_phone_items != 0u) {
+        return reinterpret_cast<void*>(static_cast<uintptr_t>(g_aliased_phone_items));
+    }
+    return fake_new_array(length, capacity, element_class);
+}
+
+bool test_phone_growth_aliasing_another_phone_refused()
+{
+    reset_fake();
+    // quiet has participants {heroine, hero}. Give heroine_phone size=2, cap=2 (grows to 4)
+    // while hero_phone already has size=2, cap=4. Mock new_array(4) to alias hero_phone's items.
+    const uint64_t heroine_list = make_phone_list({cal, lucia}, 2u);
+    const uint64_t phone_entry = find_entry_for_test(g.phone_entries, heroine_phone);
+    CHECK(phone_entry != 0u);
+    put<uint64_t>(phone_entry + sh::entry_value, heroine_list);
+
+    const uint64_t hero_entry = find_entry_for_test(g.phone_entries, hero_phone);
+    CHECK(hero_entry != 0u);
+    const uint64_t hero_list = get<uint64_t>(hero_entry + sh::entry_value);
+    g_aliased_phone_items = get<uint64_t>(hero_list + sh::list_items);
+
+    TextMessagesNative native;
+    make_native(native);
+    native.game.new_array = fake_new_array_aliasing_phone;
+    const Result r = add(native, q1);
+    g_aliased_phone_items = 0u;
+    CHECK(r.status == VISE_ERR_INTERNAL);
+    CHECK(native.disabled.load());
+    CHECK(g.faults == std::vector<std::string>{"new_array"});
+    CHECK(g.lock_depth == 0);
+    // Hero's phone list must be completely untouched.
+    CHECK(get<uint32_t>(hero_list + sh::list_size) == 2u);
+    CHECK(get<uint32_t>(get<uint64_t>(hero_list + sh::list_items) + sh::array_elements) == lucia);
+    CHECK(get<uint32_t>(get<uint64_t>(hero_list + sh::list_items) + sh::array_elements + 4u) ==
+          cal);
+    return true;
+}
+
 bool test_addresses_from_located_code()
 {
     static constexpr const char* names[] = {"tables",     "array_type", "heap_base",  "young_base",
@@ -2437,6 +2542,11 @@ int main()
         {"fault_in_new_object_gives_heap_back", test_fault_in_new_object_gives_heap_back},
         {"fault_while_searching_disables", test_fault_while_searching_disables},
 #endif
+        {"dictionary_version_wraps_without_ub", test_dictionary_version_wraps_without_ub},
+        {"readable_from_exceeding_span_clamped", test_readable_from_exceeding_span_clamped},
+        {"class_record_wraparound_to_zero_refused", test_class_record_wraparound_to_zero_refused},
+        {"phone_growth_aliasing_another_phone_refused",
+         test_phone_growth_aliasing_another_phone_refused},
         {"addresses_from_profile", test_addresses_from_profile},
         {"addresses_from_located_code", test_addresses_from_located_code},
     };

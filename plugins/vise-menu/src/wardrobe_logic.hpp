@@ -476,12 +476,12 @@ template <typename WornItemRange, typename CategoryLookup>
         }
         bool blocked_by_session = false;
         const std::optional<uint16_t> inv_cat = lookup_category(inv_item.item_hash);
-        if (inv_cat.has_value()) {
-            for (const uint32_t sh : session_live_items) {
-                if (sh == inv_item.item_hash) {
-                    blocked_by_session = true;
-                    break;
-                }
+        for (const uint32_t sh : session_live_items) {
+            if (sh == inv_item.item_hash) {
+                blocked_by_session = true;
+                break;
+            }
+            if (inv_cat.has_value()) {
                 const std::optional<uint16_t> scat = lookup_category(sh);
                 if (scat.has_value() && wardrobe_categories_conflict(*inv_cat, *scat)) {
                     blocked_by_session = true;

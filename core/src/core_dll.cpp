@@ -20,6 +20,7 @@
 #include <vise/script_tick_scheduler.hpp>
 #include <vise/text_labels.hpp>
 #include <vise/text_messages.hpp>
+#include <vise/timecycle_vars.hpp>
 #include <vise.hpp>
 #include <vise_luau.h>
 
@@ -27,7 +28,7 @@
 #  include <vise/dx12_imgui_overlay.hpp>
 #endif
 
-#include <offline_plugin_manager.hpp>
+#include <vise/plugin_worker.hpp>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #  define WIN32_LEAN_AND_MEAN
@@ -75,6 +76,7 @@ HMODULE g_core_module = nullptr;
 std::atomic<int32_t> g_state{VISE_CORE_STOPPED};
 std::atomic<uint32_t> g_loaded_plugins{0u};
 std::atomic<uint32_t> g_failed_plugins{0u};
+std::atomic<uint32_t> g_reloadable_plugins{0u};
 std::atomic<uint64_t> g_matched_image_base{0u};
 std::atomic<uint64_t> g_tick_count{0u};
 std::atomic<uint32_t> g_luau_watch_active{0u};
@@ -276,17 +278,30 @@ bool extract_gta6_native_hash_from_stub(const uint8_t* entry,
                                         const uint8_t* image_begin,
                                         const uint8_t* image_end,
                                         uint64_t expected_hash,
-                                        uint64_t& out_hash) noexcept
+                                        uint64_t& out_hash,
+                                        const uint8_t* function_end = nullptr) noexcept
 {
     if (!entry || !image_begin || !image_end || entry < image_begin || entry >= image_end)
         return false;
 
-    const auto avail = static_cast<std::size_t>(image_end - entry);
+    // The compare and the jump must sit inside the handler itself. A caller that knows
+    // the function's end (a .pdata entry) passes it, so a short function just before a
+    // native handler cannot borrow that handler's compare and hash. The jump target may
+    // still lie anywhere in the image.
+    const uint8_t* code_end = image_end;
+    if (function_end) {
+        if (function_end <= entry)
+            return false;
+        code_end = std::min(function_end, image_end);
+    }
+    const auto avail = static_cast<std::size_t>(code_end - entry);
     if (avail < 6u)
         return false;
 
     // Locate `cmp dword ptr [rcx+10h], 0` (83 79 10 00) within the handler prologue.
-    const std::size_t cmp_limit = std::min<std::size_t>(avail, 32u);
+    // 64 bytes: handlers that save XMM registers first (the sprite draws) put
+    // the check at byte 36.
+    const std::size_t cmp_limit = std::min<std::size_t>(avail, 64u);
     std::size_t cmp_pos = 0u;
     bool found_cmp = false;
     for (std::size_t i = 0u; i + 4u <= cmp_limit; ++i) {
@@ -301,7 +316,7 @@ bool extract_gta6_native_hash_from_stub(const uint8_t* entry,
         return false;
 
     // Follow `js short` (78 rel8) or `js near` (0F 88 rel32) to the embedded hash block.
-    const std::size_t jmp_limit = std::min<std::size_t>(avail, 48u);
+    const std::size_t jmp_limit = std::min<std::size_t>(avail, 80u);
     const auto entry_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(entry));
     uint64_t target_addr = 0u;
     bool found_jmp = false;
@@ -481,10 +496,14 @@ void scan_pdata_batch_thunk(void* user)
         if (rf.BeginAddress == 0u || rf.BeginAddress >= image_size)
             continue;
 
+        if (rf.EndAddress <= rf.BeginAddress)
+            continue;
         const uint8_t* entry_ptr = ctx.image_begin + rf.BeginAddress;
+        const uint8_t* function_end =
+            rf.EndAddress < image_size ? ctx.image_begin + rf.EndAddress : ctx.image_end;
         uint64_t hash = 0u;
         if (extract_gta6_native_hash_from_stub(entry_ptr, ctx.image_begin, ctx.image_end, 0u,
-                                               hash)) {
+                                               hash, function_end)) {
             ctx.out_buffer[out_count++] = DiscoveredNativeHandler{
                 hash,
                 const_cast<uint8_t*>(entry_ptr),
@@ -1728,6 +1747,7 @@ void script_tick_detour(void* script_thread)
                                 std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
                                 if (g_script_bridge.active.load(std::memory_order_acquire) && g_script_bridge.core) {
                                     (void)g_script_bridge.core->dispatch(dt_seconds);
+                                    vise::core::game_ui_game_thread_tick(g_game_ui);
                                     // Game text labels a script gave words: point them
                                     // at those words again if the game reloaded its
                                     // tables (at most once a second).
@@ -2302,9 +2322,9 @@ uint64_t native_watch_detour(Gta6NativeCallCtx* ctx, NativeWatchState* w)
     return rax;
 }
 
-// Keeps vise_core loaded until the game exits. Taken before the first watch
-// goes live: a game thread can be inside a hook's stub or detour at any time,
-// even outside the in-flight count, so the module must never unload after.
+// Keeps vise_core loaded until the game exits. Taken before the worker installs
+// any hook: a game thread can be inside a hook's stub or detour at any time,
+// shutdown included, so the module must never unload after.
 bool pin_vise_core() noexcept
 {
     HMODULE self = nullptr;
@@ -2355,6 +2375,118 @@ struct NativeWatchRemoval {
     ~NativeWatchRemoval() noexcept { remove_native_watches(watches); }
 };
 
+// ---------------------------------------------------------------------------
+// Timecycle variable overrides: a NearHook on the game's timecycle update
+// writes the overrides VISE::_SET_TIMECYCLE_VAR_OVERRIDE holds into the frame's
+// array once the game has applied its modifiers.
+// ---------------------------------------------------------------------------
+
+// Never freed: a game thread can be inside the detour at any time, even after
+// the hook is removed.
+struct TimecycleUpdateHook {
+    vise::core::TimecycleVarsNative native;
+    vise::core::NearHook hook;
+    std::atomic<void*> original{nullptr};
+};
+
+// The timecycle natives' fault latch: one for the whole process, so a core
+// restart inside the same game keeps them off after a fault.
+std::atomic<bool> g_timecycle_vars_faulted{false};
+
+// Takes the timecycle update hook out when the worker leaves by any path, an
+// exception included. The state stays allocated (see TimecycleUpdateHook).
+struct TimecycleHookRemoval {
+    TimecycleUpdateHook*& state;
+    ~TimecycleHookRemoval() noexcept
+    {
+        if (state != nullptr && state->hook.installed())
+            (void)state->hook.uninstall();
+    }
+};
+
+// Entered from the NearHook stub as detour(rcx, state). Runs the game's update
+// exactly once, then writes the overrides.
+uint64_t timecycle_update_detour(void* rcx, TimecycleUpdateHook* state)
+{
+    using Update = uint64_t (*)(void*);
+    const auto original = reinterpret_cast<Update>(state->original.load(std::memory_order_acquire));
+    const uint64_t rax = original != nullptr ? original(rcx) : 0u;
+    vise::core::apply_timecycle_overrides(state->native);
+    return rax;
+}
+
+// The timecycle natives turn themselves off after a fault; this says so.
+void log_timecycle_vars_fault(const void* target, const vise::core::FaultReport& report) noexcept
+{
+    try {
+        log_runtime_fault(std::string(vise::core::timecycle_var_set_native_name) +
+                              ": reading the game's timecycle name table faulted; the timecycle "
+                              "natives are off until the game restarts",
+                          target, report);
+    } catch (...) {
+    }
+}
+
+// Resolves the addresses `hook` holds (found by its code patterns) into
+// `state`, hooks the game's timecycle update and registers the three timecycle
+// natives. Returns why they are not offered, or "" when they are.
+std::string offer_timecycle_vars(const vise::core::TimecycleVarsHook& hook,
+                                 uint64_t image_base,
+                                 uint32_t image_size,
+                                 TimecycleUpdateHook& state,
+                                 vise::core::NativeRegistry& registry)
+{
+    if (g_timecycle_vars_faulted.load(std::memory_order_acquire))
+        return "they faulted earlier in this game and stay off until it restarts";
+    if (!vise::core::resolve_timecycle_vars(hook, image_base, image_size, state.native.game))
+        return "an address lies outside the game";
+    void* const update = reinterpret_cast<void*>(static_cast<uintptr_t>(image_base + hook.update));
+    if (hook.update == 0u || hook.update >= image_size ||
+        !is_exec_in_image_bounds(reinterpret_cast<uintptr_t>(update), image_base, image_size)) {
+        state.native.game = {};
+        return "its update address is not executable game code";
+    }
+    if (registry.contains(vise::core::timecycle_var_set_native_hash) ||
+        registry.contains(vise::core::timecycle_var_clear_native_hash) ||
+        registry.contains(vise::core::timecycle_var_get_native_hash)) {
+        state.native.game = {};
+        return "they are already registered";
+    }
+    state.native.thread_ready = &has_valid_title_thread_tls;
+    state.native.on_fault = &log_timecycle_vars_fault;
+    state.native.fault_latch = &g_timecycle_vars_faulted;
+    std::string hook_error;
+    if (!state.hook.install(update, reinterpret_cast<void*>(&timecycle_update_detour), &state,
+                            hook.update_prologue, hook.update_move_len, &hook_error,
+                            &state.original)) {
+        state.native.game = {};
+        return "the timecycle update hook could not be installed: " + hook_error;
+    }
+    const struct {
+        uint64_t hash;
+        vise::core::NativeHandler fn;
+        const char* name;
+    } natives[] = {
+        {vise::core::timecycle_var_set_native_hash, &vise::core::timecycle_var_set_native,
+         vise::core::timecycle_var_set_native_name},
+        {vise::core::timecycle_var_clear_native_hash, &vise::core::timecycle_var_clear_native,
+         vise::core::timecycle_var_clear_native_name},
+        {vise::core::timecycle_var_get_native_hash, &vise::core::timecycle_var_get_native,
+         vise::core::timecycle_var_get_native_name},
+    };
+    for (std::size_t i = 0u; i < std::size(natives); ++i) {
+        if (registry.register_native(natives[i].hash, natives[i].fn, &state.native,
+                                     natives[i].name) != VISE_OK) {
+            // All three or none: an override no script can clear must not be
+            // possible. The hook stays; with no override it writes nothing.
+            for (std::size_t j = 0u; j < i; ++j)
+                (void)registry.unregister_native(natives[j].hash);
+            return "they could not be registered";
+        }
+    }
+    return {};
+}
+
 std::string_view log_level_label(vise_log_level_t level) noexcept
 {
     switch (level) {
@@ -2370,6 +2502,7 @@ std::string_view log_level_label(vise_log_level_t level) noexcept
 std::string format_config_summary(const vise::core::CoreConfig& config)
 {
     return "tick_hz=" + std::to_string(config.tick_hz) +
+           " enable_plugin_watch=" + (config.enable_plugin_watch ? "true" : "false") +
            " poll_interval_ms=" + std::to_string(config.poll_interval_ms) +
            " log_level=" + std::string(log_level_label(config.min_log_level)) +
            " enable_luau_watch=" + std::string(config.enable_luau_watch ? "true" : "false") +
@@ -2519,6 +2652,7 @@ public:
 
         g_loaded_plugins.store(0u, std::memory_order_relaxed);
         g_failed_plugins.store(0u, std::memory_order_relaxed);
+        g_reloadable_plugins.store(0u, std::memory_order_relaxed);
         g_matched_image_base.store(0u, std::memory_order_relaxed);
         g_tick_count.store(0u, std::memory_order_relaxed);
         g_luau_watch_active.store(0u, std::memory_order_relaxed);
@@ -2527,6 +2661,7 @@ public:
         {
             std::lock_guard<std::mutex> wait_lock(wait_mutex_);
             stop_requested_ = false;
+            plugin_reload_requests_.clear();
         }
 
         try {
@@ -2544,6 +2679,25 @@ public:
         }
 
         active_ = true;
+        return 1;
+    }
+
+    int request_plugin_reload(const char* name_or_path)
+    {
+        auto path = name_or_path ? utf8_to_path(name_or_path) : std::filesystem::path{};
+        {
+            std::lock_guard lock(wait_mutex_);
+            if (stop_requested_ || g_state.load(std::memory_order_acquire) != VISE_CORE_ACTIVE)
+                return 0;
+            if (std::find(plugin_reload_requests_.begin(), plugin_reload_requests_.end(), path) !=
+                plugin_reload_requests_.end()) {
+                return 1;
+            }
+            if (plugin_reload_requests_.size() >= 32u)
+                return 0;
+            plugin_reload_requests_.push_back(std::move(path));
+        }
+        wait_cv_.notify_all();
         return 1;
     }
 
@@ -2571,6 +2725,7 @@ public:
 
         g_loaded_plugins.store(0u, std::memory_order_relaxed);
         g_failed_plugins.store(0u, std::memory_order_relaxed);
+        g_reloadable_plugins.store(0u, std::memory_order_relaxed);
         g_matched_image_base.store(0u, std::memory_order_relaxed);
         g_tick_count.store(0u, std::memory_order_relaxed);
         g_luau_watch_active.store(0u, std::memory_order_relaxed);
@@ -2783,6 +2938,60 @@ private:
                     " image_size=" + std::to_string(match->identity.image_size) +
                     " coff_timestamp=" + format_hex_u32(match->identity.coff_timestamp));
 
+            if (!pin_vise_core()) {
+                log(VISE_LOG_ERROR,
+                    "vise_core could not keep itself loaded until the game exits, which its game "
+                    "hooks need; stopping");
+                g_state.store(VISE_CORE_FAILED, std::memory_order_release);
+                return;
+            }
+
+            // The game opens some archives (its font archive among them) only
+            // while it starts, and closes them again: its two archive
+            // factories are watched from now on, before anything else here.
+            // A game thread may be inside a detour, about to call the original
+            // through its trampoline, when they come off (the exception path
+            // too): the trampolines stay for the rest of the process.
+            struct KeptTrampolineHook : vise::core::InlineHook {
+                ~KeptTrampolineHook() noexcept { (void)uninstall_keep_trampoline(); }
+            };
+            KeptTrampolineHook archive_create_hook{};
+            KeptTrampolineHook archive_create_plain_hook{};
+            if (vise::core::game_ui_archive_watch_start(g_game_ui, matched_base,
+                                                        match->identity.image_size)) {
+                constexpr std::array<uint8_t, 16> create_prologue = {
+                    0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83,
+                    0xEC, 0x30, 0x48, 0x89, 0xD6, 0x48, 0x89, 0xCB,
+                };
+                constexpr std::array<uint8_t, 15> create_plain_prologue = {
+                    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC,
+                    0x28, 0x48, 0x89, 0xD6, 0x48, 0x89, 0xCF,
+                };
+                std::string create_error;
+                std::string create_plain_error;
+                // install() fills the original's slot before it patches, so a
+                // game thread never enters a detour without the original
+                const bool create_ok = archive_create_hook.install(
+                    reinterpret_cast<void*>(static_cast<uintptr_t>(matched_base + 0x00FC2490u)),
+                    reinterpret_cast<void*>(&vise::core::game_ui_archive_create), create_prologue,
+                    create_prologue.size(), &create_error,
+                    vise::core::game_ui_archive_original(false));
+                const bool create_plain_ok = archive_create_plain_hook.install(
+                    reinterpret_cast<void*>(static_cast<uintptr_t>(matched_base + 0x011A8970u)),
+                    reinterpret_cast<void*>(&vise::core::game_ui_archive_create_plain),
+                    create_plain_prologue, create_plain_prologue.size(), &create_plain_error,
+                    vise::core::game_ui_archive_original(true));
+                if (create_ok && create_plain_ok) {
+                    log(VISE_LOG_INFO, "game ui: archive factory hooks installed");
+                } else {
+                    log(VISE_LOG_WARN, "game ui: archive factory hooks: " +
+                                           (create_ok ? std::string("open ok") : create_error) +
+                                           "; " +
+                                           (create_plain_ok ? std::string("plain ok")
+                                                            : create_plain_error));
+                }
+            }
+
             // Declared before the registry so they outlive it: VISE::_SHOW_HINT's,
             // VISE::_SET_INTERACTION_PROMPT_TEXT's, VISE::_SET_TEXT_LABEL's and
             // VISE::_ADD_TEXT_MESSAGE's, VISE::_LOAD_OUTFIT_COLLECTION's, and
@@ -2793,6 +3002,8 @@ private:
             vise::core::TextMessagesNative text_messages_state{};
             vise::core::OutfitCollectionsNative outfit_collections_state{};
             vise::core::VehicleCreateNative vehicle_create_state{};
+            TimecycleUpdateHook* timecycle_hook_state = nullptr;
+            TimecycleHookRemoval timecycle_hook_removal{timecycle_hook_state};
             vise::core::PedSpawnNative ped_spawn_state{};
             vise::core::ObjectiveTextNative objective_text_state{};
             bool text_labels_offered = false;
@@ -2899,6 +3110,8 @@ private:
                 matched_profile->outfit_collections;
             std::optional<vise::core::VehicleCreateHook> vehicle_create_cfg =
                 matched_profile->vehicle_create;
+            std::optional<vise::core::TimecycleVarsHook> timecycle_vars_cfg =
+                matched_profile->timecycle_vars;
             std::optional<vise::core::ObjectiveTextHook> objective_text_cfg =
                 matched_profile->objective_text;
             const bool locate_context = matched_profile->script_tick.has_value() &&
@@ -2910,6 +3123,7 @@ private:
             const bool locate_messages = text_messages_cfg.has_value();
             const bool locate_outfits = outfit_collections_cfg.has_value();
             const bool locate_vehicles = vehicle_create_cfg.has_value();
+            const bool locate_timecycle = timecycle_vars_cfg.has_value();
             const bool locate_objective = objective_text_cfg.has_value();
             // Looked for only when vise.ini asks for it.
             const bool locate_watchdog =
@@ -2920,7 +3134,8 @@ private:
                                        "' has no hooks.game_watchdog; the game's watchdog keeps running");
             }
             if (locate_context || locate_hint || locate_text || locate_labels || locate_messages ||
-                locate_outfits || locate_vehicles || locate_watchdog || locate_objective) {
+                locate_outfits || locate_vehicles || locate_timecycle || locate_watchdog ||
+                locate_objective) {
                 const auto search_start = std::chrono::steady_clock::now();
                 std::string code_problem;
                 const auto code_ranges =
@@ -2932,6 +3147,7 @@ private:
                 vise::core::LocatorResult messages_located{};
                 vise::core::LocatorResult outfits_located{};
                 vise::core::LocatorResult vehicles_located{};
+                vise::core::LocatorResult timecycle_located{};
                 vise::core::LocatorResult watchdog_located{};
                 vise::core::LocatorResult objective_located{};
                 if (code_ranges.empty()) {
@@ -2942,6 +3158,7 @@ private:
                     messages_located.error = code_problem;
                     outfits_located.error = code_problem;
                     vehicles_located.error = code_problem;
+                    timecycle_located.error = code_problem;
                     watchdog_located.error = code_problem;
                     objective_located.error = code_problem;
                 } else {
@@ -2973,6 +3190,10 @@ private:
                     if (locate_vehicles) {
                         vehicles_located = locate_in_game(vehicle_create_cfg->locate, matched_base,
                                                           match->identity.image_size, code_ranges);
+                    }
+                    if (locate_timecycle) {
+                        timecycle_located = locate_in_game(timecycle_vars_cfg->locate, matched_base,
+                                                           match->identity.image_size, code_ranges);
                     }
                     if (locate_watchdog) {
                         watchdog_located =
@@ -3106,6 +3327,25 @@ private:
                                                     : vehicles_located.error) +
                                                ")");
                         vehicle_create_cfg.reset();
+                    }
+                }
+                if (locate_timecycle) {
+                    vise::core::TimecycleVarsHook located_timecycle{};
+                    if (timecycle_located.ok &&
+                        vise::core::timecycle_vars_from_located(
+                            timecycle_located, *timecycle_vars_cfg, located_timecycle)) {
+                        timecycle_vars_cfg = std::move(located_timecycle);
+                    } else {
+                        log(VISE_LOG_WARN,
+                            std::string(vise::core::timecycle_var_set_native_name) +
+                                " not offered: its game code was not found (" +
+                                (timecycle_located.ok
+                                     ? std::string("an address has no step, or the update "
+                                                   "pattern does not start with update_move_len "
+                                                   "literal bytes")
+                                     : timecycle_located.error) +
+                                ")");
+                        timecycle_vars_cfg.reset();
                     }
                 }
                 if (locate_objective) {
@@ -3246,6 +3486,30 @@ private:
                 } else {
                     log(VISE_LOG_WARN, std::string(vise::core::vehicle_create_native_name) +
                                            " not offered: " + refused);
+                }
+            }
+
+            // VISE::_SET_TIMECYCLE_VAR_OVERRIDE, VISE::_CLEAR_TIMECYCLE_VAR_OVERRIDE
+            // and VISE::_GET_TIMECYCLE_VAR: offered only when the profile's
+            // hooks.timecycle_vars code patterns found the game's timecycle
+            // update and its tables. The state is never freed (see
+            // TimecycleUpdateHook); the hook comes out when the worker stops,
+            // by any path (TimecycleHookRemoval).
+            if (timecycle_vars_cfg.has_value()) {
+                timecycle_hook_state = new TimecycleUpdateHook();
+                const std::string refused =
+                    offer_timecycle_vars(*timecycle_vars_cfg, matched_base,
+                                         match->identity.image_size, *timecycle_hook_state,
+                                         native_registry);
+                if (refused.empty()) {
+                    log(VISE_LOG_INFO, std::string(vise::core::timecycle_var_set_native_name) +
+                                           ", " + vise::core::timecycle_var_clear_native_name +
+                                           " and " + vise::core::timecycle_var_get_native_name +
+                                           " ready (found by the profile's code patterns)");
+                } else {
+                    log(VISE_LOG_WARN, std::string(vise::core::timecycle_var_set_native_name) +
+                                           " and the other timecycle natives not offered: " +
+                                           refused);
                 }
             }
 
@@ -3639,7 +3903,11 @@ private:
                     "native registry attached to core (count=" +
                         std::to_string(native_registry.count()) + ")");
             }
-            vise::offline::PluginManager manager(core);
+            vise::offline::PluginManager manager(core, {
+                .watch = config.enable_plugin_watch,
+                .extension = u8".asi",
+                .dispatch_mutex = &g_core_dispatch_mutex,
+            });
 
             const std::filesystem::path plugins_dir =
                 root_path / utf8_to_path(config.plugins_dir);
@@ -3653,16 +3921,22 @@ private:
             for (const auto& plugin_name : manager.loaded_names()) {
                 log(VISE_LOG_INFO, "loaded plugin '" + plugin_name + "'");
             }
+            for (const auto& plain_name : report.plain) {
+                log(VISE_LOG_INFO,
+                    "loaded plain ASI '" + plain_name +
+                        "' (no vise_plugin_init, so VISE keeps it loaded but does not call it)");
+            }
             for (const auto& failure : report.failures) {
                 log(VISE_LOG_ERROR, failure.message);
             }
             log(VISE_LOG_INFO,
                 "plugin directory load complete: loaded=" + std::to_string(report.loaded) +
-                    ", failed=" + std::to_string(report.failures.size()));
+                    ", failed=" + std::to_string(report.failures.size()) +
+                    ", plain=" + std::to_string(report.plain.size()));
 
             const auto luau_set_gameui_bridge =
                 manager.find_loaded_symbol<vise_luau_set_gameui_bridge_fn>(
-                    "vise_luau_set_gameui_bridge");
+                    "vise_luau_set_gameui_bridge", "vise-luau.asi");
             bool luau_gameui_bound = false;
             if (luau_set_gameui_bridge != nullptr) {
                 const vise_status_t bound = luau_set_gameui_bridge(game_ui_api);
@@ -3690,7 +3964,7 @@ private:
             if (config.enable_luau_watch) {
                 const auto watch_dir =
                     manager.find_loaded_symbol<vise_luau_watch_directory_fn>(
-                        "vise_luau_watch_directory");
+                        "vise_luau_watch_directory", "vise-luau.asi");
                 if (watch_dir != nullptr) {
                     std::error_code scripts_ec;
                     if (std::filesystem::is_directory(scripts_dir, scripts_ec) && !scripts_ec) {
@@ -3714,14 +3988,13 @@ private:
                 }
             }
 
-            const auto loaded_count = static_cast<uint32_t>(
-                std::min<std::size_t>(report.loaded, std::numeric_limits<uint32_t>::max()));
-            const auto failed_count = static_cast<uint32_t>(
-                std::min<std::size_t>(report.failures.size(),
-                                      std::numeric_limits<uint32_t>::max()));
-
-            g_loaded_plugins.store(loaded_count, std::memory_order_relaxed);
-            g_failed_plugins.store(failed_count, std::memory_order_relaxed);
+            const auto publish_plugin_counts = [](vise::offline::PluginManager::Counts counts) {
+                g_loaded_plugins.store(static_cast<uint32_t>(counts.loaded), std::memory_order_relaxed);
+                g_failed_plugins.store(static_cast<uint32_t>(counts.failed), std::memory_order_relaxed);
+                g_reloadable_plugins.store(static_cast<uint32_t>(counts.reloadable),
+                                           std::memory_order_relaxed);
+            };
+            publish_plugin_counts(manager.counts());
             g_matched_image_base.store(matched_base, std::memory_order_relaxed);
             g_tick_count.store(0u, std::memory_order_relaxed);
             g_state.store(VISE_CORE_ACTIVE, std::memory_order_release);
@@ -3734,10 +4007,10 @@ private:
             bool luau_ui_bound = false;
             if (config.enable_overlay) {
                 luau_set_ui_bridge = manager.find_loaded_symbol<vise_luau_set_ui_bridge_fn>(
-                    "vise_luau_set_ui_bridge");
+                    "vise_luau_set_ui_bridge", "vise-luau.asi");
                 const auto luau_dispatch_ui =
                     manager.find_loaded_symbol<vise_luau_dispatch_ui_fn>(
-                        "vise_luau_dispatch_ui");
+                        "vise_luau_dispatch_ui", "vise-luau.asi");
 
                 vise::core::Dx12ImGuiOverlay::Config overlay_cfg{};
                 overlay_cfg.prefer_warp = false;
@@ -3774,6 +4047,14 @@ private:
                     luau_ui_bridge.pop_font = imgui_bridge.pop_font;
                     luau_ui_bridge.measure_text = imgui_bridge.measure_text;
                     luau_ui_bridge.draw_text_ex = imgui_bridge.draw_text_ex;
+                    luau_ui_bridge.create_canvas = imgui_bridge.create_canvas;
+                    luau_ui_bridge.update_canvas = imgui_bridge.update_canvas;
+                    luau_ui_bridge.draw_canvas = imgui_bridge.draw_canvas;
+                    luau_ui_bridge.destroy_canvas = imgui_bridge.destroy_canvas;
+                    luau_ui_bridge.get_viewport_size = imgui_bridge.get_viewport_size;
+                    luau_ui_bridge.push_clip_rect = imgui_bridge.push_clip_rect;
+                    luau_ui_bridge.pop_clip_rect = imgui_bridge.pop_clip_rect;
+                    luau_ui_bridge.draw_rect_outline = imgui_bridge.draw_rect_outline;
                     if (luau_set_ui_bridge(&luau_ui_bridge) == VISE_OK) {
                         luau_ui_bound = true;
                         overlay.set_hud_fn([&overlay, luau_dispatch_ui]() {
@@ -3898,7 +4179,6 @@ private:
             // guard removes them if the worker leaves by an exception.
             native_watches.reserve(matched_profile->native_watch.size());
             NativeWatchRemoval native_watch_removal{native_watches};
-            bool vise_core_pinned = false;
             for (const auto& entry : matched_profile->native_watch) {
                 const std::string where = entry.name + " (rva=" + format_hex_u32(entry.rva) + ")";
                 if (entry.rva >= match->identity.image_size ||
@@ -3913,15 +4193,6 @@ private:
                     log(VISE_LOG_WARN, "native watch skipped: the code of " + where +
                                            " does not match the profile");
                     continue;
-                }
-                if (!vise_core_pinned) {
-                    vise_core_pinned = pin_vise_core();
-                    if (!vise_core_pinned) {
-                        log(VISE_LOG_WARN,
-                            "native watches skipped: vise_core could not keep itself loaded "
-                            "until the game exits, which a live hook needs");
-                        break;
-                    }
                 }
                 auto* state = new NativeWatchState();
                 state->name = entry.name;
@@ -3950,11 +4221,20 @@ private:
                         std::to_string(kNativeWatchMaxDumps) + " calls each)");
             }
 
-            uint64_t total_ticks = 0u;
+            auto total_ticks = vise::offline::run_plugin_worker(
+                manager, {wait_mutex_, wait_cv_, stop_requested_, plugin_reload_requests_},
+                config.enable_plugin_watch, !using_script_thread_hook, tick_interval,
+                [&core](double dt_seconds, uint64_t ticks) {
+                    std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
+                    (void)core.dispatch(dt_seconds);
+                    g_tick_count.store(ticks, std::memory_order_relaxed);
+                },
+                publish_plugin_counts);
             if (using_script_thread_hook) {
-                std::unique_lock<std::mutex> lock(wait_mutex_);
-                wait_cv_.wait(lock, [this]() { return stop_requested_; });
-
+                // Texture-set holds can only go back on the game thread: ask its
+                // next tick to do it while VISE still ticks there.
+                if (!vise::core::game_ui_release_on_game_thread(g_game_ui, std::chrono::milliseconds(500)))
+                    log(VISE_LOG_WARN, "game ui: no game-thread tick to give texture sets back");
                 g_script_bridge.active.store(false, std::memory_order_release);
                 drain_and_reset_script_bridge_rich_pin(std::chrono::milliseconds(500));
                 (void)script_hook.uninstall();
@@ -3963,44 +4243,21 @@ private:
                     g_script_bridge.core = nullptr;
                     g_script_bridge.text_labels = nullptr;
                 }
-                g_script_bridge.original_interp.store(nullptr, std::memory_order_release);
+                // original_interp stays: a thread already in the detour still calls it.
                 total_ticks = g_script_bridge.total_ticks.load(std::memory_order_relaxed);
                 log(VISE_LOG_INFO, "script-thread inline hook uninstalled");
-            } else {
-                auto last_tick = std::chrono::steady_clock::now();
-                auto next_tick = last_tick + tick_interval;
-
-                while (true) {
-                    {
-                        std::unique_lock<std::mutex> lock(wait_mutex_);
-                        const auto wait_now = std::chrono::steady_clock::now();
-                        const auto remaining = (next_tick > wait_now)
-                                                   ? (next_tick - wait_now)
-                                                   : std::chrono::steady_clock::duration::zero();
-                        if (wait_cv_.wait_for(lock, remaining,
-                                              [this]() { return stop_requested_; }))
-                            break;
-                    }
-
-                    const auto now = std::chrono::steady_clock::now();
-                    const double raw_dt = std::chrono::duration<double>(now - last_tick).count();
-                    last_tick = now;
-
-                    const double dt_seconds = std::clamp(raw_dt, 0.001, 0.25);
-                    {
-                        std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
-                        (void)core.dispatch(dt_seconds);
-                    }
-                    ++total_ticks;
-                    g_tick_count.store(total_ticks, std::memory_order_relaxed);
-
-                    next_tick += tick_interval;
-                    if (next_tick < now)
-                        next_tick = now + tick_interval;
-                }
             }
 
             remove_native_watches(native_watches);
+            if (timecycle_hook_state != nullptr && timecycle_hook_state->hook.installed()) {
+                const bool removed = timecycle_hook_state->hook.uninstall();
+                log(removed ? VISE_LOG_INFO : VISE_LOG_WARN,
+                    std::string("timecycle update hook ") +
+                        (removed ? "removed" : "could not be removed") + "; overrides were written in " +
+                        std::to_string(timecycle_hook_state->native.frames.load(
+                            std::memory_order_relaxed)) +
+                        " frames");
+            }
 
 #if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
             if (overlay_installed) {
@@ -4019,7 +4276,10 @@ private:
                 (void)luau_set_gameui_bridge(nullptr);
                 luau_gameui_bound = false;
             }
+            vise::core::game_ui_shutdown(g_game_ui);
             (void)radio_parser_hook.uninstall();
+            (void)archive_create_hook.uninstall_keep_trampoline();
+            (void)archive_create_plain_hook.uninstall_keep_trampoline();
             (void)settings_change_hook.uninstall();
             (void)settings_count_hook.uninstall();
             (void)pause_route_hook.uninstall();
@@ -4043,7 +4303,6 @@ private:
                 g_script_bridge.core = nullptr;
                 g_script_bridge.text_labels = nullptr;
             }
-            g_script_bridge.original_interp.store(nullptr, std::memory_order_release);
             log(VISE_LOG_ERROR, "unexpected exception in vise_core worker thread");
             g_luau_watch_active.store(0u, std::memory_order_relaxed);
             g_state.store(VISE_CORE_FAILED, std::memory_order_release);
@@ -4058,6 +4317,7 @@ private:
     std::condition_variable wait_cv_;
     bool active_ = false;
     bool stop_requested_ = false;
+    std::vector<std::filesystem::path> plugin_reload_requests_;
     std::thread worker_;
 };
 
@@ -4166,6 +4426,39 @@ VISE_CORE_API int VISE_CALL vise_core_get_status(vise_core_status_info_t* out_st
 
     std::memcpy(out_status, &snapshot, copy_size);
     return 1;
+}
+
+VISE_CORE_API int VISE_CALL vise_core_reload_plugin(const char* name_or_path)
+{
+    try {
+        return runtime().request_plugin_reload(name_or_path);
+    } catch (...) {
+        return 0;
+    }
+}
+
+VISE_CORE_API uint32_t VISE_CALL vise_core_get_reloadable_plugin_count(void)
+{
+    return g_state.load(std::memory_order_acquire) == VISE_CORE_ACTIVE
+        ? g_reloadable_plugins.load(std::memory_order_relaxed) : 0u;
+}
+
+VISE_CORE_API int VISE_CALL vise_core_get_ui_bridge(void* out_bridge, uint32_t bridge_size)
+{
+    if (out_bridge == nullptr || bridge_size < sizeof(uint32_t))
+        return 0;
+#ifdef _WIN32
+    auto bridge = vise::core::make_imgui_ui_draw_bridge();
+    const uint32_t copy_size =
+        bridge_size < sizeof(bridge) ? bridge_size : static_cast<uint32_t>(sizeof(bridge));
+    bridge.size = copy_size;
+    std::memcpy(out_bridge, &bridge, copy_size);
+    return 1;
+#else
+    (void)out_bridge;
+    (void)bridge_size;
+    return 0;
+#endif
 }
 
 } // extern "C"

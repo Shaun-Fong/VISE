@@ -77,6 +77,23 @@ struct ViseUiDrawBridge {
     void (VISE_CALL* draw_text_ex)(void* ctx, float x, float y, const char* text,
                                    float r, float g, float b, float a,
                                    uint32_t font_id) = nullptr;
+
+    // Appended for live streaming RGBA8 canvases and clipped phone/HUD layout.
+    // Callers with older bridges must check size >= offsetof(field) + sizeof(field).
+    uint32_t (VISE_CALL* create_canvas)(void* ctx, uint32_t width, uint32_t height) = nullptr;
+    int (VISE_CALL* update_canvas)(void* ctx, uint32_t canvas_id,
+                                   const uint8_t* rgba, std::size_t byte_len,
+                                   uint32_t stride_bytes) = nullptr;
+    int (VISE_CALL* draw_canvas)(void* ctx, uint32_t canvas_id,
+                                 float x, float y, float w, float h,
+                                 float r, float g, float b, float a) = nullptr;
+    void (VISE_CALL* destroy_canvas)(void* ctx, uint32_t canvas_id) = nullptr;
+    void (VISE_CALL* get_viewport_size)(void* ctx, float* out_w, float* out_h) = nullptr;
+    void (VISE_CALL* push_clip_rect)(void* ctx, float x, float y, float w, float h) = nullptr;
+    void (VISE_CALL* pop_clip_rect)(void* ctx) = nullptr;
+    void (VISE_CALL* draw_rect_outline)(void* ctx, float x, float y, float w, float h,
+                                        float r, float g, float b, float a,
+                                        float rounding, float thickness) = nullptr;
 };
 
 // Returns a populated Dear ImGui-backed ViseUiDrawBridge (safe no-op if
@@ -227,6 +244,21 @@ public:
     // has been rebuilt. Valid while the overlay's ImGui context is current.
     ImFont* custom_font(uint32_t font_id);
 
+    // Live streaming RGBA8 GPU canvases (safe to create/update/destroy from any
+    // thread; draw_canvas runs on the render thread during draw_overlay_ui()).
+    uint32_t create_canvas(uint32_t width, uint32_t height);
+    bool update_canvas(uint32_t canvas_id, const uint8_t* rgba,
+                       std::size_t byte_len, uint32_t stride_bytes = 0u);
+    bool draw_canvas(uint32_t canvas_id, float x, float y, float w, float h,
+                     float r, float g, float b, float a);
+    void destroy_canvas(uint32_t canvas_id);
+    void get_viewport_size(float* out_w, float* out_h) const noexcept;
+    void push_clip_rect(float x, float y, float w, float h) noexcept;
+    void pop_clip_rect() noexcept;
+    void draw_rect_outline(float x, float y, float w, float h,
+                           float r, float g, float b, float a,
+                           float rounding, float thickness) noexcept;
+
 private:
     struct FrameSlot {
         Microsoft::WRL::ComPtr<ID3D12Resource> render_target;
@@ -301,6 +333,33 @@ private:
     bool matches_swap_chain(IDXGISwapChain* swap_chain) const noexcept;
     void rebuild_custom_fonts();
     void* find_custom_font(uint32_t font_id);
+    struct LiveCanvas {
+        uint32_t id = 0u;
+        uint32_t width = 0u;
+        uint32_t height = 0u;
+        std::vector<uint8_t> staging;
+        bool dirty = true;
+        Microsoft::WRL::ComPtr<ID3D12Resource> texture;
+        std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, max_buffers> upload_buffers{};
+        std::array<uint8_t*, max_buffers> upload_mapped{};
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+        D3D12_CPU_DESCRIPTOR_HANDLE srv_cpu{};
+        D3D12_GPU_DESCRIPTOR_HANDLE srv_gpu{};
+        bool gpu_ready = false;
+        bool resource_is_psr = false;
+        bool gpu_failed = false;
+    };
+    struct RetiredCanvas {
+        Microsoft::WRL::ComPtr<ID3D12Resource> texture;
+        std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, max_buffers> upload_buffers{};
+        std::array<uint8_t*, max_buffers> upload_mapped{};
+        D3D12_CPU_DESCRIPTOR_HANDLE srv_cpu{};
+        D3D12_GPU_DESCRIPTOR_HANDLE srv_gpu{};
+        UINT64 retire_fence = 0u;
+    };
+    bool ensure_canvas_gpu_locked(LiveCanvas& canvas) noexcept;
+    void flush_live_canvases(uint32_t frame_slot) noexcept;
+    void release_canvas_gpu_resources() noexcept;
 
     VtableHook present_hook_{};
     VtableHook resize_buffers_hook_{};
@@ -374,6 +433,13 @@ private:
     bool fonts_dirty_ = false;
     bool imgui_in_frame_ = false;
     float ui_scale_ = 1.0f;
+    int font_push_depth_ = 0;
+    int clip_push_depth_ = 0;
+
+    mutable std::mutex canvas_mutex_{};
+    uint32_t next_canvas_id_ = 1u;
+    std::vector<LiveCanvas> canvases_{};
+    std::vector<RetiredCanvas> retired_canvases_{};
 
     std::atomic<bool> installed_{false};
     std::atomic<bool> renderer_ready_{false};
@@ -391,6 +457,8 @@ private:
     std::atomic<uint64_t> execute_lists_calls_{0u};
     std::atomic<uint32_t> width_{0u};
     std::atomic<uint32_t> height_{0u};
+    std::atomic<float> display_width_{0.0f};
+    std::atomic<float> display_height_{0.0f};
     std::atomic<uint32_t> reported_buffer_count_{0u};
     std::atomic<uint32_t> resize_count_{0u};
     std::atomic<HRESULT> last_hr_{S_OK};

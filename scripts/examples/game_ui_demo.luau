@@ -80,6 +80,7 @@ end
 local active_prompt: any = nil
 local label_set = false
 local image_until = 0.0
+local settings_section_id: number? = nil
 local map_until = 0.0
 local map_ids: { number } = {}
 local TOUR_COLUMNS = 40
@@ -118,6 +119,7 @@ local function close_all()
         GameUI.clear_label("INTERACT_OPEN")
         label_set = false
     end
+    settings_section_id = nil
     image_until = 0.0
 end
 
@@ -317,7 +319,6 @@ local function demo_pause_row()
     result("pause row", id, err)
 end
 
-local settings_section_id: number? = nil
 local function demo_settings()
     if settings_section_id == nil then
         local section, section_err = GameUI.settings.section({ title = "GameUI Demo" })
@@ -631,8 +632,10 @@ else
 end
 
 if type(vise.on_unload) == "function" then
-    vise.on_unload(function()
-        close_all()
+    vise.on_unload(function(reason: string)
+        if reason ~= "shutdown" then
+            close_all()
+        end
     end)
 end
 

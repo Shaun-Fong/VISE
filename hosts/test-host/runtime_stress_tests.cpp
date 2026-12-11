@@ -45,10 +45,13 @@
 
 #if defined(_MSC_VER)
 #  define VISE_STRESS_NOINLINE __declspec(noinline)
+#  define VISE_STRESS_NO_UBSAN
 #elif defined(__GNUC__) && !defined(__clang__)
 #  define VISE_STRESS_NOINLINE __attribute__((noinline, noipa))
+#  define VISE_STRESS_NO_UBSAN __attribute__((no_sanitize("undefined")))
 #else
 #  define VISE_STRESS_NOINLINE __attribute__((noinline))
+#  define VISE_STRESS_NO_UBSAN __attribute__((no_sanitize("undefined")))
 #endif
 
 namespace {
@@ -269,7 +272,7 @@ struct FaultStressState {
 
 FaultStressState* g_stress_state = nullptr;
 
-VISE_STRESS_NOINLINE void trigger_fault_mode(FaultMode mode)
+VISE_STRESS_NOINLINE VISE_STRESS_NO_UBSAN void trigger_fault_mode(FaultMode mode)
 {
     if (mode == FaultMode::read_av) {
         const volatile std::uintptr_t addr = 0x40u;

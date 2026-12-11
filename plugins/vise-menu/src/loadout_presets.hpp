@@ -133,8 +133,17 @@ namespace loadout_detail {
         p.pos_y = 0.0f;
         p.pos_z = 0.0f;
         p.heading_rad = 0.0f;
-    } else if (!std::isfinite(p.heading_rad)) {
-        p.heading_rad = 0.0f;
+    } else {
+        p.pos_x = std::clamp(p.pos_x, -50000.0f, 50000.0f);
+        p.pos_y = std::clamp(p.pos_y, -50000.0f, 50000.0f);
+        p.pos_z = std::clamp(p.pos_z, -50000.0f, 50000.0f);
+        if (!std::isfinite(p.heading_rad)) {
+            p.heading_rad = 0.0f;
+        } else {
+            constexpr float kTwoPi = 6.28318530717958647692f;
+            float wrapped = std::fmod(p.heading_rad, kTwoPi);
+            p.heading_rad = (!std::isfinite(wrapped) || wrapped == -0.0f) ? 0.0f : wrapped;
+        }
     }
     return p;
 }
@@ -241,7 +250,7 @@ public:
         const std::size_t count = std::min<std::size_t>(presets_.size(), kMaxPresets);
         for (std::size_t i = 0u; i < count; ++i) {
             const LoadoutPreset p = sanitize_loadout_preset(presets_[i]);
-            char num_buf[256]{};
+            char num_buf[512]{};
             std::snprintf(num_buf, sizeof(num_buf),
                           "\"paint_primary_mod_hash\": %u, "
                           "\"paint_secondary_mod_hash\": %u, "

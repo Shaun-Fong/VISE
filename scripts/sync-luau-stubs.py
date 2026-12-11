@@ -54,7 +54,26 @@ DEFAULT_LUAU_CONFIG_HPP = REPO_ROOT / "plugins" / "luau" / "src" / "luau_config.
 
 NATIVE_NAME_RE = re.compile(r'"([A-Z][A-Z0-9_]*::[A-Z0-9_]+)"')
 CPP_NATIVE_REF_RE = re.compile(r"\bvise::natives::([A-Z][A-Z0-9_]*::[A-Z0-9_]+)\b")
-VISE_CALL_RE = re.compile(r"\bvise\.([a-z_][a-z0-9_]*)(?:\.([a-z_][a-z0-9_]*))?")
+# Globals plugin.cpp replaces with a stub that only raises an error naming the replacement;
+# vise.d.luau leaves them out so luau-lsp flags any use.
+REMOVED_GLOBALS = frozenset({"print"})
+VISE_CALL_RE = re.compile(
+    r"\bvise\.([a-z_][a-z0-9_]*)(?:\.([a-z_][a-z0-9_]*))?(?:\.([a-z_][a-z0-9_]*))?"
+)
+VISE_BUILTIN_NATIVE_NAMES: frozenset[str] = frozenset(
+    {
+        "VISE::_SHOW_HINT",
+        "VISE::_SET_INTERACTION_PROMPT_TEXT",
+        "VISE::_SET_TEXT_LABEL",
+        "VISE::_CLEAR_TEXT_LABEL",
+        "VISE::_ADD_TEXT_MESSAGE",
+        "VISE::_LOAD_OUTFIT_COLLECTION",
+        "VISE::_CREATE_VEHICLE",
+        "VISE::_CREATE_PED",
+        "VISE::_SHOW_OBJECTIVE",
+        "VISE::_CLEAR_OBJECTIVE",
+    }
+)
 
 
 @dataclasses.dataclass
@@ -66,6 +85,7 @@ class PluginExports:
     stats_fields: set[str] = dataclasses.field(default_factory=set)
     ui_color_targets: set[str] = dataclasses.field(default_factory=set)
     ui_window_options: set[str] = dataclasses.field(default_factory=set)
+    gameui_notice_kinds: set[str] = dataclasses.field(default_factory=set)
 
     def all_vise_paths(self) -> set[str]:
         paths = {f"vise.{fn}" for fn in self.top_level_funcs}
@@ -85,6 +105,7 @@ class LuauStubInfo:
     stats_fields: set[str] = dataclasses.field(default_factory=set)
     ui_color_targets: set[str] = dataclasses.field(default_factory=set)
     ui_window_options: set[str] = dataclasses.field(default_factory=set)
+    gameui_notice_kinds: set[str] = dataclasses.field(default_factory=set)
     key_codes: set[str] = dataclasses.field(default_factory=set)
     native_blocks: dict[str, list[str]] = dataclasses.field(default_factory=dict)
     known_native_union: set[str] = dataclasses.field(default_factory=set)
@@ -197,11 +218,12 @@ def extract_plugin_exports(cpp_text: str) -> PluginExports:
 
     install_body = _extract_cpp_function_body(cpp_text, r"int\s+Script::install_api\s*\(")
 
-    # Track nested lua_createtable blocks.
-    # Depth 0 = outside vise table; depth 1 = root `vise` table; depth 2 = subtable (e.g. `vise.ui`).
-    table_depth = 0
-    current_sub_funcs: set[str] = set()
+    # Track nested lua_createtable blocks via a stack of pending subtable frames.
+    # Depth 0 = outside `vise`; depth 1 = root `vise`; depth >= 2 = subtable (e.g. `vise.gameui`, `vise.gameui.phone`).
+    # Each stack frame holds `(funcs, child_namespaces)` so arbitrarily nested subtables get prefixed cleanly.
+    table_stack: list[tuple[set[str], dict[str, set[str]]]] = []
     last_pushed_cfunc: str | None = None
+    last_pushed_subtable: tuple[set[str], dict[str, set[str]]] | None = None
     last_pushed_nil = False
 
     for raw_line in install_body.splitlines():
@@ -210,54 +232,69 @@ def extract_plugin_exports(cpp_text: str) -> PluginExports:
             continue
 
         if re.search(r"\blua_createtable\s*\(", line):
-            table_depth += 1
-            if table_depth == 2:
-                current_sub_funcs = set()
+            table_stack.append((set(), {}))
             last_pushed_cfunc = None
+            last_pushed_subtable = None
             last_pushed_nil = False
             continue
 
         if re.search(r"\blua_pushnil\s*\(", line):
             last_pushed_nil = True
             last_pushed_cfunc = None
+            last_pushed_subtable = None
             continue
 
         m_cfunc = re.search(r'\blua_pushcfunction\s*\([^,]+,\s*[^,]+,\s*"([^"]+)"\s*\)', line)
         if m_cfunc:
             last_pushed_cfunc = m_cfunc.group(1)
+            last_pushed_subtable = None
             last_pushed_nil = False
             continue
 
         m_global = re.search(r'\blua_setglobal\s*\([^,]+,\s*"([^"]+)"\s*\)', line)
         if m_global:
             gname = m_global.group(1)
-            if not last_pushed_nil and gname != "vise":
+            if not last_pushed_nil and gname != "vise" and gname not in REMOVED_GLOBALS:
                 exports.globals_funcs.add(gname)
-            elif gname == "vise":
-                table_depth = max(0, table_depth - 1)
+            elif gname == "vise" and table_stack:
+                root_funcs, root_children = table_stack.pop()
+                exports.top_level_funcs.update(root_funcs)
+                for ns_path, funcs in root_children.items():
+                    exports.namespaces[ns_path] = funcs
+            last_pushed_subtable = None
             last_pushed_nil = False
             continue
 
         m_field = re.search(r'\blua_setfield\s*\([^,]+,\s*-2,\s*"([^"]+)"\s*\)', line)
         if m_field:
             fname = m_field.group(1)
-            if table_depth == 1:
-                exports.top_level_funcs.add(fname)
-            elif table_depth == 2:
-                if last_pushed_cfunc is not None:
-                    current_sub_funcs.add(fname)
-                else:
-                    # Closing a subtable: lua_setreadonly(...) then lua_setfield(vm, -2, "<ns>")
-                    exports.namespaces[fname] = set(current_sub_funcs)
-                    current_sub_funcs = set()
-                    table_depth = 1
+            if table_stack:
+                if last_pushed_subtable is not None:
+                    sub_funcs, sub_children = last_pushed_subtable
+                    parent_funcs, parent_children = table_stack[-1]
+                    parent_children[fname] = sub_funcs
+                    for child_path, child_funcs in sub_children.items():
+                        parent_children[f"{fname}.{child_path}"] = child_funcs
+                elif last_pushed_cfunc is not None:
+                    table_stack[-1][0].add(fname)
+                elif len(table_stack) >= 2:
+                    # Fallback if lua_setreadonly was omitted before lua_setfield
+                    sub_funcs, sub_children = table_stack.pop()
+                    parent_funcs, parent_children = table_stack[-1]
+                    parent_children[fname] = sub_funcs
+                    for child_path, child_funcs in sub_children.items():
+                        parent_children[f"{fname}.{child_path}"] = child_funcs
             last_pushed_cfunc = None
+            last_pushed_subtable = None
             last_pushed_nil = False
             continue
 
         if re.search(r"\blua_setreadonly\s*\(", line):
-            # Signals that the next lua_setfield closes the subtable (not a cfunc)
+            # Signals that the current top table is being finalized; if depth >= 2, pop it
+            # so the next lua_setfield attaches it to its parent with prefix `fname`.
             last_pushed_cfunc = None
+            if len(table_stack) >= 2:
+                last_pushed_subtable = table_stack.pop()
             continue
 
     # Extract vise.version() return table fields
@@ -281,6 +318,11 @@ def extract_plugin_exports(cpp_text: str) -> PluginExports:
         exports.ui_window_options.add(m.group(1))
     if "read_opt_bg_color" in win_body:
         exports.ui_window_options.add("bg")
+
+    if re.search(r"bool\s+read_gameui_kind\s*\(", cpp_text):
+        kind_body = _extract_cpp_function_body(cpp_text, r"bool\s+read_gameui_kind\s*\(")
+        for m in re.finditer(r'\{\s*"([^"]+)"\s*,\s*VISE_GAMEUI_NOTICE_', kind_body):
+            exports.gameui_notice_kinds.add(m.group(1))
 
     return exports
 
@@ -373,6 +415,17 @@ def extract_luau_stub(stub_text: str) -> LuauStubInfo:
         info.declared_globals.add(m.group(1))
     info.has_declare_vise = bool(re.search(r"^declare\s+vise\s*:\s*ViseApi\b", stub_text, re.MULTILINE))
 
+    def _walk_api_namespace(ns_prefix: str, type_name: str) -> None:
+        sub_block = _extract_luau_brace_type(stub_text, type_name)
+        funcs: set[str] = set()
+        if sub_block is not None:
+            for sub_name, sub_rhs in _extract_table_fields(sub_block).items():
+                if sub_rhs.startswith("("):
+                    funcs.add(sub_name)
+                elif re.match(r"^Vise[A-Za-z0-9_]+Api$", sub_rhs):
+                    _walk_api_namespace(f"{ns_prefix}.{sub_name}", sub_rhs)
+        info.namespaces[ns_prefix] = funcs
+
     vise_api_block = _extract_luau_brace_type(stub_text, "ViseApi")
     if vise_api_block is not None:
         fields = _extract_table_fields(vise_api_block)
@@ -380,12 +433,7 @@ def extract_luau_stub(stub_text: str) -> LuauStubInfo:
             if rhs.startswith("("):
                 info.top_level_funcs.add(name)
             elif re.match(r"^Vise[A-Za-z0-9_]+Api$", rhs):
-                sub_block = _extract_luau_brace_type(stub_text, rhs)
-                if sub_block is not None:
-                    sub_fields = _extract_table_fields(sub_block)
-                    info.namespaces[name] = set(sub_fields.keys())
-                else:
-                    info.namespaces[name] = set()
+                _walk_api_namespace(name, rhs)
 
     ver_block = _extract_luau_brace_type(stub_text, "ViseVersionInfo")
     if ver_block is not None:
@@ -402,6 +450,10 @@ def extract_luau_stub(stub_text: str) -> LuauStubInfo:
     color_union = _extract_luau_union_block(stub_text, "ViseUiColorTarget")
     if color_union is not None:
         info.ui_color_targets = set(re.findall(r'"([^"]+)"', color_union))
+
+    notice_kind_union = _extract_luau_union_block(stub_text, "ViseGameUiNoticeKind")
+    if notice_kind_union is not None:
+        info.gameui_notice_kinds = set(re.findall(r'"([^"]+)"', notice_kind_union))
 
     keycode_union = _extract_luau_union_block(stub_text, "ViseKeyCode")
     if keycode_union is not None:
@@ -571,6 +623,8 @@ def audit_luau_stubs(
     _check_field_set("ViseRuntimeStats", exports.stats_fields, stub.stats_fields)
     _check_field_set("ViseUiColorTarget", exports.ui_color_targets, stub.ui_color_targets)
     _check_field_set("ViseUiWindowOptions", exports.ui_window_options, stub.ui_window_options)
+    if exports.gameui_notice_kinds:
+        _check_field_set("ViseGameUiNoticeKind", exports.gameui_notice_kinds, stub.gameui_notice_kinds)
 
     # 4. Input key names & symbols (optional when input_keys.cpp is supplied and exists)
     if input_keys_cpp is not None and input_keys_cpp.is_file():
@@ -656,7 +710,7 @@ def audit_luau_stubs(
                 body = "\n".join(str(line) for line in body_lines)
 
                 for nat in NATIVE_NAME_RE.findall(body):
-                    if nat not in catalog_names:
+                    if nat not in catalog_names and nat not in VISE_BUILTIN_NATIVE_NAMES:
                         report.issues.append(
                             AuditIssue(
                                 "error",
@@ -666,8 +720,27 @@ def audit_luau_stubs(
                         )
 
                 for m in VISE_CALL_RE.finditer(body):
-                    first, second = m.group(1), m.group(2)
-                    if second is not None:
+                    first, second, third = m.group(1), m.group(2), m.group(3)
+                    if third is not None:
+                        ns = f"{first}.{second}"
+                        if ns not in valid_ns:
+                            report.issues.append(
+                                AuditIssue(
+                                    "error",
+                                    "snippet_api",
+                                    f"Snippet `{title}` references unknown namespace `vise.{ns}.{third}`",
+                                )
+                            )
+                        elif third not in exports.namespaces[ns]:
+                            report.issues.append(
+                                AuditIssue(
+                                    "error",
+                                    "snippet_api",
+                                    f"Snippet `{title}` references unknown API `vise.{ns}.{third}`",
+                                )
+                            )
+                    elif second is not None:
+                        nested_ns = f"{first}.{second}"
                         if first not in valid_ns:
                             report.issues.append(
                                 AuditIssue(
@@ -676,7 +749,7 @@ def audit_luau_stubs(
                                     f"Snippet `{title}` references unknown namespace `vise.{first}.{second}`",
                                 )
                             )
-                        elif second not in exports.namespaces[first]:
+                        elif second not in exports.namespaces[first] and nested_ns not in valid_ns:
                             report.issues.append(
                                 AuditIssue(
                                     "error",
@@ -834,6 +907,46 @@ def audit_luau_stubs(
                                 f"expected [{lo}, {hi}] from C++ config",
                             )
                         )
+                if luau_config_hpp is not None and luau_config_hpp.is_file():
+                    luau_props = (
+                        schema_doc.get("properties", {})
+                        .get("luau", {})
+                        .get("properties", {})
+                        if isinstance(schema_doc, dict)
+                        else {}
+                    )
+                    if not isinstance(luau_props, dict) or not luau_props:
+                        report.issues.append(
+                            AuditIssue(
+                                "error",
+                                "vscode_schema",
+                                "vise.ini.schema.json missing '[luau]' section properties",
+                            )
+                        )
+                    else:
+                        for lkey in ("max_scripts", "max_source_bytes", "max_storage_bytes"):
+                            if lkey not in expected_bounds:
+                                continue
+                            lo, hi = expected_bounds[lkey]
+                            lprop = luau_props.get(lkey)
+                            if not isinstance(lprop, dict):
+                                report.issues.append(
+                                    AuditIssue(
+                                        "error",
+                                        "vscode_schema",
+                                        f"vise.ini.schema.json [luau] missing key '{lkey}'",
+                                    )
+                                )
+                                continue
+                            if lprop.get("minimum") != lo or lprop.get("maximum") != hi:
+                                report.issues.append(
+                                    AuditIssue(
+                                        "error",
+                                        "vscode_schema",
+                                        f"vise.ini.schema.json [luau] bounds for '{lkey}' are [{lprop.get('minimum')}, {lprop.get('maximum')}], "
+                                        f"expected [{lo}, {hi}] from C++ config",
+                                    )
+                                )
             except json.JSONDecodeError as exc:
                 report.issues.append(
                     AuditIssue("error", "vscode_schema", f"Invalid JSON in vise.ini.schema.json: {exc}")

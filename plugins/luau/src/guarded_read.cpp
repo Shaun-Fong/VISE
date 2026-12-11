@@ -144,7 +144,13 @@ CStringRead read_c_string(std::uint64_t address, char* out, std::size_t capacity
     auto cursor = static_cast<std::uintptr_t>(address);
     std::size_t total = 0;
     while (total < capacity) {
-        const std::size_t count = copy_some(cursor, out + total, capacity - total);
+        if (static_cast<std::uint64_t>(cursor) > highest_address)
+            return {};
+        const std::uint64_t remaining_va =
+            highest_address - static_cast<std::uint64_t>(cursor) + 1u;
+        const std::size_t want = static_cast<std::size_t>(
+            std::min<std::uint64_t>(capacity - total, remaining_va));
+        const std::size_t count = copy_some(cursor, out + total, want);
         if (count == 0u)
             return {};
         if (const void* end = std::memchr(out + total, 0, count))

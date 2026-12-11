@@ -3175,7 +3175,7 @@ uint32_t find_script_task_token_diag(uintptr_t base,
 
     constexpr uint32_t kRecStride = 136u;
     constexpr uint32_t kBatchCount = 64u;
-    std::array<uint8_t, kBatchCount * kRecStride> buf{};
+    static std::array<uint8_t, kBatchCount * kRecStride> buf{};
     uint32_t batches = 0u;
     const uint32_t range_limit = std::min<uint32_t>(count, 64u);
 

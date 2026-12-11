@@ -169,7 +169,7 @@ After launching the runner (or a compatible test host that maps a PE matching `p
 [INFO] matched target image: build='1.0.2.1' executable='game_scarlett_master.exe' base=0x... image_size=184995840 coff_timestamp=0x6AF783D4
 [INFO] hello-asi loaded
 [INFO] loaded plugin 'hello-asi'
-[INFO] plugin directory load complete: loaded=1, failed=0
+[INFO] plugin directory load complete: loaded=1, failed=0, plain=0
 [INFO] hello-asi tick
 ```
 

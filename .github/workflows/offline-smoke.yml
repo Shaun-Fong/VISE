@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   windows-x64:
     runs-on: windows-2022
@@ -22,14 +26,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Configure
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_LUAU_TESTS=ON -DVISE_BUILD_LUAU_PLUGIN=ON
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_LUAU_TESTS=ON -DVISE_BUILD_LUAU_PLUGIN=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build
         run: cmake --build build --config ${{ matrix.config }} --parallel 4
       - name: Test
         run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure --no-tests=error
       - name: Package and verify offline Luau
         if: matrix.config == 'Release'
+        shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           cpack --config build/CPackConfig.cmake -C Release -B build/dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $packages = @(Get-ChildItem -LiteralPath 'build/dist' -Filter 'VISE-Offline-Luau-*-windows-x64.zip' -File)
@@ -47,11 +53,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Configure
+        shell: bash
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_ADAPTERS=ON -DVISE_BUILD_LUAU_PLUGIN=ON -DVISE_BUILD_LUAU_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build
+        shell: bash
         run: cmake --build build --parallel 4
       - name: Verify libvise_core.so
+        shell: bash
         run: |
+          set -euo pipefail
           test -f build/adapters/linux_preload/libvise_core.so
           file_info="$(file build/adapters/linux_preload/libvise_core.so)"
           echo "$file_info"
@@ -61,7 +71,9 @@ jobs:
           nm -D --defined-only build/adapters/linux_preload/libvise_core.so | grep -qw vise_core_shutdown
           nm -D --defined-only build/adapters/linux_preload/libvise_core.so | grep -qw vise_core_get_status
       - name: Verify libvise-luau.so
+        shell: bash
         run: |
+          set -euo pipefail
           test -f build/plugins/luau/libvise-luau.so
           file_info="$(file build/plugins/luau/libvise-luau.so)"
           echo "$file_info"
@@ -73,14 +85,17 @@ jobs:
           nm -D --defined-only build/plugins/luau/libvise-luau.so | grep -qw vise_luau_set_ui_bridge
           nm -D --defined-only build/plugins/luau/libvise-luau.so | grep -qw vise_luau_dispatch_ui
       - name: Test
+        shell: bash
         run: ctest --test-dir build --output-on-failure --no-tests=error
       - name: Verify Python tooling and Luau scripts
+        shell: bash
         run: |
           set -euo pipefail
           python3 scripts/sync-vi-natives.py --check
           python3 scripts/export-vi-natives-patch.py --check
           python3 scripts/test-vise-manage.py
           python3 scripts/test-validate-luau.py
+          python3 scripts/test-ui-kit-swf-icons.py
           python3 scripts/validate-luau-scripts.py scripts/ --strict --check
           python3 scripts/check-repo-integrity.py
           python3 scripts/test-repo-integrity.py
@@ -88,15 +103,13 @@ jobs:
           python3 scripts/test-generate-ragetools-prs.py
           python3 scripts/promote-discovered-natives.py --check
           python3 scripts/test-profile-diff.py
-          if [ -f scripts/test-luau-stubs.py ]; then
-            python3 scripts/test-luau-stubs.py
-          fi
-          if [ -f scripts/sync-luau-stubs.py ]; then
-            python3 scripts/sync-luau-stubs.py --check
-          fi
+          python3 scripts/test-luau-stubs.py
+          python3 scripts/sync-luau-stubs.py --check
           python3 scripts/build-docs-site.py --check
           node --check site/app.js
+          bash -n scripts/package-linux-bundle.sh scripts/create-vise-mod.sh scripts/vise-manage.sh
       - name: Package and verify Linux runner bundle
+        shell: bash
         run: |
           set -euo pipefail
           ./scripts/package-linux-bundle.sh --build-dir build --out-dir build/dist
@@ -114,6 +127,7 @@ jobs:
           bundle_root="$(find "$verify_dir" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
           test -d "$bundle_root"
           test -f "$bundle_root/libvise_core.so"
+          test -f "$bundle_root/vise-bundle.json"
           test -f "$bundle_root/plugins/libvise-luau.so"
           test -f "$bundle_root/plugins/.disabled/hello.so"
           test -f "$bundle_root/profiles/1.0.2.1.json"
@@ -126,5 +140,6 @@ jobs:
           test -f "$bundle_root/README.md"
           test -f "$bundle_root/LICENSE"
           test -f "$bundle_root/SHA256SUMS.txt"
-          ls "$bundle_root/scripts/examples/"*.luau >/dev/null
+          example_scripts=("$bundle_root/scripts/examples/"*.luau)
+          test "${#example_scripts[@]}" -gt 0
           (cd "$bundle_root" && sha256sum -c SHA256SUMS.txt)

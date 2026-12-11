@@ -141,6 +141,12 @@ bool test_load_sample_profile()
     CHECK(p.vehicle_create->submit == 0u);
     CHECK(p.vehicle_create->locate.size() == 1u);
     CHECK(p.vehicle_create->locate.front().name == "submit");
+    CHECK(p.timecycle_vars.has_value());
+    CHECK(p.timecycle_vars->update == 0u);
+    CHECK(p.timecycle_vars->update_move_len == 6u);
+    CHECK(p.timecycle_vars->locate.size() == 7u);
+    CHECK(p.timecycle_vars->locate.front().name == "update");
+    CHECK(p.timecycle_vars->locate.back().name == "name_count");
     CHECK(p.game_watchdog.has_value());
     CHECK(p.game_watchdog->quit_flag == 0u);
     CHECK(p.game_watchdog->locate.size() == 2u);
@@ -580,6 +586,52 @@ bool test_parse_full_optional_fields()
           ProfileError::unknown_field);
     CHECK(with_watchdog(R"({"locate": []})").error == ProfileError::invalid_field);
     CHECK(with_watchdog(R"([1])").error == ProfileError::invalid_field);
+
+    // hooks.timecycle_vars: locate with update, frame, names and name_count,
+    // and update_move_len 5-16.
+    CHECK(!empty_hooks.profile.timecycle_vars.has_value());
+    const auto with_timecycle = [](std::string_view timecycle_json) {
+        std::string json = R"json({
+            "schema": "vise.profile.v1",
+            "build": "2.0.0.3",
+            "executable": "game_test.exe",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "pe_image_size": 4096,
+            "coff_timestamp": "0x0000123a",
+            "validation": {"identity": "unverified", "integration": "not_verified"},
+            "host": {"adapter": null, "approved_runner_builds": []},
+            "capabilities": [],
+            "hooks": {"timecycle_vars": )json";
+        json += timecycle_json;
+        json += "}}";
+        return parse_profile_json(json);
+    };
+    const std::string timecycle_steps =
+        R"({"name": "update", "scan": "41 57 41 56 41 54 56 57"},
+           {"name": "frame", "scan": "4C 8D 0D ?? ?? ?? ?? 90"},
+           {"name": "names", "from": "frame", "rel32": "0x3"},
+           {"name": "name_count", "from": "frame", "offset": "0x8"})";
+    const auto timecycle =
+        with_timecycle(R"({"update_move_len": 6, "locate": [)" + timecycle_steps + "]}");
+    CHECK(timecycle.error == ProfileError::none);
+    CHECK(timecycle.profile.timecycle_vars.has_value());
+    CHECK(timecycle.profile.timecycle_vars->update_move_len == 6u);
+    CHECK(timecycle.profile.timecycle_vars->locate.size() == 4u);
+    CHECK(with_timecycle(R"({"locate": [)" + timecycle_steps + "]}").error ==
+          ProfileError::missing_field);
+    CHECK(with_timecycle(R"({"update_move_len": 6})").error == ProfileError::missing_field);
+    CHECK(with_timecycle(R"({"update_move_len": 4, "locate": [)" + timecycle_steps + "]}").error ==
+          ProfileError::invalid_field);
+    CHECK(with_timecycle(R"({"update_move_len": 17, "locate": [)" + timecycle_steps + "]}").error ==
+          ProfileError::invalid_field);
+    CHECK(with_timecycle(R"({"update_move_len": "6", "locate": [)" + timecycle_steps + "]}")
+              .error == ProfileError::invalid_field);
+    CHECK(with_timecycle(R"({"update_move_len": 6, "x": 1, "locate": [)" + timecycle_steps + "]}")
+              .error == ProfileError::unknown_field);
+    CHECK(with_timecycle(
+              R"({"update_move_len": 6, "locate": [{"name": "update", "scan": "41 57 41 56 41 54"}]})")
+              .error == ProfileError::missing_field);
+    CHECK(with_timecycle(R"([1])").error == ProfileError::invalid_field);
 
     // hooks.native_watch: name, rva, 8-64 prologue bytes, move_len 5-16.
     CHECK(empty_hooks.profile.native_watch.empty());

@@ -511,5 +511,77 @@
       "\t$0",
       "end"
     ]
+  },
+  "VISE Native GameUI Notice & Prompt (vise.gameui)": {
+    "scope": "luau",
+    "prefix": [
+      "vise-gameui-notice",
+      "vise-gameui"
+    ],
+    "description": "Post a native GTA VI GameUI notice and prompt using vise.gameui (v0.3.2+)",
+    "body": [
+      "--!strict",
+      "local notice_id: number? = nil",
+      "local prompt_id: number? = nil",
+      "",
+      "vise.on_tick(function(_dt: number)",
+      "    if notice_id == nil and vise.gameui.available() then",
+      "        local id, err = vise.gameui.notice(\"${1|tip,toast,banner,big,card,choice|}\", \"${2:VISE}\", \"${3:Hello from Luau}\", nil, ${4:5})",
+      "        if type(id) == \"number\" then",
+      "            notice_id = id",
+      "        else",
+      "            vise.log(\"notice refused: \" .. tostring(err))",
+      "        end",
+      "        local pid = vise.gameui.prompt(\"${5:PRESS TO CONTINUE}\")",
+      "        if type(pid) == \"number\" then",
+      "            prompt_id = pid",
+      "        end",
+      "    elseif prompt_id ~= nil then",
+      "        local pressed = vise.gameui.prompt_pressed(prompt_id)",
+      "        if pressed then",
+      "            vise.gameui.prompt_hide(prompt_id)",
+      "            prompt_id = nil",
+      "        end",
+      "    end",
+      "end)",
+      "",
+      "vise.on_unload(function(reason: string)",
+      "    if reason ~= \"shutdown\" then",
+      "        if prompt_id ~= nil then pcall(vise.gameui.prompt_hide, prompt_id) end",
+      "        if notice_id ~= nil then pcall(vise.gameui.cancel, notice_id) end",
+      "    end",
+      "end)",
+      "$0"
+    ]
+  },
+  "VISE Phone Text Message (VISE::_ADD_TEXT_MESSAGE)": {
+    "scope": "luau",
+    "prefix": [
+      "vise-text-message",
+      "vise-sms"
+    ],
+    "description": "Set custom text and append a phone text message via VISE::_ADD_TEXT_MESSAGE",
+    "body": [
+      "--!strict",
+      "local MESSAGE_HASH = ${1:0xF26D2F0F}",
+      "local MESSAGE_TEXT = \"${2:Meet me at the pier.}\"",
+      "local labelled = false",
+      "",
+      "local function send_text_message()",
+      "    local ok_lbl, set_lbl = pcall(vise.native.call, \"VISE::_SET_TEXT_LABEL\", \"u32,str->b\", MESSAGE_HASH, MESSAGE_TEXT)",
+      "    if ok_lbl and set_lbl then labelled = true end",
+      "    local ok, added = pcall(vise.native.call, \"VISE::_ADD_TEXT_MESSAGE\", \"u32->b\", MESSAGE_HASH)",
+      "    if not ok or not added then",
+      "        vise.log(\"text message failed: \" .. tostring(added))",
+      "    end",
+      "end",
+      "",
+      "vise.on_unload(function(reason: string)",
+      "    if reason ~= \"shutdown\" and labelled then",
+      "        pcall(vise.native.call, \"VISE::_CLEAR_TEXT_LABEL\", \"u32->b\", MESSAGE_HASH)",
+      "    end",
+      "end)",
+      "$0"
+    ]
   }
 }

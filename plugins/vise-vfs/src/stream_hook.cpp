@@ -562,7 +562,9 @@ std::size_t bind_pending_entries_live(StreamIndex* index,
             const bool call_ok = seh_bind_raw_file(
                 raw_streamer, raw_vtable, entry.local_utf8_path.c_str(), &raw_idx, &meta);
 
-            if (!call_ok || raw_idx == kInvalidRawEntryIndex || meta.file_type_id >= kInvalidFileTypeId) {
+            if (!call_ok || raw_idx == kInvalidRawEntryIndex ||
+                meta.file_type_id >= kInvalidFileTypeId ||
+                (meta.hash32 == 0u && meta.hash64 == 0u)) {
                 index->mark_entry_state_if_generation(gen, i, StreamEntryState::Failed);
                 index->record_bind_failure();
                 ++fail_count;
@@ -570,7 +572,9 @@ std::size_t bind_pending_entries_live(StreamIndex* index,
                                          ? "exception while querying RawStreamer"
                                          : (raw_idx == kInvalidRawEntryIndex
                                                 ? "RawStreamer::GetEntryIndex returned 0xFFFF"
-                                                : "unknown RAGE streaming file type ID (0xFF)");
+                                                : (meta.file_type_id >= kInvalidFileTypeId
+                                                       ? "unknown RAGE streaming file type ID (0xFF)"
+                                                       : "RawStreamer asset has zero hash32 and hash64"));
                 emit_stream_log(log_fn, log_user, StreamEventKind::BindFailed,
                                 entry.local_utf8_path.c_str(), reason);
                 continue;
@@ -872,7 +876,7 @@ StreamSyncSummary StreamHook::sync_pending_on_main_thread(StreamIndex* index,
             }
 
             bool loaded = false;
-            if (local_idx != kInvalidLocalSlot) {
+            if (local_idx != kInvalidLocalSlot && str_index != kInvalidStrIndex) {
                 if (!seh_check_is_loaded(g_stream_hook.fn_is_loaded, str_index, &loaded)) {
                     // Fail closed if IsLoaded check faulted
                     loaded = true;

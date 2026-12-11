@@ -45,31 +45,52 @@ $NATIVE_DB_URL = 'https://letilav0.github.io/VISE/'
 
 $PRIMARY_RUNNER_EXES = @(
     'larp.exe',
+    'larpcity.exe',
+    'larp-city.exe',
+    'larp-dilih.exe',
     'larpslop.exe',
+    'dilih.exe',
+    'vodka.exe',
+    'minixs.exe',
+    'jaxe.exe',
+    'jaxe-cli.exe',
     'vesper.exe',
     'victory.exe',
-    'foxhound.exe',
-    'darner.exe',
-    'oceandrive.exe'
-)
-$RUNNER_EXES = @(
-    'larp.exe',
-    'larpslop.exe',
-    'vesper.exe',
-    'victory.exe',
+    'revictory.exe',
     'foxhound.exe',
     'darner.exe',
     'oceandrive.exe',
-    'game_scarlett_master.exe'
+    'gimzzy.exe',
+    'ditto.exe',
+    'xmem.exe',
+    'xmem-win.exe',
+    'vice.exe',
+    'scarlett.exe'
 )
+$RUNNER_EXES = @($PRIMARY_RUNNER_EXES + @('game_scarlett_master.exe'))
 $RUNNER_PROCS = @(
     'larp',
+    'larpcity',
+    'larp-city',
+    'larp-dilih',
     'larpslop',
+    'dilih',
+    'vodka',
+    'minixs',
+    'jaxe',
+    'jaxe-cli',
     'vesper',
     'victory',
+    'revictory',
     'foxhound',
     'darner',
     'oceandrive',
+    'gimzzy',
+    'ditto',
+    'xmem',
+    'xmem-win',
+    'vice',
+    'scarlett',
     'game_scarlett_master'
 )
 
@@ -410,18 +431,20 @@ function Resolve-SubfolderRedirect {
         }
     }
 
-    # Ignition root folder: auto-redirect <root> -> <root>\larp\bin\ when present.
-    $larpBinDir = Join-Path $Dir 'larp\bin'
-    if ([System.IO.Directory]::Exists($larpBinDir)) {
-        $larpBinExes = @(Get-RunnerExesInDir -Dir $larpBinDir -PrimaryOnly)
-        if ($larpBinExes.Count -gt 0) {
-            $normLarpBin = Normalize-DirPath $larpBinDir
-            $verb = if ($Mode -eq 'uninstall') { '从以下位置卸载' } else { '安装到' }
-            Write-Info "检测到 Ignition 的 larp\bin\ 文件夹 -> $verb $normLarpBin"
-            return [PSCustomObject]@{
-                DirPath    = $normLarpBin
-                RunnerExes = $larpBinExes
-                Redirected = $true
+    # Ignition / fork root folders: auto-redirect <root> -> <root>\<fork>\bin\ when present.
+    foreach ($sub in @('larp\bin', 'vodka\bin', 'minixs\bin', 'jaxe\bin', 'dilih\bin')) {
+        $forkBinDir = Join-Path $Dir $sub
+        if ([System.IO.Directory]::Exists($forkBinDir)) {
+            $forkBinExes = @(Get-RunnerExesInDir -Dir $forkBinDir -PrimaryOnly)
+            if ($forkBinExes.Count -gt 0) {
+                $normForkBin = Normalize-DirPath $forkBinDir
+                $verb = if ($Mode -eq 'uninstall') { '从以下位置卸载' } else { '安装到' }
+                Write-Info "检测到 runner 的 $sub\ 文件夹 -> $verb $normForkBin"
+                return [PSCustomObject]@{
+                    DirPath    = $normForkBin
+                    RunnerExes = $forkBinExes
+                    Redirected = $true
+                }
             }
         }
     }
@@ -482,8 +505,8 @@ function Find-CandidateRunnerFolders {
         if ($exes.Count -gt 0) {
             & $addCandidate $Dir $exes[0] $false $Source
         }
-        # Check CNF-Larp/GIMZZY bin\, Ignition larp\bin\, and Rust target\ folders.
-        foreach ($sub in @('bin', 'larp\bin', 'target\release', 'target\diag')) {
+        # Check CNF-Larp/GIMZZY/fork bin\, Ignition <fork>\bin\, and Rust target\ folders.
+        foreach ($sub in @('bin', 'larp\bin', 'vodka\bin', 'minixs\bin', 'jaxe\bin', 'dilih\bin', 'target\release', 'target\diag')) {
             $subDir = Join-Path $Dir $sub
             if ([System.IO.Directory]::Exists($subDir)) {
                 $subExes = @(Get-RunnerExesInDir -Dir $subDir -PrimaryOnly)
@@ -504,7 +527,7 @@ function Find-CandidateRunnerFolders {
     # 2. Known default runner/launcher locations (%LOCALAPPDATA%\cnf-larp, Ignition, etc.).
     $localApp = $env:LOCALAPPDATA
     if (-not [string]::IsNullOrWhiteSpace($localApp)) {
-        foreach ($knownRel in @('cnf-larp', 'cnf-larp\bin', 'Ignition', 'Ignition\larp', 'Ignition\larp\bin')) {
+        foreach ($knownRel in @('cnf-larp', 'cnf-larp\bin', 'vodka', 'vodka\bin', 'minixs', 'minixs\bin', 'jaxe', 'jaxe\bin', 'Ignition', 'Ignition\larp', 'Ignition\larp\bin', 'Ignition\vodka', 'Ignition\vodka\bin', 'Ignition\minixs', 'Ignition\minixs\bin', 'Ignition\jaxe', 'Ignition\jaxe\bin')) {
             & $inspectDir (Join-Path $localApp $knownRel) 'LocalAppData'
         }
         $ignRoot = Join-Path $localApp 'Ignition'
@@ -556,8 +579,8 @@ function Find-CandidateRunnerFolders {
 
     # 5. Fixed drives: targeted scan of common runner / Games folders.
     $namePatterns = @(
-        '*larp*', '*cnf*', '*gimzzy*', '*ignition*',
-        '*vesper*', '*victory*', '*foxhound*', '*darner*', '*oceandrive*',
+        '*larp*', '*cnf*', '*gimzzy*', '*ignition*', '*vodka*', '*minixs*', '*jaxe*', '*dilih*', '*ditto*',
+        '*vesper*', '*victory*', '*foxhound*', '*darner*', '*oceandrive*', '*xmem*',
         '*runner*', '*gta*', '*vise*'
     )
     try {
@@ -601,7 +624,7 @@ function Find-CandidateRunnerFolders {
 }
 
 function Show-FolderBrowserDialog {
-    param([string]$Description = '选择你的 runner 文件夹（包含 larp.exe、vesper.exe、victory.exe、foxhound.exe、darner.exe 或 oceandrive.exe）')
+    param([string]$Description = '选择你的 runner 文件夹（包含 larp.exe、vodka.exe、minixs.exe、jaxe.exe、vesper.exe、victory.exe 或其他 fork 的 .exe）')
     try {
         Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
         $owner = New-Object System.Windows.Forms.Form
@@ -682,7 +705,7 @@ function Resolve-TargetRunnerFolder {
         [Parameter(Mandatory = $true)][string]$Mode # 'install' or 'uninstall'
     )
 
-    Write-Info '正在扫描 runner 文件夹（larp.exe、larpslop.exe、vesper.exe、victory.exe、foxhound.exe、darner.exe、oceandrive.exe）...'
+    Write-Info '正在扫描 runner 文件夹（larp、vodka、minixs、jaxe、dilih、vesper、victory、foxhound、darner、oceandrive 等）...'
     $detected = @(Find-CandidateRunnerFolders)
 
     while ($true) {
@@ -766,8 +789,8 @@ function Resolve-TargetRunnerFolder {
             Write-Host '  ====================================================================' -ForegroundColor Red
             Write-Err  '文件夹选择错误！'
             Write-Host '      这看起来是你的 GTA VI .rpf 游戏文件文件夹（没有 runner .exe）。' -ForegroundColor Red
-            Write-Host '      请改选你的 RUNNER 文件夹（即 larp.exe、vesper.exe、' -ForegroundColor Yellow
-            Write-Host '      victory.exe、foxhound.exe、darner.exe 或 oceandrive.exe 所在的位置）。' -ForegroundColor Yellow
+            Write-Host '      请改选你的 RUNNER 文件夹（即 larp.exe、vodka.exe、minixs.exe、jaxe.exe、' -ForegroundColor Yellow
+            Write-Host '      vesper.exe、victory.exe 或其他 fork 的 .exe 所在的位置）。' -ForegroundColor Yellow
             Write-Host '  ====================================================================' -ForegroundColor Red
             continue
         }
@@ -985,6 +1008,24 @@ function Invoke-InstallCore {
 
         $scriptsCount = Copy-DirectoryRecursiveTracked -SourceDir (Join-Path $BundleDir 'scripts') -DestRoot $TargetDir -RelRoot 'scripts' -TrackedFiles $trackedFiles -SameFolder $sameFolder
         Write-Ok "已安装 scripts/（$scriptsCount 个文件）"
+
+        # Clean up legacy pre-v0.4 active starter files that were moved into
+        # plugins/.disabled/ or scripts/examples/ so upgrades do not keep old hotkeys active.
+        $retiredDefaults = @(
+            @{ Active = 'plugins\hello.asi';        Moved = 'plugins\.disabled\hello.asi' }
+            @{ Active = 'scripts\vise_trainer.luau'; Moved = 'scripts\examples\vise_trainer.luau' }
+            @{ Active = 'scripts\reminder.luau';     Moved = 'scripts\examples\reminder.luau' }
+        )
+        foreach ($item in $retiredDefaults) {
+            $oldFile   = Join-Path $TargetDir $item.Active
+            $movedFile = Join-Path $TargetDir $item.Moved
+            if ([System.IO.File]::Exists($oldFile) -and [System.IO.File]::Exists($movedFile)) {
+                try {
+                    [System.IO.File]::Delete($oldFile)
+                    Write-Ok "Removed retired starter '$($item.Active)' (now in $($item.Moved))"
+                } catch {}
+            }
+        }
 
         $bundleToolsDir = Join-Path $BundleDir 'tools'
         if ([System.IO.Directory]::Exists($bundleToolsDir)) {

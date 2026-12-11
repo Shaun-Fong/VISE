@@ -1,4 +1,5 @@
 #include <vise/dx12_imgui_overlay.hpp>
+#include <vise/overlay_asset_validation.hpp>
 
 #ifdef _WIN32
 
@@ -47,18 +48,6 @@ IWICImagingFactory* wic_factory() noexcept
             factory = created;
     });
     return factory;
-}
-
-// Lua hands us UTF-8 bytes; the native narrow encoding may differ (e.g. on a
-// non-UTF-8 Windows code page), so convert explicitly instead of relying on
-// std::filesystem's narrow constructor.
-std::filesystem::path utf8_path(std::string_view utf8)
-{
-    std::u8string u8;
-    u8.reserve(utf8.size());
-    for (char ch : utf8)
-        u8.push_back(static_cast<char8_t>(static_cast<unsigned char>(ch)));
-    return std::filesystem::path(u8);
 }
 
 // First installed Windows font with broad Simplified-Chinese coverage. Used as
@@ -688,6 +677,85 @@ void VISE_CALL bridge_draw_text_ex(void*, float x, float y, const char* text,
         g_active_overlay->draw_text_ex(x, y, text, r, g, b, a, font_id);
 }
 
+uint32_t VISE_CALL bridge_create_canvas(void*, uint32_t width, uint32_t height)
+{
+    if (g_active_overlay == nullptr)
+        return 0u;
+    try {
+        return g_active_overlay->create_canvas(width, height);
+    } catch (...) {
+        return 0u;
+    }
+}
+
+int VISE_CALL bridge_update_canvas(void*, uint32_t canvas_id,
+                                   const uint8_t* rgba, std::size_t byte_len,
+                                   uint32_t stride_bytes)
+{
+    if (g_active_overlay == nullptr)
+        return 0;
+    try {
+        return g_active_overlay->update_canvas(canvas_id, rgba, byte_len, stride_bytes) ? 1 : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
+int VISE_CALL bridge_draw_canvas(void*, uint32_t canvas_id,
+                                 float x, float y, float w, float h,
+                                 float r, float g, float b, float a)
+{
+    if (g_active_overlay == nullptr)
+        return 0;
+    try {
+        return g_active_overlay->draw_canvas(canvas_id, x, y, w, h, r, g, b, a) ? 1 : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
+void VISE_CALL bridge_destroy_canvas(void*, uint32_t canvas_id)
+{
+    if (g_active_overlay == nullptr)
+        return;
+    try {
+        g_active_overlay->destroy_canvas(canvas_id);
+    } catch (...) {
+    }
+}
+
+void VISE_CALL bridge_get_viewport_size(void*, float* out_w, float* out_h)
+{
+    if (g_active_overlay == nullptr) {
+        if (out_w != nullptr)
+            *out_w = 0.0f;
+        if (out_h != nullptr)
+            *out_h = 0.0f;
+        return;
+    }
+    g_active_overlay->get_viewport_size(out_w, out_h);
+}
+
+void VISE_CALL bridge_push_clip_rect(void*, float x, float y, float w, float h)
+{
+    if (g_active_overlay != nullptr)
+        g_active_overlay->push_clip_rect(x, y, w, h);
+}
+
+void VISE_CALL bridge_pop_clip_rect(void*)
+{
+    if (g_active_overlay != nullptr)
+        g_active_overlay->pop_clip_rect();
+}
+
+void VISE_CALL bridge_draw_rect_outline(void*, float x, float y, float w, float h,
+                                        float r, float g, float b, float a,
+                                        float rounding, float thickness)
+{
+    if (g_active_overlay != nullptr)
+        g_active_overlay->draw_rect_outline(x, y, w, h, r, g, b, a, rounding, thickness);
+}
+
 #else
 
 int VISE_CALL bridge_begin_window(void*, const char*, float, float, float, float, uint32_t) { return 0; }
@@ -718,6 +786,22 @@ void VISE_CALL bridge_measure_text(void*, const char*, uint32_t, float* out_w, f
 }
 void VISE_CALL bridge_draw_text_ex(void*, float, float, const char*, float, float, float, float,
                                    uint32_t) {}
+uint32_t VISE_CALL bridge_create_canvas(void*, uint32_t, uint32_t) { return 0u; }
+int VISE_CALL bridge_update_canvas(void*, uint32_t, const uint8_t*, std::size_t, uint32_t) { return 0; }
+int VISE_CALL bridge_draw_canvas(void*, uint32_t, float, float, float, float,
+                                 float, float, float, float) { return 0; }
+void VISE_CALL bridge_destroy_canvas(void*, uint32_t) {}
+void VISE_CALL bridge_get_viewport_size(void*, float* out_w, float* out_h)
+{
+    if (out_w != nullptr)
+        *out_w = 0.0f;
+    if (out_h != nullptr)
+        *out_h = 0.0f;
+}
+void VISE_CALL bridge_push_clip_rect(void*, float, float, float, float) {}
+void VISE_CALL bridge_pop_clip_rect(void*) {}
+void VISE_CALL bridge_draw_rect_outline(void*, float, float, float, float,
+                                        float, float, float, float, float, float) {}
 
 #endif // VISE_HAS_IMGUI_OVERLAY
 
@@ -748,6 +832,14 @@ ViseUiDrawBridge make_imgui_ui_draw_bridge() noexcept
     bridge.pop_font = &bridge_pop_font;
     bridge.measure_text = &bridge_measure_text;
     bridge.draw_text_ex = &bridge_draw_text_ex;
+    bridge.create_canvas = &bridge_create_canvas;
+    bridge.update_canvas = &bridge_update_canvas;
+    bridge.draw_canvas = &bridge_draw_canvas;
+    bridge.destroy_canvas = &bridge_destroy_canvas;
+    bridge.get_viewport_size = &bridge_get_viewport_size;
+    bridge.push_clip_rect = &bridge_push_clip_rect;
+    bridge.pop_clip_rect = &bridge_pop_clip_rect;
+    bridge.draw_rect_outline = &bridge_draw_rect_outline;
     return bridge;
 }
 
@@ -870,6 +962,8 @@ HRESULT Dx12ImGuiOverlay::install(bool prefer_warp) noexcept
     execute_lists_calls_.store(0u, std::memory_order_relaxed);
     width_.store(0u, std::memory_order_relaxed);
     height_.store(0u, std::memory_order_relaxed);
+    display_width_.store(0.0f, std::memory_order_relaxed);
+    display_height_.store(0.0f, std::memory_order_relaxed);
     reported_buffer_count_.store(0u, std::memory_order_relaxed);
     resize_count_.store(0u, std::memory_order_relaxed);
     last_hr_.store(S_OK, std::memory_order_relaxed);
@@ -967,6 +1061,8 @@ HRESULT Dx12ImGuiOverlay::install_for(IDXGISwapChain3* swap_chain,
     execute_lists_calls_.store(0u, std::memory_order_relaxed);
     width_.store(0u, std::memory_order_relaxed);
     height_.store(0u, std::memory_order_relaxed);
+    display_width_.store(0.0f, std::memory_order_relaxed);
+    display_height_.store(0.0f, std::memory_order_relaxed);
     reported_buffer_count_.store(0u, std::memory_order_relaxed);
     resize_count_.store(0u, std::memory_order_relaxed);
     last_hr_.store(S_OK, std::memory_order_relaxed);
@@ -1102,6 +1198,7 @@ Dx12ImGuiOverlay::Config Dx12ImGuiOverlay::config() const noexcept
 
 void Dx12ImGuiOverlay::set_asset_root(const std::filesystem::path& root)
 {
+    std::lock_guard<std::mutex> lock(config_mutex_);
     asset_root_ = root;
 }
 
@@ -1171,34 +1268,21 @@ bool Dx12ImGuiOverlay::draw_image_texture(const std::string& relative_path,
     (void)r; (void)g; (void)b; (void)a;
     return false;
 #else
-    if (relative_path.empty() || asset_root_.empty() || !srv_heap_ || !device_)
+    if (!srv_heap_ || !device_ || ImGui::GetCurrentContext() == nullptr)
         return false;
-    if (ImGui::GetCurrentContext() == nullptr)
-        return false;
-
-    std::error_code ec;
-    const std::filesystem::path root = std::filesystem::weakly_canonical(asset_root_, ec);
-    if (ec || root.empty())
-        return false;
-    const std::filesystem::path target =
-        std::filesystem::weakly_canonical(root / utf8_path(relative_path), ec);
-    if (ec)
+    if (!are_finite_floats({x, y, w, h, r, g, b, a}))
         return false;
 
-    const std::filesystem::path rel = std::filesystem::relative(target, root, ec);
-    if (ec || rel.empty() || rel.is_absolute())
-        return false;
-    for (const auto& part : rel) {
-        if (part == std::filesystem::path(L".."))
-            return false;
+    std::filesystem::path asset_root_copy;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        asset_root_copy = asset_root_;
     }
 
-    const std::u8string ext_u8 = target.extension().u8string();
-    std::string ext(reinterpret_cast<const char*>(ext_u8.data()), ext_u8.size());
-    for (char& c : ext)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" &&
-        ext != ".bmp" && ext != ".gif")
+    std::filesystem::path target;
+    if (!resolve_contained_asset_path(asset_root_copy, relative_path, target))
+        return false;
+    if (!has_allowed_extension(target, {".png", ".jpg", ".jpeg", ".bmp", ".gif"}))
         return false;
 
     const std::u8string key_u8 = target.u8string();
@@ -1277,8 +1361,11 @@ bool Dx12ImGuiOverlay::draw_image_texture(const std::string& relative_path,
         UINT64 total_size = 0u;
         device_->GetCopyableFootprints(&desc, 0u, 1u, 0u, &footprint,
                                        &num_rows, &row_size, &total_size);
-        if (row_size < static_cast<UINT64>(width) * 4u || num_rows < height ||
-            total_size == 0u)
+        uint32_t copy_buffer_bytes = 0u;
+        if (num_rows < height ||
+            !validate_image_copy_footprint(width, height, footprint.Footprint.RowPitch,
+                                           row_size, total_size, footprint.Offset,
+                                           copy_buffer_bytes))
             return false;
 
         D3D12_RESOURCE_DESC upload_desc{};
@@ -1308,7 +1395,7 @@ bool Dx12ImGuiOverlay::draw_image_texture(const std::string& relative_path,
         if (FAILED(hr) || mapped == nullptr)
             return false;
         hr = converter->CopyPixels(nullptr, footprint.Footprint.RowPitch,
-                                   static_cast<UINT>(footprint.Footprint.RowPitch) * height,
+                                   copy_buffer_bytes,
                                    static_cast<BYTE*>(mapped));
         upload->Unmap(0u, nullptr);
         if (FAILED(hr))
@@ -1428,71 +1515,16 @@ bool Dx12ImGuiOverlay::draw_image_texture(const std::string& relative_path,
 #endif
 }
 
-#if defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY
-namespace {
-
-constexpr uint64_t kMaxFontFileBytes = 32ull * 1024ull * 1024ull;
-
-float normalize_font_px(float size_px) noexcept
-{
-    if (!std::isfinite(size_px) || size_px < 6.0f || size_px > 128.0f)
-        return 0.0f;
-    const float rounded = std::round(size_px * 2.0f) * 0.5f;
-    if (!std::isfinite(rounded) || rounded < 6.0f || rounded > 128.0f)
-        return 0.0f;
-    return rounded;
-}
-
-bool font_extension_ok(const std::filesystem::path& target)
-{
-    const std::u8string ext_u8 = target.extension().u8string();
-    std::string ext(reinterpret_cast<const char*>(ext_u8.data()), ext_u8.size());
-    for (char& c : ext)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return ext == ".ttf" || ext == ".otf";
-}
-
-bool resolve_font_file(const std::filesystem::path& asset_root,
-                       const std::string& relative_path,
-                       std::filesystem::path& out_target)
-{
-    if (relative_path.empty() || asset_root.empty())
-        return false;
-    std::error_code ec;
-    const std::filesystem::path root = std::filesystem::weakly_canonical(asset_root, ec);
-    if (ec || root.empty())
-        return false;
-    const std::filesystem::path target =
-        std::filesystem::weakly_canonical(root / utf8_path(relative_path), ec);
-    if (ec)
-        return false;
-    const std::filesystem::path rel = std::filesystem::relative(target, root, ec);
-    if (ec || rel.empty() || rel.is_absolute())
-        return false;
-    for (const auto& part : rel) {
-        if (part == std::filesystem::path(L".."))
-            return false;
-    }
-    if (!font_extension_ok(target))
-        return false;
-    if (!std::filesystem::is_regular_file(target, ec) || ec)
-        return false;
-    out_target = target;
-    return true;
-}
-
-} // namespace
-#endif
-
 uint32_t Dx12ImGuiOverlay::load_font(const std::string& relative_path, float size_px,
                                      float rasterizer_density)
 {
 #if !(defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY)
     (void)relative_path;
     (void)size_px;
+    (void)rasterizer_density;
     return 0u;
 #else
-    const float rounded = normalize_font_px(size_px);
+    const float rounded = normalize_font_size_px(size_px);
     if (rounded == 0.0f)
         return 0u;
     // >1 rasterises the glyphs at that multiple of size_px without changing
@@ -1502,12 +1534,19 @@ uint32_t Dx12ImGuiOverlay::load_font(const std::string& relative_path, float siz
         density = 1.0f;
     if (density > 4.0f)
         density = 4.0f;
+
+    std::filesystem::path asset_root_copy;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        asset_root_copy = asset_root_;
+    }
     std::filesystem::path target;
-    if (!resolve_font_file(asset_root_, relative_path, target))
+    if (!resolve_contained_asset_path(asset_root_copy, relative_path, target) ||
+        !has_allowed_extension(target, {".ttf", ".otf"}))
         return 0u;
     std::error_code ec;
     const auto file_size = std::filesystem::file_size(target, ec);
-    if (ec || file_size == 0u || file_size > kMaxFontFileBytes)
+    if (ec || !validate_font_file_size(static_cast<uint64_t>(file_size)))
         return 0u;
 
     const std::u8string key_u8 = target.u8string();
@@ -1575,6 +1614,7 @@ int Dx12ImGuiOverlay::push_font(uint32_t font_id)
     if (font == nullptr)
         return 0;
     ImGui::PushFont(font);
+    ++font_push_depth_;
     return 1;
 #endif
 }
@@ -1582,9 +1622,10 @@ int Dx12ImGuiOverlay::push_font(uint32_t font_id)
 void Dx12ImGuiOverlay::pop_font()
 {
 #if defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY
-    if (!imgui_in_frame_ || ImGui::GetCurrentContext() == nullptr)
+    if (!imgui_in_frame_ || ImGui::GetCurrentContext() == nullptr || font_push_depth_ <= 0)
         return;
     ImGui::PopFont();
+    --font_push_depth_;
 #endif
 }
 
@@ -1623,7 +1664,8 @@ void Dx12ImGuiOverlay::draw_text_ex(float x, float y, const char* text,
 #if !(defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY)
     (void)x; (void)y; (void)text; (void)r; (void)g; (void)b; (void)a; (void)font_id;
 #else
-    if (!imgui_in_frame_ || text == nullptr || ImGui::GetCurrentContext() == nullptr)
+    if (!imgui_in_frame_ || text == nullptr || ImGui::GetCurrentContext() == nullptr ||
+        !are_finite_floats({x, y, r, g, b, a}))
         return;
     ImDrawList* draw_list = ImGui::GetForegroundDrawList();
     if (draw_list == nullptr)
@@ -1637,6 +1679,450 @@ void Dx12ImGuiOverlay::draw_text_ex(float x, float y, const char* text,
         }
     }
     draw_list->AddText(ImVec2(x, y), color, text);
+#endif
+}
+
+uint32_t Dx12ImGuiOverlay::create_canvas(uint32_t width, uint32_t height)
+{
+    if (!validate_live_canvas_dimensions(width, height))
+        return 0u;
+    std::lock_guard<std::mutex> lock(canvas_mutex_);
+    if (canvases_.size() >= kMaxLiveCanvases)
+        return 0u;
+    uint32_t id = next_canvas_id_++;
+    if (id == 0u)
+        id = next_canvas_id_++;
+    LiveCanvas canvas{};
+    canvas.id = id;
+    canvas.width = width;
+    canvas.height = height;
+    canvas.staging.assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u, 0u);
+    canvas.dirty = true;
+    canvases_.push_back(std::move(canvas));
+    return id;
+}
+
+bool Dx12ImGuiOverlay::update_canvas(uint32_t canvas_id, const uint8_t* rgba,
+                                     std::size_t byte_len, uint32_t stride_bytes)
+{
+    if (canvas_id == 0u || rgba == nullptr)
+        return false;
+    std::lock_guard<std::mutex> lock(canvas_mutex_);
+    for (LiveCanvas& canvas : canvases_) {
+        if (canvas.id != canvas_id)
+            continue;
+        uint32_t eff_stride = 0u;
+        if (!validate_live_canvas_update(canvas.width, canvas.height, byte_len,
+                                         stride_bytes, eff_stride)) {
+            return false;
+        }
+        const std::size_t tight_row = static_cast<std::size_t>(canvas.width) * 4u;
+        if (eff_stride == tight_row) {
+            std::memcpy(canvas.staging.data(), rgba, tight_row * canvas.height);
+        } else {
+            for (uint32_t row = 0u; row < canvas.height; ++row) {
+                std::memcpy(canvas.staging.data() + static_cast<std::size_t>(row) * tight_row,
+                            rgba + static_cast<std::size_t>(row) * eff_stride,
+                            tight_row);
+            }
+        }
+        canvas.dirty = true;
+        return true;
+    }
+    return false;
+}
+
+bool Dx12ImGuiOverlay::ensure_canvas_gpu_locked(LiveCanvas& canvas) noexcept
+{
+#if !(defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY)
+    (void)canvas;
+    return false;
+#else
+    if (canvas.gpu_ready)
+        return true;
+    if (canvas.gpu_failed || !device_ || !srv_heap_)
+        return false;
+
+    bool has_slot = false;
+    for (uint32_t i = 0u; i < srv_heap_capacity; ++i) {
+        if (!srv_used_mask_.test(i)) {
+            has_slot = true;
+            break;
+        }
+    }
+    if (!has_slot)
+        return false;
+
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = canvas.width;
+    desc.Height = canvas.height;
+    desc.DepthOrArraySize = 1u;
+    desc.MipLevels = 1u;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1u;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+
+    D3D12_HEAP_PROPERTIES default_heap{};
+    default_heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    default_heap.CreationNodeMask = 1u;
+    default_heap.VisibleNodeMask = 1u;
+
+    ComPtr<ID3D12Resource> texture;
+    HRESULT hr = device_->CreateCommittedResource(
+        &default_heap, D3D12_HEAP_FLAG_NONE, &desc,
+        D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&texture));
+    if (FAILED(hr) || !texture) {
+        canvas.gpu_failed = true;
+        return false;
+    }
+
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    UINT num_rows = 0u;
+    UINT64 row_size = 0u;
+    UINT64 total_size = 0u;
+    device_->GetCopyableFootprints(&desc, 0u, 1u, 0u, &footprint,
+                                   &num_rows, &row_size, &total_size);
+    uint32_t copy_bytes = 0u;
+    if (num_rows < canvas.height ||
+        !validate_image_copy_footprint(canvas.width, canvas.height,
+                                       footprint.Footprint.RowPitch, row_size,
+                                       total_size, footprint.Offset, copy_bytes)) {
+        canvas.gpu_failed = true;
+        return false;
+    }
+
+    D3D12_RESOURCE_DESC upload_desc{};
+    upload_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    upload_desc.Width = total_size;
+    upload_desc.Height = 1u;
+    upload_desc.DepthOrArraySize = 1u;
+    upload_desc.MipLevels = 1u;
+    upload_desc.Format = DXGI_FORMAT_UNKNOWN;
+    upload_desc.SampleDesc.Count = 1u;
+    upload_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+    D3D12_HEAP_PROPERTIES upload_heap{};
+    upload_heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+    upload_heap.CreationNodeMask = 1u;
+    upload_heap.VisibleNodeMask = 1u;
+
+    std::array<ComPtr<ID3D12Resource>, max_buffers> uploads{};
+    std::array<uint8_t*, max_buffers> mapped{};
+    const D3D12_RANGE read_none{0u, 0u};
+    for (uint32_t i = 0u; i < max_buffers; ++i) {
+        hr = device_->CreateCommittedResource(
+            &upload_heap, D3D12_HEAP_FLAG_NONE, &upload_desc,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&uploads[i]));
+        if (FAILED(hr) || !uploads[i]) {
+            for (uint32_t j = 0u; j < i; ++j) {
+                if (mapped[j] != nullptr)
+                    uploads[j]->Unmap(0u, nullptr);
+            }
+            canvas.gpu_failed = true;
+            return false;
+        }
+        void* ptr = nullptr;
+        hr = uploads[i]->Map(0u, &read_none, &ptr);
+        if (FAILED(hr) || ptr == nullptr) {
+            for (uint32_t j = 0u; j < i; ++j) {
+                if (mapped[j] != nullptr)
+                    uploads[j]->Unmap(0u, nullptr);
+            }
+            canvas.gpu_failed = true;
+            return false;
+        }
+        mapped[i] = static_cast<uint8_t*>(ptr);
+    }
+
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
+    D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
+    ImGui_ImplDX12_InitInfo info{};
+    info.UserData = this;
+    alloc_srv_descriptor(&info, &cpu, &gpu);
+    if (cpu.ptr == 0u) {
+        for (uint32_t i = 0u; i < max_buffers; ++i) {
+            if (mapped[i] != nullptr)
+                uploads[i]->Unmap(0u, nullptr);
+        }
+        return false;
+    }
+
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+    srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture2D.MipLevels = 1u;
+    device_->CreateShaderResourceView(texture.Get(), &srv, cpu);
+
+    canvas.texture = std::move(texture);
+    canvas.upload_buffers = std::move(uploads);
+    canvas.upload_mapped = mapped;
+    canvas.footprint = footprint;
+    canvas.srv_cpu = cpu;
+    canvas.srv_gpu = gpu;
+    canvas.gpu_ready = true;
+    canvas.resource_is_psr = false;
+    canvas.dirty = true;
+    return true;
+#endif
+}
+
+bool Dx12ImGuiOverlay::draw_canvas(uint32_t canvas_id, float x, float y, float w, float h,
+                                   float r, float g, float b, float a)
+{
+#if !(defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY)
+    (void)canvas_id; (void)x; (void)y; (void)w; (void)h;
+    (void)r; (void)g; (void)b; (void)a;
+    return false;
+#else
+    if (!imgui_in_frame_ || canvas_id == 0u || ImGui::GetCurrentContext() == nullptr ||
+        !are_finite_floats({x, y, w, h, r, g, b, a}) || w <= 0.0f || h <= 0.0f) {
+        return false;
+    }
+    D3D12_GPU_DESCRIPTOR_HANDLE srv_gpu{};
+    {
+        std::lock_guard<std::mutex> lock(canvas_mutex_);
+        bool found = false;
+        for (LiveCanvas& canvas : canvases_) {
+            if (canvas.id != canvas_id)
+                continue;
+            found = ensure_canvas_gpu_locked(canvas);
+            if (found)
+                srv_gpu = canvas.srv_gpu;
+            break;
+        }
+        if (!found || srv_gpu.ptr == 0u)
+            return false;
+    }
+
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    if (dl == nullptr)
+        return false;
+    const ImU32 tint = ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a));
+    dl->AddImage(static_cast<ImTextureID>(srv_gpu.ptr),
+                 ImVec2(x, y), ImVec2(x + w, y + h),
+                 ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), tint);
+    return true;
+#endif
+}
+
+void Dx12ImGuiOverlay::destroy_canvas(uint32_t canvas_id)
+{
+    if (canvas_id == 0u)
+        return;
+    std::lock_guard<std::mutex> lock(canvas_mutex_);
+    for (auto it = canvases_.begin(); it != canvases_.end(); ++it) {
+        if (it->id != canvas_id)
+            continue;
+        if (it->gpu_ready) {
+            RetiredCanvas retired{};
+            retired.texture = std::move(it->texture);
+            retired.upload_buffers = std::move(it->upload_buffers);
+            retired.upload_mapped = it->upload_mapped;
+            retired.srv_cpu = it->srv_cpu;
+            retired.srv_gpu = it->srv_gpu;
+            retired.retire_fence = next_fence_value_ + 1u;
+            retired_canvases_.push_back(std::move(retired));
+        }
+        canvases_.erase(it);
+        return;
+    }
+}
+
+void Dx12ImGuiOverlay::flush_live_canvases(uint32_t frame_slot) noexcept
+{
+#if !(defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY)
+    (void)frame_slot;
+#else
+    if (!command_list_ || frame_slot >= max_buffers)
+        return;
+
+    const UINT64 completed = fence_ ? fence_->GetCompletedValue() : 0u;
+    std::lock_guard<std::mutex> lock(canvas_mutex_);
+
+    if (!retired_canvases_.empty() &&
+        completed != (std::numeric_limits<UINT64>::max)()) {
+        ImGui_ImplDX12_InitInfo info{};
+        info.UserData = this;
+        auto it = retired_canvases_.begin();
+        while (it != retired_canvases_.end()) {
+            if (completed >= it->retire_fence) {
+                for (uint32_t i = 0u; i < max_buffers; ++i) {
+                    if (it->upload_buffers[i] && it->upload_mapped[i] != nullptr) {
+                        it->upload_buffers[i]->Unmap(0u, nullptr);
+                        it->upload_mapped[i] = nullptr;
+                    }
+                }
+                if (it->srv_cpu.ptr != 0u)
+                    free_srv_descriptor(&info, it->srv_cpu, it->srv_gpu);
+                it = retired_canvases_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    for (LiveCanvas& canvas : canvases_) {
+        if (!canvas.gpu_ready || !canvas.dirty || !canvas.texture ||
+            !canvas.upload_buffers[frame_slot] || canvas.upload_mapped[frame_slot] == nullptr) {
+            continue;
+        }
+
+        const std::size_t tight_row = static_cast<std::size_t>(canvas.width) * 4u;
+        const std::size_t dst_pitch = static_cast<std::size_t>(canvas.footprint.Footprint.RowPitch);
+        uint8_t* dst_ptr = canvas.upload_mapped[frame_slot];
+        for (uint32_t row = 0u; row < canvas.height; ++row) {
+            std::memcpy(dst_ptr + static_cast<std::size_t>(row) * dst_pitch,
+                        canvas.staging.data() + static_cast<std::size_t>(row) * tight_row,
+                        tight_row);
+        }
+
+        if (canvas.resource_is_psr) {
+            D3D12_RESOURCE_BARRIER to_copy{};
+            to_copy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            to_copy.Transition.pResource = canvas.texture.Get();
+            to_copy.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            to_copy.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            to_copy.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+            command_list_->ResourceBarrier(1u, &to_copy);
+        }
+
+        D3D12_TEXTURE_COPY_LOCATION dst_loc{};
+        dst_loc.pResource = canvas.texture.Get();
+        dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dst_loc.SubresourceIndex = 0u;
+
+        D3D12_TEXTURE_COPY_LOCATION src_loc{};
+        src_loc.pResource = canvas.upload_buffers[frame_slot].Get();
+        src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        src_loc.PlacedFootprint = canvas.footprint;
+
+        command_list_->CopyTextureRegion(&dst_loc, 0u, 0u, 0u, &src_loc, nullptr);
+
+        D3D12_RESOURCE_BARRIER to_psr{};
+        to_psr.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        to_psr.Transition.pResource = canvas.texture.Get();
+        to_psr.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        to_psr.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+        to_psr.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        command_list_->ResourceBarrier(1u, &to_psr);
+
+        canvas.resource_is_psr = true;
+        canvas.dirty = false;
+    }
+#endif
+}
+
+void Dx12ImGuiOverlay::release_canvas_gpu_resources() noexcept
+{
+    std::lock_guard<std::mutex> lock(canvas_mutex_);
+    for (LiveCanvas& canvas : canvases_) {
+        for (uint32_t i = 0u; i < max_buffers; ++i) {
+            if (canvas.upload_buffers[i] && canvas.upload_mapped[i] != nullptr) {
+                canvas.upload_buffers[i]->Unmap(0u, nullptr);
+                canvas.upload_mapped[i] = nullptr;
+            }
+            canvas.upload_buffers[i].Reset();
+        }
+        canvas.texture.Reset();
+        canvas.srv_cpu.ptr = 0u;
+        canvas.srv_gpu.ptr = 0u;
+        canvas.gpu_ready = false;
+        canvas.resource_is_psr = false;
+        canvas.gpu_failed = false;
+        canvas.dirty = true;
+    }
+    for (RetiredCanvas& retired : retired_canvases_) {
+        for (uint32_t i = 0u; i < max_buffers; ++i) {
+            if (retired.upload_buffers[i] && retired.upload_mapped[i] != nullptr) {
+                retired.upload_buffers[i]->Unmap(0u, nullptr);
+                retired.upload_mapped[i] = nullptr;
+            }
+            retired.upload_buffers[i].Reset();
+        }
+        retired.texture.Reset();
+    }
+    retired_canvases_.clear();
+}
+
+void Dx12ImGuiOverlay::get_viewport_size(float* out_w, float* out_h) const noexcept
+{
+    float w = 0.0f;
+    float h = 0.0f;
+#if defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY
+    if (imgui_in_frame_ && ImGui::GetCurrentContext() != nullptr) {
+        const ImGuiIO& io = ImGui::GetIO();
+        w = io.DisplaySize.x;
+        h = io.DisplaySize.y;
+    } else
+#endif
+    {
+        const float dw = display_width_.load(std::memory_order_relaxed);
+        const float dh = display_height_.load(std::memory_order_relaxed);
+        if (dw > 0.0f && dh > 0.0f) {
+            w = dw;
+            h = dh;
+        } else {
+            w = static_cast<float>(width_.load(std::memory_order_relaxed));
+            h = static_cast<float>(height_.load(std::memory_order_relaxed));
+        }
+    }
+    if (out_w != nullptr)
+        *out_w = w;
+    if (out_h != nullptr)
+        *out_h = h;
+}
+
+void Dx12ImGuiOverlay::push_clip_rect(float x, float y, float w, float h) noexcept
+{
+#if !(defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY)
+    (void)x; (void)y; (void)w; (void)h;
+#else
+    if (!imgui_in_frame_ || ImGui::GetCurrentContext() == nullptr ||
+        !are_finite_floats({x, y, w, h}) || w < 0.0f || h < 0.0f || clip_push_depth_ >= 32) {
+        return;
+    }
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    if (dl == nullptr)
+        return;
+    dl->PushClipRect(ImVec2(x, y), ImVec2(x + w, y + h), true);
+    ++clip_push_depth_;
+#endif
+}
+
+void Dx12ImGuiOverlay::pop_clip_rect() noexcept
+{
+#if defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY
+    if (!imgui_in_frame_ || ImGui::GetCurrentContext() == nullptr || clip_push_depth_ <= 0)
+        return;
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    if (dl == nullptr)
+        return;
+    dl->PopClipRect();
+    --clip_push_depth_;
+#endif
+}
+
+void Dx12ImGuiOverlay::draw_rect_outline(float x, float y, float w, float h,
+                                         float r, float g, float b, float a,
+                                         float rounding, float thickness) noexcept
+{
+#if !(defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY)
+    (void)x; (void)y; (void)w; (void)h; (void)r; (void)g; (void)b; (void)a;
+    (void)rounding; (void)thickness;
+#else
+    if (!imgui_in_frame_ || ImGui::GetCurrentContext() == nullptr ||
+        !are_finite_floats({x, y, w, h, r, g, b, a, rounding, thickness})) {
+        return;
+    }
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    if (dl == nullptr)
+        return;
+    const ImU32 color = ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a));
+    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), color,
+                rounding < 0.0f ? 0.0f : rounding, 0,
+                thickness <= 0.0f ? 1.0f : thickness);
 #endif
 }
 
@@ -1734,7 +2220,9 @@ void Dx12ImGuiOverlay::rebuild_custom_fonts()
                 continue;
             }
             file.read(static_cast<char*>(owned), length);
-            if (!file) {
+            if (!file ||
+                !inspect_sfnt_font_header(std::span<const uint8_t>(
+                    static_cast<const uint8_t*>(owned), static_cast<std::size_t>(font_bytes)))) {
                 IM_FREE(owned);
                 entry.failed = true;
                 continue;
@@ -2237,6 +2725,10 @@ void Dx12ImGuiOverlay::draw_overlay_ui() noexcept
             hud_render_fn();
         } catch (...) {
         }
+        while (font_push_depth_ > 0) {
+            ImGui::PopFont();
+            --font_push_depth_;
+        }
         if (g_bridge_style_color_depth > 0) {
             ImGui::PopStyleColor(g_bridge_style_color_depth);
             g_bridge_style_color_depth = 0;
@@ -2258,6 +2750,10 @@ void Dx12ImGuiOverlay::draw_overlay_ui() noexcept
                 cpp_render_fn();
             } catch (...) {
             }
+        }
+        while (font_push_depth_ > 0) {
+            ImGui::PopFont();
+            --font_push_depth_;
         }
         if (g_bridge_style_color_depth > 0) {
             ImGui::PopStyleColor(g_bridge_style_color_depth);
@@ -2350,6 +2846,10 @@ void Dx12ImGuiOverlay::draw_overlay_ui() noexcept
             cpp_render_fn();
         } catch (...) {
         }
+    }
+    while (font_push_depth_ > 0) {
+        ImGui::PopFont();
+        --font_push_depth_;
     }
     if (g_bridge_style_color_depth > 0) {
         ImGui::PopStyleColor(g_bridge_style_color_depth);
@@ -2453,12 +2953,32 @@ HRESULT Dx12ImGuiOverlay::render_imgui_frame() noexcept
             }
         }
         ui_scale_ = ui_scale;
+        if (io.DisplaySize.x > 0.0f && io.DisplaySize.y > 0.0f) {
+            display_width_.store(io.DisplaySize.x, std::memory_order_relaxed);
+            display_height_.store(io.DisplaySize.y, std::memory_order_relaxed);
+        }
 
         ImGui::NewFrame();
         imgui_in_frame_ = true;
+        font_push_depth_ = 0;
+        clip_push_depth_ = 0;
         draw_overlay_ui();
+        if (ImDrawList* dl = ImGui::GetForegroundDrawList()) {
+            while (clip_push_depth_ > 0) {
+                dl->PopClipRect();
+                --clip_push_depth_;
+            }
+        } else {
+            clip_push_depth_ = 0;
+        }
+        while (font_push_depth_ > 0) {
+            ImGui::PopFont();
+            --font_push_depth_;
+        }
         ImGui::Render();
         imgui_in_frame_ = false;
+
+        flush_live_canvases(imgui_slot);
 
         ImDrawData* draw_data = ImGui::GetDrawData();
         if (draw_data != nullptr && std::fabs(ui_scale - 1.0f) > 0.001f) {
@@ -2528,6 +3048,7 @@ void Dx12ImGuiOverlay::shutdown_renderer() noexcept
         if (imgui_ctx_ != nullptr) {
             ImGui::SetCurrentContext(imgui_ctx_);
             imgui_in_frame_ = false;
+            font_push_depth_ = 0;
             {
                 std::lock_guard<std::mutex> lock(font_mutex_);
                 for (FontEntry& entry : fonts_) {
@@ -2567,6 +3088,7 @@ void Dx12ImGuiOverlay::shutdown_renderer() noexcept
     }
 
     imgui_frame_fences_.fill(0u);
+    release_canvas_gpu_resources();
     images_.clear();
     rtv_heap_.Reset();
     srv_heap_.Reset();

@@ -15,6 +15,28 @@
 
 local WorldHelpers = {}
 
+local dirty = {
+    clock_paused = false,
+    weather = false,
+    ocean_beaufort = false,
+    time_scale = false,
+}
+local unload_registered = false
+
+local function ensure_unload_cleanup()
+    if unload_registered then
+        return
+    end
+    if type(vise) == "table" and type(vise.on_unload) == "function" then
+        local ok = pcall(vise.on_unload, function()
+            WorldHelpers.cleanup_modified()
+        end)
+        if ok then
+            unload_registered = true
+        end
+    end
+end
+
 WorldHelpers.AUTO_BEAUFORT = -1
 WorldHelpers.MIN_BEAUFORT = 0
 WorldHelpers.MAX_BEAUFORT = 12
@@ -244,7 +266,14 @@ function WorldHelpers.pause_clock(paused: boolean): boolean
     if not vise.native.available() then
         return false
     end
-    local ok = pcall(vise.native.call, "CLOCK::PAUSE_CLOCK", "b->", paused == true)
+    local state = paused == true
+    local ok = pcall(vise.native.call, "CLOCK::PAUSE_CLOCK", "b->", state)
+    if ok then
+        dirty.clock_paused = state
+        if state then
+            ensure_unload_cleanup()
+        end
+    end
     return ok
 end
 
@@ -304,6 +333,10 @@ function WorldHelpers.set_weather(
         safe_blend,
         freeze_flag
     )
+    if ok then
+        dirty.weather = true
+        ensure_unload_cleanup()
+    end
     return ok
 end
 
@@ -336,6 +369,10 @@ function WorldHelpers.transition_weather(
         false,
         false
     )
+    if ok then
+        dirty.weather = true
+        ensure_unload_cleanup()
+    end
     return ok
 end
 
@@ -344,6 +381,7 @@ function WorldHelpers.reset_weather(): boolean
     if not vise.native.available() then
         return false
     end
+    dirty.weather = false
     local ok1 = pcall(vise.native.call, "MISC::CLEAR_OVERRIDE_WEATHER", "->")
     local ok2 = pcall(vise.native.call, "MISC::CLEAR_WEATHER_TYPE_PERSIST", "->")
     local ok3 = pcall(vise.native.call, "MISC::_SET_WEATHER_TYPE_FROZEN", "b->", false)
@@ -381,6 +419,10 @@ function WorldHelpers.set_ocean_beaufort(scale: number, enabled: boolean?): bool
         safe_scale,
         true
     )
+    if ok then
+        dirty.ocean_beaufort = true
+        ensure_unload_cleanup()
+    end
     return ok
 end
 
@@ -396,6 +438,7 @@ function WorldHelpers.reset_ocean_beaufort(): boolean
         WorldHelpers.AUTO_BEAUFORT,
         false
     )
+    dirty.ocean_beaufort = false
     return ok
 end
 
@@ -410,12 +453,93 @@ function WorldHelpers.set_time_scale(scale: number): (boolean, number)
         return false, clamped
     end
     local ok = pcall(vise.native.call, "MISC::SET_TIME_SCALE", "f32->", clamped)
+    if ok then
+        dirty.time_scale = clamped ~= WorldHelpers.DEFAULT_TIME_SCALE
+        if dirty.time_scale then
+            ensure_unload_cleanup()
+        end
+    end
     return ok, clamped
 end
 
 -- Resets simulation time scale back to 1.0x real-time.
 function WorldHelpers.reset_time_scale(): boolean
     local ok = WorldHelpers.set_time_scale(WorldHelpers.DEFAULT_TIME_SCALE)
+    return ok
+end
+
+-- ---------------------------------------------------------------------------
+-- 6. Cleanup & unload restoration helpers
+-- ---------------------------------------------------------------------------
+
+-- Idempotently restores only the world overrides mutated via this module instance.
+function WorldHelpers.cleanup_modified(): boolean
+    local had_dirty = dirty.clock_paused or dirty.weather or dirty.ocean_beaufort or dirty.time_scale
+    if not had_dirty then
+        return true
+    end
+    local restore_clock = dirty.clock_paused
+    local restore_weather = dirty.weather
+    local restore_beaufort = dirty.ocean_beaufort
+    local restore_scale = dirty.time_scale
+    dirty.clock_paused = false
+    dirty.weather = false
+    dirty.ocean_beaufort = false
+    dirty.time_scale = false
+
+    if not vise.native.available() then
+        return false
+    end
+    local all_ok = true
+    if restore_clock then
+        all_ok = WorldHelpers.pause_clock(false) and all_ok
+    end
+    if restore_weather then
+        all_ok = WorldHelpers.reset_weather() and all_ok
+    end
+    if restore_beaufort then
+        all_ok = WorldHelpers.reset_ocean_beaufort() and all_ok
+    end
+    if restore_scale then
+        all_ok = WorldHelpers.reset_time_scale() and all_ok
+    end
+    return all_ok
+end
+
+-- Idempotently restores all world overrides managed by WorldHelpers to live defaults.
+function WorldHelpers.reset_all(): boolean
+    dirty.clock_paused = false
+    dirty.weather = false
+    dirty.ocean_beaufort = false
+    dirty.time_scale = false
+    if not vise.native.available() then
+        return false
+    end
+    local ok1 = WorldHelpers.pause_clock(false)
+    local ok2 = WorldHelpers.reset_weather()
+    local ok3 = WorldHelpers.reset_ocean_beaufort()
+    local ok4 = WorldHelpers.reset_time_scale()
+    return ok1 and ok2 and ok3 and ok4
+end
+
+-- Explicitly registers a vise.on_unload handler (idempotent; runs once per module instance).
+function WorldHelpers.register_unload_cleanup(restore_all_overrides: boolean?): boolean
+    if unload_registered then
+        return true
+    end
+    if type(vise) ~= "table" or type(vise.on_unload) ~= "function" then
+        return false
+    end
+    local ok = pcall(vise.on_unload, function()
+        if restore_all_overrides == true then
+            WorldHelpers.reset_all()
+        else
+            WorldHelpers.cleanup_modified()
+        end
+    end)
+    if ok then
+        unload_registered = true
+    end
     return ok
 end
 

@@ -62,3 +62,17 @@ vise.on_tick(function(_dt)
         prompt_id = nil
     end
 end)
+
+vise.on_unload(function(reason: string)
+    if reason == "shutdown" or type(vise.gameui) ~= "table" then
+        return
+    end
+    if prompt_id ~= nil then
+        pcall(vise.gameui.prompt_hide, prompt_id)
+        prompt_id = nil
+    end
+    if notice_id ~= nil then
+        pcall(vise.gameui.cancel, notice_id)
+        notice_id = nil
+    end
+end)

@@ -124,6 +124,11 @@ static_assert(static_cast<int32_t>(DispatchType::Unknown12) == 12 && static_cast
 static_assert(!Law::is_valid_dispatch_type(-1) && Law::is_valid_dispatch_type(0) && Law::is_valid_dispatch_type(13) && !Law::is_valid_dispatch_type(14));
 static_assert(Path::pack_vec2_cell(1.0f, -2.0f) == (static_cast<uint64_t>(0x3F800000u) | (static_cast<uint64_t>(0xC0000000u) << 32u)));
 static_assert(detail::pack_f32_pair(1.0f, -2.0f) == Path::pack_vec2_cell(1.0f, -2.0f));
+static_assert(Ragdoll::kTypeScript == joaat32("script"));
+static_assert(Ragdoll::kTypeRelax == joaat32("relax"));
+static_assert(Ragdoll::kTypeExplosion == joaat32("explosion"));
+static_assert(Ragdoll::kBlockingFlagsMask == 0x001FFFFFu);
+static_assert(sizeof(RagdollParams) == 0x80u);
 static_assert(Object::kModelCraneBatchLod == model_hash64("crane_batchlod"));
 
 static_assert(Graphics::kPostFxNightVision == 0xBA6F5E18u);
@@ -1141,6 +1146,24 @@ struct MockHostState {
             break;
         case GRAPHICS::_ANIMPOSTFX_GET_STACKHASH:
             write_return_u64(call_ctx, 0xCAFE1234u);
+            break;
+        case AUDIO::_IS_ANY_SCRIPTED_CONVERSATION_ONGOING:
+        case AUDIO::_IS_ANY_SCRIPTED_CONVERSATION_PLAYING:
+        case AUDIO::_QUEUE_LAW_REPORT_VEHICLE_ON_STREET:
+        case AUDIO::_IS_SCRIPTED_CAR_RADIO_OVERRIDE_ACTIVE:
+        case PED::IS_PED_RAGDOLL:
+        case PED::_REQUEST_RAGDOLL_FOR_PED:
+        case PED::_IS_RAGDOLL_TIMER_ACTIVE_FOR_PED:
+            write_return_u64(call_ctx, 1u);
+            break;
+        case MISC::_TELEMETRY_EVENT_CREATE:
+            write_return_u64(call_ctx, 701u);
+            break;
+        case MISC::_TELEMETRY_CONTEXT_GET_SCRIPT_FLAGS:
+            write_return_u64(call_ctx, 0x5Au);
+            break;
+        case MISC::_TELEMETRY_CREATE_UNIQUE_ID:
+            write_return_u64(call_ctx, 0x9988776655443322ULL);
             break;
         default:
             // Generic test hash used by test_native_invoker
@@ -4778,6 +4801,216 @@ bool test_wave11_animscene_hud_postfx_wrappers()
     return true;
 }
 
+
+bool test_wave12_audioscene_telemetry_ragdoll_wrappers()
+{
+    MockHostState mock{};
+    const vise_host_api_v1 api = mock.api();
+    const AudioScene audio_scene(&api);
+    const Telemetry telemetry(&api);
+    const Ragdoll ragdoll(&api);
+
+    const vise::NativeHandle ped = mock.ped_handle;
+    const vise::NativeHandle veh = mock.veh_handle;
+    const float kNan = std::numeric_limits<float>::quiet_NaN();
+    const float kInf = std::numeric_limits<float>::infinity();
+
+    // --- 1. AudioScene (`AUDIO::`, 9 binary-verified 1.0.2.1 natives) ---
+    const uint32_t zone_hash = joaat32("AZ_VICE_BEACH_NIGHT");
+    const uint32_t scene_hash = joaat32("CHASE_MIX_SCENE");
+    const uint32_t mode_hash = joaat32("SCRIPT_AUDIO_MODE_HEIST");
+    const uint32_t report_hash = joaat32("CRIME_STOLEN_VEHICLE");
+
+    CHECK(audio_scene.set_ambient_zone_state("AZ_VICE_BEACH_NIGHT", true, true));
+    CHECK(mock.calls.back().hash == 0xAFF7A1B9425F81A6ULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == zone_hash && mock.calls.back().args[1] == 1u && mock.calls.back().args[2] == 1u);
+
+    CHECK(audio_scene.start_scene("CHASE_MIX_SCENE", true));
+    CHECK(mock.calls.back().hash == 0x3A047146DD236909ULL && mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == scene_hash && mock.calls.back().args[1] == 1u);
+
+    CHECK(audio_scene.stop_scene("CHASE_MIX_SCENE"));
+    CHECK(mock.calls.back().hash == 0xB73045758BE4BD10ULL && mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == scene_hash);
+
+    CHECK(audio_scene.set_script_audio_mode("SCRIPT_AUDIO_MODE_HEIST"));
+    CHECK(mock.calls.back().hash == 0x9AAB62BB8D2F5ADEULL && mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == mode_hash);
+
+    CHECK(audio_scene.is_any_scripted_conversation_ongoing(true));
+    CHECK(mock.calls.back().hash == 0xF9B42C6F01A39E88ULL && mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == 1u);
+
+    CHECK(audio_scene.is_any_scripted_conversation_playing(false));
+    CHECK(mock.calls.back().hash == 0x6BB86CE0A5ECA795ULL && mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == 0u);
+
+    CHECK(audio_scene.queue_law_report_vehicle_on_street(veh, ped, "CRIME_STOLEN_VEHICLE"));
+    CHECK(mock.calls.back().hash == 0x45C3A922203A309EULL && mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[0] == veh.lo && mock.calls.back().args[1] == veh.hi);
+    CHECK(mock.calls.back().args[2] == ped.lo && mock.calls.back().args[3] == ped.hi);
+    CHECK(mock.calls.back().args[4] == report_hash);
+
+    CHECK(audio_scene.disable_ambient_police_reports());
+    CHECK(mock.calls.back().hash == 0x1AED1E50F066E3A8ULL && mock.calls.back().arg_count == 0u);
+
+    CHECK(audio_scene.is_scripted_car_radio_override_active());
+    CHECK(mock.calls.back().hash == 0x621221D12B11A7C3ULL && mock.calls.back().arg_count == 0u);
+
+    // --- 2. Telemetry (`MISC::_TELEMETRY_*`, 11 binary-verified 1.0.2.1 natives) ---
+    const uint32_t evt_hash = joaat32("MOD_BENCHMARK_EVENT");
+    const uint32_t gm_hash = joaat32("STORY_FREEROAM");
+    const uint32_t ch_hash = joaat32("CHAPTER_01");
+    const uint32_t flg_hash = joaat32("FLAG_SANDBOX_ACTIVE");
+    const uint32_t dest_hash = joaat32("FAST_TRAVEL_LEONIDA_KEYS");
+
+    CHECK(telemetry.create_event("MOD_BENCHMARK_EVENT") == 701u);
+    CHECK(mock.calls.back().hash == 0x4B199C58F61C802AULL && mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == evt_hash);
+
+    CHECK(telemetry.send_event(701u, true));
+    CHECK(mock.calls.back().hash == 0x629D2BBBEED19861ULL && mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == 701u && mock.calls.back().args[1] == 1u);
+
+    CHECK(telemetry.delete_event(701u));
+    CHECK(mock.calls.back().hash == 0x92F2DD116F2B61B8ULL && mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == 701u);
+
+    CHECK(telemetry.set_game_mode("STORY_FREEROAM"));
+    CHECK(mock.calls.back().hash == 0x823DB679CC044A99ULL && mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == gm_hash);
+
+    CHECK(telemetry.set_chapter("CHAPTER_01"));
+    CHECK(mock.calls.back().hash == 0xB925DED879B99E58ULL && mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == ch_hash);
+
+    CHECK(telemetry.complete_chapter("CHAPTER_01"));
+    CHECK(mock.calls.back().hash == 0x5CA901F4BD03036EULL && mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == ch_hash);
+
+    CHECK(telemetry.get_script_flags() == 0x5A);
+    CHECK(mock.calls.back().hash == 0x2538D1A96F333EA8ULL && mock.calls.back().arg_count == 0u);
+
+    CHECK(telemetry.set_script_flags(0xA5u));
+    CHECK(mock.calls.back().hash == 0xF307B174AC56920DULL && mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == 0xA5u);
+
+    CHECK(telemetry.set_flag("FLAG_SANDBOX_ACTIVE", true));
+    CHECK(mock.calls.back().hash == 0xD6AF14D882D375C4ULL && mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == flg_hash && mock.calls.back().args[1] == 1u);
+
+    // Skipped cell +0x00 must be padded with 0, dest hash placed at +0x08
+    CHECK(telemetry.fast_travel("FAST_TRAVEL_LEONIDA_KEYS"));
+    CHECK(mock.calls.back().hash == 0x316D9E331851B805ULL && mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == 0u && mock.calls.back().args[1] == dest_hash);
+
+    CHECK(telemetry.create_unique_id(12) == 0x9988776655443322ULL);
+    CHECK(mock.calls.back().hash == 0x7BF16C28C4E2235DULL && mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == 12u);
+
+    // --- 3. Ragdoll (`PED::*RAGDOLL*`, 10 binary-verified 1.0.2.1 natives) ---
+    CHECK(ragdoll.is_ragdoll(ped));
+    CHECK(mock.calls.back().hash == 0xA7E3A4AAB81B1688ULL && mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == ped.lo && mock.calls.back().args[1] == ped.hi);
+
+    RagdollParams params{};
+    params.type_hash = Ragdoll::kTypeExplosion;
+    params.min_time_ms = 500;
+    params.max_time_ms = 2000;
+    params.script_mode = 2;
+    params.bone_or_explosion_param = 7u;
+    params.source_entity = veh;
+    CHECK(ragdoll.request(ped, params));
+    CHECK(mock.calls.back().hash == 0x54B629567F80CD9AULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == ped.lo && mock.calls.back().args[1] == ped.hi);
+    const auto* passed_params = reinterpret_cast<const RagdollParams*>(static_cast<std::uintptr_t>(mock.calls.back().args[2]));
+    CHECK(passed_params == &params);
+    CHECK(passed_params->type_hash == Ragdoll::kTypeExplosion && passed_params->min_time_ms == 500 &&
+          passed_params->max_time_ms == 2000 && passed_params->script_mode == 2 &&
+          passed_params->bone_or_explosion_param == 7u &&
+          passed_params->source_entity.lo == veh.lo && passed_params->source_entity.hi == veh.hi);
+
+    CHECK(ragdoll.request_script(ped, 250, 1000, 1));
+    CHECK(mock.calls.back().hash == 0x54B629567F80CD9AULL && mock.calls.back().arg_count == 3u);
+
+    // 21-bit mask clamping (high bits beyond 0x001FFFFF stripped)
+    CHECK(ragdoll.set_blocking_flags(ped, 0xFF000005u));
+    CHECK(mock.calls.back().hash == 0x988D727BD996A138ULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == ped.lo && mock.calls.back().args[1] == ped.hi && mock.calls.back().args[2] == 0x00000005u);
+
+    CHECK(ragdoll.clear_blocking_flags(ped, 0xFFFFFFFFu));
+    CHECK(mock.calls.back().hash == 0x302FF5B42792EFE0ULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == Ragdoll::kBlockingFlagsMask);
+
+    CHECK(ragdoll.set_disabled(ped, true));
+    CHECK(mock.calls.back().hash == 0xAA6EFD3E734DAAC3ULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == ped.lo && mock.calls.back().args[1] == ped.hi && mock.calls.back().args[2] == 1u);
+
+    CHECK(ragdoll.set_on_collision(ped, false));
+    CHECK(mock.calls.back().hash == 0x12D28EC456982957ULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == ped.lo && mock.calls.back().args[1] == ped.hi && mock.calls.back().args[2] == 0u);
+
+    CHECK(ragdoll.set_bone_scale(ped, 11, {1.25f, 0.75f, 2.0f}));
+    CHECK(mock.calls.back().hash == 0x703C39E53E856B33ULL && mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[0] == ped.lo && mock.calls.back().args[1] == ped.hi && mock.calls.back().args[2] == 11u);
+    CHECK(mock.calls.back().args[3] == detail::pack_f32_pair(1.25f, 0.75f));
+    CHECK(mock.calls.back().args[4] == pack_f32(2.0f));
+
+    CHECK(ragdoll.set_suppress_low_lod(ped, true));
+    CHECK(mock.calls.back().hash == 0x295DD86469A6A4C9ULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == ped.lo && mock.calls.back().args[1] == ped.hi && mock.calls.back().args[2] == 1u);
+
+    CHECK(ragdoll.is_timer_active(ped));
+    CHECK(mock.calls.back().hash == 0x65E43BCA5614451FULL && mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == ped.lo && mock.calls.back().args[1] == ped.hi);
+
+    CHECK(ragdoll.set_corpse_friction(ped, 0.85f));
+    CHECK(mock.calls.back().hash == 0x8794E410D8CADCC5ULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == ped.lo && mock.calls.back().args[1] == ped.hi && mock.calls.back().args[2] == pack_f32(0.85f));
+
+    // Unbound wrappers fail safely without crashing
+    CHECK(!AudioScene{}.is_scripted_car_radio_override_active());
+    CHECK(Telemetry{}.get_script_flags() == 0);
+    CHECK(!Ragdoll{}.is_ragdoll(ped));
+
+    // --- 4. Invalid-input guards (zero native calls) ---
+    mock.clear();
+    CHECK(!audio_scene.set_ambient_zone_state(uint32_t{0u}, true) && !audio_scene.set_ambient_zone_state("", true));
+    CHECK(!audio_scene.start_scene(uint32_t{0u}) && !audio_scene.start_scene(""));
+    CHECK(!audio_scene.stop_scene(uint32_t{0u}) && !audio_scene.stop_scene(""));
+    CHECK(!audio_scene.set_script_audio_mode(uint32_t{0u}) && !audio_scene.set_script_audio_mode(""));
+    CHECK(!audio_scene.queue_law_report_vehicle_on_street({}, ped, report_hash));
+    CHECK(!audio_scene.queue_law_report_vehicle_on_street(veh, {}, report_hash));
+    CHECK(!audio_scene.queue_law_report_vehicle_on_street(veh, ped, uint32_t{0u}));
+    CHECK(!audio_scene.queue_law_report_vehicle_on_street(veh, ped, ""));
+
+    CHECK(telemetry.create_event(uint32_t{0u}) == 0u && telemetry.create_event("") == 0u);
+    CHECK(!telemetry.send_event(0u) && !telemetry.delete_event(0u));
+    CHECK(!telemetry.set_game_mode(uint32_t{0u}) && !telemetry.set_game_mode(""));
+    CHECK(!telemetry.set_chapter(uint32_t{0u}) && !telemetry.set_chapter(""));
+    CHECK(!telemetry.complete_chapter(uint32_t{0u}) && !telemetry.complete_chapter(""));
+    CHECK(!telemetry.set_flag(uint32_t{0u}, true) && !telemetry.set_flag("", true));
+    CHECK(!telemetry.fast_travel(uint32_t{0u}) && !telemetry.fast_travel(""));
+    CHECK(telemetry.create_unique_id(-1) == 0u);
+
+    CHECK(!ragdoll.is_ragdoll({}));
+    RagdollParams bad_type{};
+    bad_type.type_hash = 0u;
+    CHECK(!ragdoll.request({}, params) && !ragdoll.request(ped, bad_type));
+    CHECK(!ragdoll.request_script(ped, -1, 100) && !ragdoll.request_script(ped, 500, 100));
+    CHECK(!ragdoll.set_blocking_flags({}, 1u) && !ragdoll.set_blocking_flags(ped, 0u) && !ragdoll.set_blocking_flags(ped, 0xFFE00000u));
+    CHECK(!ragdoll.clear_blocking_flags({}, 1u) && !ragdoll.clear_blocking_flags(ped, 0u) && !ragdoll.clear_blocking_flags(ped, 0xFFE00000u));
+    CHECK(!ragdoll.set_disabled({}, true) && !ragdoll.set_on_collision({}, true));
+    CHECK(!ragdoll.set_bone_scale({}, 0, {1.0f, 1.0f, 1.0f}) && !ragdoll.set_bone_scale(ped, -1, {1.0f, 1.0f, 1.0f}));
+    CHECK(!ragdoll.set_bone_scale(ped, 0, {0.0f, 1.0f, 1.0f}) && !ragdoll.set_bone_scale(ped, 0, {1.0f, -1.0f, 1.0f}));
+    CHECK(!ragdoll.set_bone_scale(ped, 0, {kNan, 1.0f, 1.0f}) && !ragdoll.set_bone_scale(ped, 0, {1.0f, 1.0f, kInf}));
+    CHECK(!ragdoll.set_suppress_low_lod({}, true) && !ragdoll.is_timer_active({}));
+    CHECK(!ragdoll.set_corpse_friction({}, 0.5f) && !ragdoll.set_corpse_friction(ped, -0.1f) &&
+          !ragdoll.set_corpse_friction(ped, kNan) && !ragdoll.set_corpse_friction(ped, kInf));
+    CHECK(mock.calls.empty());
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -4829,6 +5062,8 @@ int main()
     if (!test_wave10_script_perschar_propset_wrappers())
         return 1;
     if (!test_wave11_animscene_hud_postfx_wrappers())
+        return 1;
+    if (!test_wave12_audioscene_telemetry_ragdoll_wrappers())
         return 1;
 
     std::printf("vise_sdk_game_helpers_tests: all checks passed\n");

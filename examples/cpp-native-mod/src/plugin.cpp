@@ -119,57 +119,61 @@ void log_live_snapshot(const vise::Host& host) noexcept
 
 void VISE_CALL on_tick(void* /*user*/, double dt_seconds)
 {
-    if (!std::isfinite(dt_seconds) || dt_seconds <= 0.0)
-        return;
+    try {
+        if (!g_state.host || !std::isfinite(dt_seconds) || dt_seconds <= 0.0)
+            return;
 
-    const vise::game::NativeInvoker inv(g_state.host);
-    if (!inv.ready()) {
+        const vise::game::NativeInvoker inv(g_state.host);
+        if (!inv.ready()) {
+            if (!g_state.logged_initial_status) {
+                g_state.logged_initial_status = true;
+                g_state.host.log(VISE_LOG_INFO,
+                                 "cpp-native-mod: tick active (offline mode, natives unavailable)");
+            }
+            return;
+        }
+
         if (!g_state.logged_initial_status) {
             g_state.logged_initial_status = true;
-            g_state.host.log(VISE_LOG_INFO,
-                             "cpp-native-mod: tick active (offline mode, natives unavailable)");
-        }
-        return;
-    }
-
-    if (!g_state.logged_initial_status) {
-        g_state.logged_initial_status = true;
-        log_live_snapshot(g_state.host);
-    }
-
-    if (key_just_pressed(kVkF4, g_state.f4_was_down))
-        log_live_snapshot(g_state.host);
-
-    if (key_just_pressed(kVkF8, g_state.f8_was_down)) {
-        const vise::game::World world(inv);
-        const bool clock_ok = world.set_clock_time(18, 30);
-        const bool weather_ok = world.set_weather("extrasunny");
-        if (clock_ok && weather_ok) {
-            g_state.host.log(VISE_LOG_INFO,
-                             "cpp-native-mod: Golden Hour (18:30) + Extra Sunny applied");
-        } else {
-            g_state.host.log(VISE_LOG_WARN,
-                             "cpp-native-mod: failed to apply clock/weather state");
-        }
-    }
-
-    if (key_just_pressed(kVkF9, g_state.f9_was_down)) {
-        const auto player = vise::game::Player::local(inv);
-        const bool next_godmode = !g_state.godmode_enabled;
-        if (player.set_invincible(next_godmode)) {
-            g_state.godmode_enabled = next_godmode;
-            g_state.host.log(VISE_LOG_INFO,
-                             g_state.godmode_enabled ? "cpp-native-mod: godmode ON"
-                                                     : "cpp-native-mod: godmode OFF");
-        } else {
-            g_state.host.log(VISE_LOG_WARN,
-                             "cpp-native-mod: failed to toggle player godmode");
+            log_live_snapshot(g_state.host);
         }
 
-        if (const auto veh = player.current_vehicle(); veh.valid() && veh.exists()) {
-            (void)veh.repair();
-            (void)veh.wash();
+        if (key_just_pressed(kVkF4, g_state.f4_was_down))
+            log_live_snapshot(g_state.host);
+
+        if (key_just_pressed(kVkF8, g_state.f8_was_down)) {
+            const vise::game::World world(inv);
+            const bool clock_ok = world.set_clock_time(18, 30);
+            const bool weather_ok = world.set_weather("extrasunny");
+            if (clock_ok && weather_ok) {
+                g_state.host.log(VISE_LOG_INFO,
+                                 "cpp-native-mod: Golden Hour (18:30) + Extra Sunny applied");
+            } else {
+                g_state.host.log(VISE_LOG_WARN,
+                                 "cpp-native-mod: failed to apply clock/weather state");
+            }
         }
+
+        if (key_just_pressed(kVkF9, g_state.f9_was_down)) {
+            const auto player = vise::game::Player::local(inv);
+            const bool next_godmode = !g_state.godmode_enabled;
+            if (player.set_invincible(next_godmode)) {
+                g_state.godmode_enabled = next_godmode;
+                g_state.host.log(VISE_LOG_INFO,
+                                 g_state.godmode_enabled ? "cpp-native-mod: godmode ON"
+                                                         : "cpp-native-mod: godmode OFF");
+            } else {
+                g_state.host.log(VISE_LOG_WARN,
+                                 "cpp-native-mod: failed to toggle player godmode");
+            }
+
+            if (const auto veh = player.current_vehicle(); veh.valid() && veh.exists()) {
+                (void)veh.repair();
+                (void)veh.wash();
+            }
+        }
+    } catch (...) {
+        // Never allow C++ exceptions to cross the C11 VISE ABI boundary.
     }
 }
 
@@ -177,62 +181,71 @@ void VISE_CALL on_tick(void* /*user*/, double dt_seconds)
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
 {
-    const vise::Host api(host);
-    if (const auto status = api.check(); status != VISE_OK)
-        return status;
-    if (g_state.host)
-        return VISE_ERR_ALREADY_REGISTERED;
-    if (!api.has_capability("script_tick"))
-        return VISE_ERR_NOT_SUPPORTED;
-    if (const auto status = vise::fill_info(info, "cpp-native-mod", "0.3.2", "VISE");
-        status != VISE_OK) {
-        return status;
-    }
+    try {
+        const vise::Host api(host);
+        if (const auto status = api.check(); status != VISE_OK)
+            return status;
+        if (g_state.host)
+            return VISE_ERR_ALREADY_REGISTERED;
+        if (!api.has_capability("script_tick"))
+            return VISE_ERR_NOT_SUPPORTED;
+        if (const auto status = vise::fill_info(info, "cpp-native-mod", "0.3.2", "VISE");
+            status != VISE_OK) {
+            return status;
+        }
 
-    g_state = ModState{};
-    g_state.host = api;
-
-    vise_handle_t handle{};
-    if (const auto status = api.register_tick(&on_tick, nullptr, &handle); status != VISE_OK) {
         g_state = ModState{};
-        return status;
-    }
-    g_state.tick_handle = handle;
+        g_state.host = api;
 
-    std::array<char, 160> init_msg{};
-    const int written = std::snprintf(
-        init_msg.data(), init_msg.size(),
-        "cpp-native-mod: initialized (build %s, %zu natives, tempesta hash=0x%016llX)",
-        vise::natives::kBuild, vise::natives::kNativeCount,
-        static_cast<unsigned long long>(vise::game::model_hash64("tempesta")));
-    if (written > 0) {
-        const auto len = static_cast<std::size_t>(written) < init_msg.size()
-                             ? static_cast<std::size_t>(written)
-                             : init_msg.size() - 1u;
-        api.log(VISE_LOG_INFO, std::string_view(init_msg.data(), len));
+        vise_handle_t handle{};
+        if (const auto status = api.register_tick(&on_tick, nullptr, &handle); status != VISE_OK) {
+            g_state = ModState{};
+            return status;
+        }
+        g_state.tick_handle = handle;
+
+        std::array<char, 160> init_msg{};
+        const int written = std::snprintf(
+            init_msg.data(), init_msg.size(),
+            "cpp-native-mod: initialized (build %s, %zu natives, tempesta hash=0x%016llX)",
+            vise::natives::kBuild, vise::natives::kNativeCount,
+            static_cast<unsigned long long>(vise::game::model_hash64("tempesta")));
+        if (written > 0) {
+            const auto len = static_cast<std::size_t>(written) < init_msg.size()
+                                 ? static_cast<std::size_t>(written)
+                                 : init_msg.size() - 1u;
+            api.log(VISE_LOG_INFO, std::string_view(init_msg.data(), len));
+        }
+        return VISE_OK;
+    } catch (...) {
+        g_state = ModState{};
+        return VISE_ERR_INTERNAL;
     }
-    return VISE_OK;
 }
 
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
 {
-    if (!g_state.host || g_state.host.get() != host)
-        return;
+    try {
+        if (!g_state.host || g_state.host.get() != host)
+            return;
 
-    const bool tick_unregistered =
-        vise_handle_valid(g_state.tick_handle) &&
-        g_state.host.unregister_tick(g_state.tick_handle) == VISE_OK;
+        const bool tick_unregistered =
+            vise_handle_valid(g_state.tick_handle) &&
+            g_state.host.unregister_tick(g_state.tick_handle) == VISE_OK;
 
-    if (g_state.godmode_enabled) {
-        const vise::game::NativeInvoker inv(g_state.host);
-        if (inv.ready()) {
-            const auto player = vise::game::Player::local(inv);
-            (void)player.set_invincible(false);
+        if (g_state.godmode_enabled) {
+            const vise::game::NativeInvoker inv(g_state.host);
+            if (inv.ready()) {
+                const auto player = vise::game::Player::local(inv);
+                (void)player.set_invincible(false);
+            }
         }
+
+        if (tick_unregistered)
+            g_state.host.log(VISE_LOG_INFO, "cpp-native-mod: shutdown complete");
+
+        g_state = ModState{};
+    } catch (...) {
+        g_state = ModState{};
     }
-
-    if (tick_unregistered)
-        g_state.host.log(VISE_LOG_INFO, "cpp-native-mod: shutdown complete");
-
-    g_state = ModState{};
 }

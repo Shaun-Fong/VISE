@@ -47,6 +47,8 @@ install(FILES
     "${PROJECT_SOURCE_DIR}/plugins/luau/include/vise_luau.h"
     DESTINATION include
 )
+# vise_luau.h includes <vise/game_ui.hpp> (a C ABI header).
+install(FILES "${PROJECT_SOURCE_DIR}/core/include/vise/game_ui.hpp" DESTINATION include/vise)
 install(FILES
     examples/consumer/CMakeLists.txt
     examples/consumer/plugin.c

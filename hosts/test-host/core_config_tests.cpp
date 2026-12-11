@@ -83,6 +83,7 @@ bool has_default_values(const CoreConfig& cfg) noexcept
            cfg.poll_interval_ms == 25u &&
            cfg.min_log_level == VISE_LOG_INFO &&
            cfg.enable_luau_watch &&
+           !cfg.enable_plugin_watch &&
            !cfg.enable_overlay &&
            !cfg.stop_game_watchdog &&
            cfg.profiles_dir == "profiles" &&
@@ -276,6 +277,9 @@ bool test_reject_invalid_booleans_and_log_levels()
              "enable_luau_watch = off",
              "enable_luau_watch = 2",
              "enable_luau_watch =",
+             "enable_plugin_watch = maybe",
+             "enable_plugin_watch = 2",
+             "enable_plugin_watch =",
              "enable_overlay = yes",
              "enable_overlay = no",
              "enable_overlay = on",
@@ -294,6 +298,16 @@ bool test_reject_invalid_booleans_and_log_levels()
         CHECK(!result.ok);
         CHECK(!result.error.empty());
         CHECK(has_default_values(result.config));
+    }
+    return true;
+}
+
+bool test_plugin_watch_config()
+{
+    for (const std::string_view value : {"true", "1", "false", "0"}) {
+        const auto result = parse_core_config("[vise]\nenable_plugin_watch = " + std::string(value));
+        CHECK(result.ok);
+        CHECK(result.config.enable_plugin_watch == (value == "true" || value == "1"));
     }
     return true;
 }
@@ -401,6 +415,8 @@ int main()
     if (!test_reject_out_of_range_numbers())
         return 1;
     if (!test_reject_invalid_booleans_and_log_levels())
+        return 1;
+    if (!test_plugin_watch_config())
         return 1;
     if (!test_reject_path_traversal_and_absolute_paths())
         return 1;

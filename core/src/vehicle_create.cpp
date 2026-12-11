@@ -2,6 +2,7 @@
 
 #include <bit>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace vise::core {
@@ -45,11 +46,16 @@ void fill_request(VehicleCreateRequest& r, uint64_t model, float x, float y, flo
 bool resolve_vehicle_create(const VehicleCreateHook& hook, uint64_t image_base,
                             uint32_t image_size, VehicleCreateGame& out) noexcept
 {
-    if (hook.submit == 0u || hook.submit >= image_size)
+    if (image_base == 0u || hook.submit == 0u || hook.submit >= image_size)
+        return false;
+    if (hook.submit > std::numeric_limits<uint64_t>::max() - image_base)
+        return false;
+    const uint64_t address = image_base + hook.submit;
+    if (address > std::numeric_limits<uintptr_t>::max())
         return false;
     VehicleCreateGame game{};
     game.submit = reinterpret_cast<uint32_t (*)(VehicleCreateRequest*, const void*, int32_t*)>(
-        static_cast<uintptr_t>(image_base + hook.submit));
+        static_cast<uintptr_t>(address));
     out = game;
     return true;
 }

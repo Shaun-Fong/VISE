@@ -20,8 +20,10 @@ Each export lazily initializes System32 `xinput1_4.dll` via `InitOnceExecuteOnce
 
 ## `DllMain` safety and `vise_core.dll` bootstrap
 
-- On `DLL_PROCESS_ATTACH`, `DllMain` only stores the module handle, calls `DisableThreadLibraryCalls`, and starts a bootstrap thread with `CreateThread`. It never loads modules, touches CRT locks, or loads plugins inside `DllMain`.
+- On `DLL_PROCESS_ATTACH`, `DllMain` only stores the module handle, calls `DisableThreadLibraryCalls`, takes a reference to the proxy for the bootstrap thread (`GetModuleHandleExW`), and starts that thread with `CreateThread`. It never loads modules, touches CRT locks, or loads plugins inside `DllMain`.
+- The bootstrap thread releases its reference with `FreeLibraryAndExitThread` once `vise_core_bootstrap` has returned. A host that calls `FreeLibrary` on the proxy during boot therefore does not unmap it: the boot finishes first, then the proxy unloads and leaves the running core loaded.
 - The bootstrap thread resolves the adapter's directory via `GetModuleFileNameW`, loads `<adapter_dir>\vise_core.dll` with `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`, and calls `vise_core_bootstrap(adapter_dir)`.
 - On `DLL_PROCESS_DETACH`:
   - When `lpvReserved != nullptr` (process termination), the proxy exits immediately without waiting on threads or calling `FreeLibrary` under the loader lock.
   - When `lpvReserved == nullptr` (explicit `FreeLibrary`, such as in tests), callers should invoke `vise_core_shutdown()` before unloading `xinput1_4.dll` so `vise_core`'s worker thread unloads plugins and joins outside the loader lock. Once `vise_core` reports `VISE_CORE_STOPPED`, the proxy frees `vise_core.dll` and System32 `xinput1_4.dll`.
+- Once the core has matched a game image it pins itself, so `vise_core.dll` stays mapped until the process exits even after `vise_core_shutdown()` and `FreeLibrary`: game threads can still be returning through its hooks. `vise_core_bootstrap()` can start it again.

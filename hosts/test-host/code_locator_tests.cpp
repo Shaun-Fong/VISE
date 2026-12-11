@@ -11,6 +11,7 @@
 #include <vise/text_labels.hpp>
 #include <vise/text_messages.hpp>
 #include <vise/outfit_collections.hpp>
+#include <vise/timecycle_vars.hpp>
 #include <vise/vehicle_create.hpp>
 
 #include <cstddef>
@@ -381,6 +382,7 @@ bool test_profile_locators_find_their_layout()
     CHECK(loaded.profile.text_messages.has_value());
     CHECK(loaded.profile.outfit_collections.has_value());
     CHECK(loaded.profile.vehicle_create.has_value());
+    CHECK(loaded.profile.timecycle_vars.has_value());
     CHECK(loaded.profile.objective_text.has_value());
     const std::span<const LocatorStep> context_locator = loaded.profile.script_context->locate;
     const std::span<const LocatorStep> hint_locator = loaded.profile.hud_hint->locate;
@@ -389,6 +391,7 @@ bool test_profile_locators_find_their_layout()
     const std::span<const LocatorStep> messages_locator = loaded.profile.text_messages->locate;
     const std::span<const LocatorStep> outfits_locator = loaded.profile.outfit_collections->locate;
     const std::span<const LocatorStep> vehicles_locator = loaded.profile.vehicle_create->locate;
+    const std::span<const LocatorStep> timecycle_locator = loaded.profile.timecycle_vars->locate;
     const std::span<const LocatorStep> objective_locator = loaded.profile.objective_text->locate;
     CHECK(check_locator(context_locator).empty());
     CHECK(check_locator(hint_locator).empty());
@@ -397,11 +400,12 @@ bool test_profile_locators_find_their_layout()
     CHECK(check_locator(messages_locator).empty());
     CHECK(check_locator(outfits_locator).empty());
     CHECK(check_locator(vehicles_locator).empty());
+    CHECK(check_locator(timecycle_locator).empty());
     CHECK(check_locator(objective_locator).empty());
 
     for (const auto locator : {context_locator, hint_locator, text_locator, labels_locator,
                                messages_locator, outfits_locator, vehicles_locator,
-                               objective_locator}) {
+                               timecycle_locator, objective_locator}) {
         Image image(0x80000u, 0x1000u, 0x60000u);
         const auto placed = lay_out(locator, image, 0x2000u, 0x70000u);
         const auto result = locate_code(locator, image.view());
@@ -529,6 +533,25 @@ bool test_profile_locators_find_their_layout()
     CHECK(vehicles_hook.submit == vehicles_placed.find("submit")->second);
     CHECK(!vehicle_create_from_located(partial, vehicles_hook));
     CHECK(!vehicle_create_from_located(failed, vehicles_hook));
+
+    // The timecycle result fills TimecycleVarsHook, the moved bytes from the
+    // update pattern.
+    Image timecycle_image(0x80000u, 0x1000u, 0x60000u);
+    const auto timecycle_placed = lay_out(timecycle_locator, timecycle_image, 0x2000u, 0x70000u);
+    const auto timecycle_located = locate_code(timecycle_locator, timecycle_image.view());
+    TimecycleVarsHook timecycle_hook{};
+    CHECK(timecycle_vars_from_located(timecycle_located, *loaded.profile.timecycle_vars,
+                                      timecycle_hook));
+    CHECK(timecycle_hook.update == timecycle_placed.find("update")->second);
+    CHECK(timecycle_hook.frame == timecycle_placed.find("frame_owner")->second + 0x2480u);
+    CHECK(timecycle_hook.frame == timecycle_placed.find("frame")->second);
+    CHECK(timecycle_hook.names == timecycle_placed.find("names")->second);
+    CHECK(timecycle_hook.name_count == timecycle_placed.find("name_count")->second);
+    CHECK(timecycle_hook.update_move_len == 6u);
+    CHECK((timecycle_hook.update_prologue ==
+           std::vector<uint8_t>{0x41, 0x57, 0x41, 0x56, 0x41, 0x54}));
+    CHECK(!timecycle_vars_from_located(partial, *loaded.profile.timecycle_vars, timecycle_hook));
+    CHECK(!timecycle_vars_from_located(failed, *loaded.profile.timecycle_vars, timecycle_hook));
 
     Image objective_image(0x80000u, 0x1000u, 0x60000u);
     const auto objective_placed = lay_out(objective_locator, objective_image, 0x2000u, 0x70000u);

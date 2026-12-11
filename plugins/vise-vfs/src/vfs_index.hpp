@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <mutex>
 #include <set>
 #include <shared_mutex>
@@ -57,19 +58,35 @@ inline bool has_parent_traversal_segment(std::string_view sv) noexcept {
 
 inline bool is_path_within_root(const std::filesystem::path& candidate,
                                 const std::filesystem::path& canonical_root) {
+    if (canonical_root.empty()) {
+        return false;
+    }
     std::error_code ec;
     const std::filesystem::path canon_cand = std::filesystem::weakly_canonical(candidate, ec);
     if (ec) {
         return false;
     }
     auto root_it = canonical_root.begin();
+    auto root_end = canonical_root.end();
+    if (root_it != root_end) {
+        auto last = root_end;
+        --last;
+        if (last != root_it && last->empty()) {
+            root_end = last;
+        }
+    }
     auto cand_it = canon_cand.begin();
-    for (; root_it != canonical_root.end(); ++root_it, ++cand_it) {
+    for (; root_it != root_end; ++root_it, ++cand_it) {
         if (cand_it == canon_cand.end() || *cand_it != *root_it) {
             return false;
         }
     }
     return true;
+}
+
+inline void add_bytes_saturating(std::uintmax_t& total, std::uintmax_t delta) noexcept {
+    constexpr auto kMax = std::numeric_limits<std::uintmax_t>::max();
+    total = (delta > kMax - total) ? kMax : (total + delta);
 }
 
 } // namespace vfs_detail
@@ -270,7 +287,11 @@ inline bool is_rpf_extension(std::string_view vfs_key) noexcept {
     if (vfs_key.size() < 4u) {
         return false;
     }
-    return vfs_key.substr(vfs_key.size() - 4u) == ".rpf";
+    const std::size_t n = vfs_key.size();
+    return vfs_key[n - 4u] == '.' &&
+           vfs_detail::to_lower_ascii_char(vfs_key[n - 3u]) == 'r' &&
+           vfs_detail::to_lower_ascii_char(vfs_key[n - 2u]) == 'p' &&
+           vfs_detail::to_lower_ascii_char(vfs_key[n - 1u]) == 'f';
 }
 
 class VfsIndex {
@@ -309,6 +330,13 @@ public:
                    std::size_t max_files = 65536u,
                    bool allow_rpf_overrides = true) {
         ScanStats stats{};
+        struct ScannedFile {
+            std::string key;
+            std::string mount;
+            std::string utf8_local;
+            std::uintmax_t file_size = 0u;
+        };
+        std::vector<ScannedFile> candidates;
         std::unordered_map<std::string, std::string> next_map;
         std::set<std::string> mount_set;
 
@@ -361,7 +389,7 @@ public:
             }
 
             if (entry.is_regular_file(entry_ec) && !entry_ec) {
-                if (next_map.size() >= max_files) {
+                if (candidates.size() >= max_files) {
                     stats.hit_file_limit = true;
                     break;
                 }
@@ -412,20 +440,37 @@ public:
 
                 std::error_code size_ec;
                 const auto fsize = entry.file_size(size_ec);
-                if (!size_ec) {
-                    stats.total_bytes += fsize;
-                }
+                const std::uintmax_t valid_size = size_ec ? 0u : fsize;
 
-                next_map.emplace(std::move(key), std::move(utf8_local));
-                if (!mount.empty()) {
-                    mount_set.insert(std::move(mount));
-                }
+                candidates.push_back(ScannedFile{
+                    std::move(key),
+                    std::move(mount),
+                    std::move(utf8_local),
+                    valid_size,
+                });
             }
 
             it.increment(ec);
             if (ec) {
                 ec.clear();
                 break;
+            }
+        }
+
+        // Deterministic ordering when case-sensitive filesystems contain colliding keys.
+        std::sort(candidates.begin(), candidates.end(),
+                  [](const ScannedFile& a, const ScannedFile& b) {
+                      return a.utf8_local < b.utf8_local;
+                  });
+
+        for (auto& c : candidates) {
+            const auto [it_ins, inserted] = next_map.emplace(std::move(c.key), std::move(c.utf8_local));
+            (void)it_ins;
+            if (inserted) {
+                vfs_detail::add_bytes_saturating(stats.total_bytes, c.file_size);
+                if (!c.mount.empty()) {
+                    mount_set.insert(std::move(c.mount));
+                }
             }
         }
 
@@ -455,10 +500,22 @@ public:
             vfs_detail::has_parent_traversal_segment(local_utf8_path)) {
             return false;
         }
+        std::string mount;
+        const std::size_t colon = key.find(':');
+        if (colon != std::string::npos) {
+            mount = key.substr(0u, colon);
+        }
         std::unique_lock lock(mutex_);
         overrides_[std::move(key)] = std::move(local_utf8_path);
         has_overrides_.store(true, std::memory_order_release);
         last_stats_.file_count = overrides_.size();
+        if (!mount.empty() &&
+            std::find(last_stats_.mounts.begin(), last_stats_.mounts.end(), mount) ==
+                last_stats_.mounts.end()) {
+            last_stats_.mounts.push_back(std::move(mount));
+            std::sort(last_stats_.mounts.begin(), last_stats_.mounts.end());
+            last_stats_.mount_count = last_stats_.mounts.size();
+        }
         return true;
     }
 
@@ -497,7 +554,8 @@ public:
     // Resolves `vfs_path` into `out_local_path`. Returns true if redirected.
     [[nodiscard]] bool resolve(std::string_view vfs_path,
                                std::string& out_local_path) const {
-        if (!enabled_.load(std::memory_order_acquire)) {
+        if (!enabled_.load(std::memory_order_acquire) ||
+            !has_overrides_.load(std::memory_order_acquire)) {
             return false;
         }
         thread_local std::string scratch_key;

@@ -199,6 +199,10 @@ bool test_not_set_up()
     push_call(ctx, 1, "x");
     CHECK(interaction_text_native(&native, ctx) == VISE_ERR_INTERNAL);
     CHECK(interaction_text_native(nullptr, ctx) == VISE_ERR_INTERNAL);
+    InteractionTextNative missing_lock{};
+    make_native(missing_lock);
+    missing_lock.game.native_lock = nullptr;
+    CHECK(interaction_text_native(&missing_lock, ctx) == VISE_ERR_INTERNAL);
     CHECK(g_fake.calls.empty());
     return true;
 }
@@ -227,6 +231,32 @@ bool test_fault_unlocks_and_disables()
     return true;
 }
 
+bool test_invalid_utf8_refused()
+{
+    reset_fake();
+    InteractionTextNative native;
+    make_native(native);
+    const auto bad = [&](const char* text) {
+        g_fake.calls.clear();
+        NativeCallContext ctx;
+        push_call(ctx, 1, text);
+        return interaction_text_native(&native, ctx) == VISE_ERR_INVALID_ARG &&
+               g_fake.calls.empty();
+    };
+    CHECK(bad("\x80"));
+    CHECK(bad("\xC0\xAF"));
+    CHECK(bad("\xC2\x80"));
+    CHECK(bad("\xED\xA0\x80"));
+    CHECK(bad("\xF4\x90\x80\x80"));
+    CHECK(bad("cut\xE2\x9C"));
+
+    NativeCallContext ok;
+    push_call(ok, 1, "CAF\xC3\x89 \xE2\x9C\x93 \xF0\x9F\x9A\x97");
+    CHECK(interaction_text_native(&native, ok) == VISE_OK);
+    CHECK(g_fake.text == "CAF\xC3\x89 \xE2\x9C\x93 \xF0\x9F\x9A\x97");
+    return true;
+}
+
 bool test_resolve()
 {
     InteractionTextHook hook{};
@@ -248,6 +278,10 @@ bool test_resolve()
     hook.lock = 0u;
     CHECK(!resolve_interaction_text(hook, 0x140000000ull, 0x1000u, untouched));
     CHECK(untouched.lock == nullptr);
+    hook.lock = 0x200u;
+    CHECK(!resolve_interaction_text(hook, 0ull, 0x1000u, untouched));
+    CHECK(!resolve_interaction_text(hook, 0x140000000ull, 0u, untouched));
+    CHECK(!resolve_interaction_text(hook, ~uint64_t{0u} - 0x100u, 0x1000u, untouched));
     return true;
 }
 
@@ -266,6 +300,7 @@ int main()
         {"wrong_thread", test_wrong_thread},
         {"not_set_up", test_not_set_up},
         {"fault_unlocks_and_disables", test_fault_unlocks_and_disables},
+        {"invalid_utf8_refused", test_invalid_utf8_refused},
         {"resolve", test_resolve},
     };
     int failed = 0;

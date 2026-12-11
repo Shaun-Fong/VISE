@@ -105,6 +105,12 @@ public:
     const char* keep(std::string_view words) noexcept;
     // Bytes used, NULs included.
     std::size_t used() const noexcept { return used_; }
+    // Reclaims newly appended bytes when a set fails before publishing to the game.
+    void rewind(std::size_t to) noexcept
+    {
+        if (to < used_)
+            used_ = to;
+    }
 
 private:
     char* store_ = nullptr; // text_label_store_cap bytes; retained on Windows for DLL-unload safety

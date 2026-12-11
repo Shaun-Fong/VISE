@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -242,6 +243,14 @@ bool test_resolve()
     CHECK(untouched.request == nullptr);
     hook.request = 0u;
     CHECK(!resolve_outfit_collections(hook, 0x140000000ull, 0x1000u, untouched));
+    CHECK(untouched.request == nullptr);
+
+    // Reject null image_base and 64-bit address wraparound.
+    hook.request = 0x400u;
+    CHECK(!resolve_outfit_collections(hook, 0ull, 0x1000u, untouched));
+    CHECK(untouched.request == nullptr);
+    CHECK(!resolve_outfit_collections(
+        hook, std::numeric_limits<uint64_t>::max() - 0x100ull, 0x1000u, untouched));
     CHECK(untouched.request == nullptr);
     return true;
 }

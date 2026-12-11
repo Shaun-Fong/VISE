@@ -22,7 +22,7 @@
 #  include <imgui.h>
 #endif
 
-#include "../offline_plugin.hpp"
+#include <vise/offline_plugin.hpp>
 #include "dx12_overlay_test_config.hpp"
 
 #include <cstdint>
@@ -317,6 +317,16 @@ struct PluginTestState {
     float font_w_big = 0.0f;
     float font_h_big = 0.0f;
     bool font_drew = false;
+    uint32_t canvas_id = 0u;
+    bool canvas_updated = false;
+    bool canvas_drew_frame1 = false;
+    bool canvas_drew_frame2 = false;
+    bool canvas_destroyed = false;
+    bool canvas_bounds_rejected = false;
+    float viewport_w_frame1 = 0.0f;
+    float viewport_h_frame1 = 0.0f;
+    float viewport_w_frame2 = 0.0f;
+    float viewport_h_frame2 = 0.0f;
 };
 
 void log_sink(void* ctx, vise_log_level_t, vise_str_view_t message) noexcept
@@ -511,6 +521,38 @@ int run()
             overlay.draw_text_ex(8.0f, 80.0f, "Font", 1.0f, 1.0f, 1.0f, 1.0f, state.font_id);
             state.font_drew = true;
         }
+        // Live RGBA8 canvas + clip rect + rect outline + viewport_size smoke test
+        float vw = 0.0f;
+        float vh = 0.0f;
+        overlay.get_viewport_size(&vw, &vh);
+        if (state.cpp_render_callbacks == 1u) {
+            state.viewport_w_frame1 = vw;
+            state.viewport_h_frame1 = vh;
+            state.canvas_bounds_rejected =
+                overlay.create_canvas(0u, 32u) == 0u &&
+                overlay.create_canvas(2048u, 32u) == 0u;
+            state.canvas_id = overlay.create_canvas(32u, 32u);
+            std::vector<uint8_t> pixels(32u * 32u * 4u, 0xCCu);
+            state.canvas_updated = state.canvas_id != 0u &&
+                overlay.update_canvas(state.canvas_id, pixels.data(), pixels.size(), 0u);
+            overlay.push_clip_rect(10.0f, 10.0f, 120.0f, 120.0f);
+            overlay.draw_rect_outline(10.0f, 10.0f, 120.0f, 120.0f, 1.0f, 0.2f, 0.6f, 1.0f, 6.0f, 2.0f);
+            state.canvas_drew_frame1 =
+                overlay.draw_canvas(state.canvas_id, 16.0f, 16.0f, 64.0f, 64.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+            overlay.pop_clip_rect();
+        } else if (state.cpp_render_callbacks == 2u) {
+            state.viewport_w_frame2 = vw;
+            state.viewport_h_frame2 = vh;
+            std::vector<uint8_t> pixels(32u * 32u * 4u, 0x55u);
+            (void)overlay.update_canvas(state.canvas_id, pixels.data(), pixels.size(), 32u * 4u);
+            state.canvas_drew_frame2 =
+                overlay.draw_canvas(state.canvas_id, 20.0f, 20.0f, 80.0f, 80.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+        } else if (state.cpp_render_callbacks == 3u && state.canvas_id != 0u) {
+            overlay.destroy_canvas(state.canvas_id);
+            state.canvas_destroyed =
+                !overlay.draw_canvas(state.canvas_id, 20.0f, 20.0f, 80.0f, 80.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+            state.canvas_id = 0u;
+        }
     });
 
     // Install via probe_dx12_vtables auto-discovery (does not receive swap_chain
@@ -608,6 +650,12 @@ int run()
                          state.font_push_frame1);
             return fail("custom font load, dedupe, or rejection failed on frame 1");
         }
+        if (!state.canvas_bounds_rejected || state.canvas_id == 0u || !state.canvas_updated ||
+            !state.canvas_drew_frame1 ||
+            state.viewport_w_frame1 != static_cast<float>(kInitialWidth) ||
+            state.viewport_h_frame1 != static_cast<float>(kInitialHeight)) {
+            return fail("live canvas creation/update/draw or viewport_size failed on frame 1");
+        }
     }
     {
         std::error_code ec;
@@ -652,6 +700,11 @@ int run()
                          state.font_w_big, state.font_h_big, state.font_drew ? 1 : 0);
             return fail("custom font was not ready on frame 2");
         }
+        if (!state.canvas_drew_frame2 ||
+            state.viewport_w_frame2 != static_cast<float>(kInitialWidth) ||
+            state.viewport_h_frame2 != static_cast<float>(kInitialHeight)) {
+            return fail("live canvas or viewport_size failed on post-resize frame 2");
+        }
     }
 
     // Press VK_F2 to hide overlay; verify Present while hidden does not render.
@@ -680,8 +733,9 @@ int run()
         const Dx12ImGuiStats s = overlay.stats();
         if (s.frames_rendered != 3u || FAILED(s.last_hr) ||
             state.c_render_callbacks != 3u || state.cpp_render_callbacks != 3u ||
-            state.observed_offline_ui != 3u || state.frame_logs != 3u) {
-            return fail("unexpected counts after visible ImGui frame 3");
+            state.observed_offline_ui != 3u || state.frame_logs != 3u ||
+            !state.canvas_destroyed) {
+            return fail("unexpected counts or canvas destroy state after visible ImGui frame 3");
         }
     }
 

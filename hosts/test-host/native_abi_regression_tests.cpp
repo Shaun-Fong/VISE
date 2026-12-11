@@ -53,6 +53,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -626,26 +627,26 @@ bool test_pdata_hash_extraction_edge_cases()
     CHECK(!extract_gta6_native_hash_from_stub(std::span<const uint8_t>{}, 0u, 0u, out));
     CHECK(!extract_gta6_native_hash_from_stub(small_buf, 64u, 0u, out));
 
-    // Exact cmp window boundary: offset 28 (28+4=32) succeeds, offset 29 (29+4=33) fails.
+    // Exact cmp window boundary: offset 60 (60+4=64) succeeds, offset 61 (61+4=65) fails.
     {
         std::vector<uint8_t> img(256u, 0x90u);
         constexpr uint64_t kHash = 0x1111AAAA2222BBBBULL;
-        // Place cmp at offset 28, js short +10 at offset 32 (next IP = 34, target = 44).
-        img[28] = 0x83u;
-        img[29] = 0x79u;
-        img[30] = 0x10u;
-        img[31] = 0x00u;
-        img[32] = 0x78u;
-        img[33] = 0x0Au;
-        img[44] = 0x48u;
-        img[45] = 0xB8u;
-        write_le_bytes<uint64_t>(img, 46u, kHash);
+        // Place cmp at offset 60, js short +10 at offset 64 (next IP = 66, target = 76).
+        img[60] = 0x83u;
+        img[61] = 0x79u;
+        img[62] = 0x10u;
+        img[63] = 0x00u;
+        img[64] = 0x78u;
+        img[65] = 0x0Au;
+        img[76] = 0x48u;
+        img[77] = 0xB8u;
+        write_le_bytes<uint64_t>(img, 78u, kHash);
 
         out = 0u;
         CHECK(extract_gta6_native_hash_from_stub(img, 0u, 0u, out));
         CHECK(out == kHash);
 
-        // Shift by +1 byte so cmp starts at offset 29 -> exceeds 32-byte prologue scan limit.
+        // Shift by +1 byte so cmp starts at offset 61 -> exceeds 64-byte prologue scan limit.
         std::vector<uint8_t> shifted(256u, 0x90u);
         std::memcpy(shifted.data() + 1u, img.data(), 100u);
         out = 0u;
@@ -679,6 +680,33 @@ bool test_pdata_hash_extraction_edge_cases()
         write_le_bytes<uint64_t>(img, 36u, kHash);
         out = 0u;
         CHECK(!extract_gta6_native_hash_from_stub(img, 0u, 0u, out));
+    }
+
+    // A handler that saves XMM registers before the check (the sprite draw natives,
+    // GRAPHICS::_DRAW_SCRIPT_SPRITE_WITH_UV among them): push rsi; push rdi;
+    // sub rsp, 0xB8; three vmovaps saves; then cmp at offset 36, mov rdi, rcx and a
+    // js near at offset 43 whose 6 bytes end at 49, past the old 48-byte limit.
+    {
+        std::vector<uint8_t> img(512u, 0x90u);
+        constexpr uint64_t kHash = 0x9F47B86CD5A28148ULL;
+        const std::array<uint8_t, 49> prologue{
+            0x56u, 0x57u, 0x48u, 0x81u, 0xECu, 0xB8u, 0x00u, 0x00u, 0x00u,
+            0xC5u, 0x78u, 0x29u, 0x84u, 0x24u, 0xA0u, 0x00u, 0x00u, 0x00u,
+            0xC5u, 0xF8u, 0x29u, 0xBCu, 0x24u, 0x90u, 0x00u, 0x00u, 0x00u,
+            0xC5u, 0xF8u, 0x29u, 0xB4u, 0x24u, 0x80u, 0x00u, 0x00u, 0x00u,
+            0x83u, 0x79u, 0x10u, 0x00u,                   // cmp dword ptr [rcx+10h], 0
+            0x48u, 0x89u, 0xCFu,                          // mov rdi, rcx
+            0x0Fu, 0x88u, 0xC4u, 0x00u, 0x00u, 0x00u,     // js +0xC4 -> 49 + 196 = 245
+        };
+        std::memcpy(img.data(), prologue.data(), prologue.size());
+        img[245] = 0x48u;
+        img[246] = 0xB9u;
+        write_le_bytes<uint64_t>(img, 247u, kHash);
+        out = 0u;
+        CHECK(extract_gta6_native_hash_from_stub(img, 0u, kHash, out));
+        CHECK(out == kHash);
+        // Still exact: another expected hash is not matched.
+        CHECK(!extract_gta6_native_hash_from_stub(img, 0u, kHash + 1u, out));
     }
 
     // Truncated `js near` (0F 88) at end of buffer must not OOB-read.
@@ -1730,6 +1758,299 @@ bool test_multi_arg_boundaries_and_rejection()
     return run_inside_script_tick(registry, body);
 }
 
+
+// -----------------------------------------------------------------------------
+// 11. sdk/include/vise.hpp C++20 hardening, overflow, null-view & vtable tests
+// -----------------------------------------------------------------------------
+
+bool test_sdk_vise_hpp_hardening()
+{
+    // Type-trait and layout invariants (backwards-compatible aggregate/POD guarantees).
+    static_assert(std::is_trivially_copyable_v<vise::NativeHandle>);
+    static_assert(std::is_aggregate_v<vise::NativeHandle>);
+    static_assert(sizeof(vise::NativeHandle) == 16u);
+    static_assert(std::is_trivially_copyable_v<vise::Vec3>);
+    static_assert(std::is_aggregate_v<vise::Vec3>);
+    static_assert(sizeof(vise::Vec3) == 12u);
+    static_assert(std::is_trivially_copyable_v<vise::Host>);
+
+    // Constexpr evaluation of NativeHandle, NativeCall, view(), fill_info(), and Host.
+    constexpr vise::NativeHandle h_empty{};
+    constexpr vise::NativeHandle h_a{0x1122334455667788ULL, 0x99AABBCCDDEEFF00ULL};
+    constexpr vise::NativeHandle h_b{0x1122334455667788ULL, 0x99AABBCCDDEEFF00ULL};
+    static_assert(!h_empty.valid());
+    static_assert(h_a.valid());
+    static_assert(h_a == h_b);
+    static_assert(h_a != h_empty);
+
+    constexpr vise::Host default_host{};
+    static_assert(!static_cast<bool>(default_host));
+    static_assert(default_host.get() == nullptr);
+
+    constexpr auto constexpr_roundtrip = []() constexpr noexcept -> bool {
+        vise::NativeCall nc{};
+        if (!nc.push_i64(-42) || !nc.push_u32(0xDEADBEEFu) || !nc.push_f32(-0.0f))
+            return false;
+        nc.ctx.return_count = 4u;
+        nc.ctx.returns[0] = static_cast<uint64_t>(int64_t{-1234567890123LL});
+        nc.ctx.returns[1] = 0xFFFFFFFF00000000ULL; // lower 32 bits == 0 -> bool false
+        nc.ctx.returns[2] = 0x1122334455667788ULL;
+        nc.ctx.returns[3] = 0x99AABBCCDDEEFF00ULL;
+        if (nc.return_i64(0u) != -1234567890123LL)
+            return false;
+        if (nc.return_u32(1u) != 0u || nc.return_bool(1u))
+            return false;
+        const auto h = nc.return_handle(2u);
+        return h.lo == 0x1122334455667788ULL && h.hi == 0x99AABBCCDDEEFF00ULL;
+    };
+    static_assert(constexpr_roundtrip());
+
+    // 1. NativeCall::return_handle / return_vec3 uint32_t wrap-around overflow protection.
+    {
+        vise::NativeCall call{};
+        call.ctx.return_count = 4u;
+        call.ctx.returns[0] = 0x1111222233334444ULL;
+        call.ctx.returns[1] = 0x5555666677778888ULL;
+        call.ctx.returns[2] = static_cast<uint64_t>(std::bit_cast<uint32_t>(1.5f)) |
+                              (static_cast<uint64_t>(std::bit_cast<uint32_t>(-2.5f)) << 32u);
+        call.ctx.returns[3] = static_cast<uint64_t>(std::bit_cast<uint32_t>(3.25f));
+
+        // Valid indices.
+        const auto h0 = call.return_handle(0u);
+        CHECK(h0.lo == 0x1111222233334444ULL && h0.hi == 0x5555666677778888ULL);
+        const auto v2 = call.return_vec3(2u);
+        CHECK(v2.x == 1.5f && v2.y == -2.5f && v2.z == 3.25f);
+
+        // Overflow / OOB indices must return empty defaults without OOB reads.
+        constexpr uint32_t u32_max = std::numeric_limits<uint32_t>::max();
+        for (uint32_t bad_idx : std::array<uint32_t, 5>{3u, 4u, 100u, u32_max - 1u, u32_max}) {
+            const auto bh = call.return_handle(bad_idx);
+            CHECK(!bh.valid() && bh.lo == 0u && bh.hi == 0u);
+            const auto bv = call.return_vec3(bad_idx);
+            CHECK(bv.x == 0.0f && bv.y == 0.0f && bv.z == 0.0f);
+        }
+
+        // return_count == 0 or 1 cannot hold a 2-slot handle or vec3, even at index 0 or UINT32_MAX.
+        for (uint32_t small_rc : std::array<uint32_t, 2>{0u, 1u}) {
+            call.ctx.return_count = small_rc;
+            for (uint32_t idx : std::array<uint32_t, 3>{0u, 1u, u32_max}) {
+                CHECK(!call.return_handle(idx).valid());
+                const auto bv = call.return_vec3(idx);
+                CHECK(bv.x == 0.0f && bv.y == 0.0f && bv.z == 0.0f);
+            }
+        }
+
+        // Corrupted return_count > VISE_NATIVE_MAX_RETURNS (including UINT32_MAX) must still clamp safely.
+        for (uint32_t huge_rc : std::array<uint32_t, 3>{5u, 1024u, u32_max}) {
+            call.ctx.return_count = huge_rc;
+            CHECK(call.return_handle(2u).valid());
+            CHECK(!call.return_handle(3u).valid());
+            CHECK(!call.return_handle(u32_max).valid());
+            const auto bv = call.return_vec3(u32_max);
+            CHECK(bv.x == 0.0f && bv.y == 0.0f && bv.z == 0.0f);
+            CHECK(call.return_u64(4u) == 0u);
+            CHECK(call.return_u64(u32_max) == 0u);
+            CHECK(call.return_i64(u32_max) == 0);
+            CHECK(call.return_u32(u32_max) == 0u);
+        }
+    }
+
+    // 2. NativeCall::push_handle / push_vec3 uint32_t wrap-around overflow protection.
+    {
+        constexpr uint32_t u32_max = std::numeric_limits<uint32_t>::max();
+        for (uint32_t bad_ac : std::array<uint32_t, 4>{
+                 VISE_NATIVE_MAX_ARGS - 1u, VISE_NATIVE_MAX_ARGS, u32_max - 1u, u32_max}) {
+            vise::NativeCall call{};
+            call.ctx.arg_count = bad_ac;
+            CHECK(!call.push_handle({1u, 2u}));
+            CHECK(call.ctx.arg_count == bad_ac);
+            CHECK(!call.push_vec3({1.0f, 2.0f, 3.0f}));
+            CHECK(call.ctx.arg_count == bad_ac);
+        }
+
+        // Exact boundary: arg_count == VISE_NATIVE_MAX_ARGS - 2 succeeds once, then rejects.
+        vise::NativeCall exact{};
+        exact.ctx.arg_count = VISE_NATIVE_MAX_ARGS - 2u;
+        CHECK(exact.push_handle({0xAAu, 0xBBu}));
+        CHECK(exact.ctx.arg_count == VISE_NATIVE_MAX_ARGS);
+        CHECK(exact.ctx.args[VISE_NATIVE_MAX_ARGS - 2u] == 0xAAu);
+        CHECK(exact.ctx.args[VISE_NATIVE_MAX_ARGS - 1u] == 0xBBu);
+        CHECK(!exact.push_u64(0u));
+        CHECK(!exact.push_handle({1u, 2u}));
+        CHECK(!exact.push_vec3({1.0f, 2.0f, 3.0f}));
+    }
+
+    // 3. vise::view() null-data safety and fill_info() null guard.
+    {
+        const vise_str_view_t null_empty{nullptr, 0u};
+        const auto sv_null_empty = vise::view(null_empty);
+        CHECK(sv_null_empty.empty() && sv_null_empty.data() == nullptr && sv_null_empty.size() == 0u);
+
+        // Corrupted C view with nullptr + non-zero len must NOT produce a non-empty null-data string_view.
+        const vise_str_view_t null_nonzero{nullptr, 42u};
+        const auto sv_null_nonzero = vise::view(null_nonzero);
+        CHECK(sv_null_nonzero.empty() && sv_null_nonzero.data() == nullptr &&
+              sv_null_nonzero.size() == 0u);
+
+        const vise_str_view_t literal_empty{"", 0u};
+        const auto sv_lit_empty = vise::view(literal_empty);
+        CHECK(sv_lit_empty.empty() && sv_lit_empty.data() != nullptr);
+
+        const vise_str_view_t hello{"hello", 5u};
+        CHECK(vise::view(hello) == "hello");
+
+        const vise_str_view_t from_default = vise::view(std::string_view{});
+        CHECK(from_default.data == nullptr && from_default.len == 0u);
+
+        CHECK(vise::fill_info(nullptr, "a", "b", "c") == VISE_ERR_INVALID_ARG);
+        vise_plugin_info_v1 info{};
+        CHECK(vise::fill_info(&info, "plugin", "1.2.3", "author") == VISE_OK);
+        CHECK(info.size == sizeof(info));
+        CHECK(info.abi_major == VISE_ABI_MAJOR);
+        CHECK(info.abi_minor == VISE_ABI_MINOR);
+        CHECK(vise::view(info.name) == "plugin");
+        CHECK(vise::view(info.version) == "1.2.3");
+        CHECK(vise::view(info.author) == "author");
+    }
+
+    // 4. vise::Host null-host, null-out-pointer, and copy/move/self-move semantics.
+    {
+        vise::Host empty{};
+        CHECK(!static_cast<bool>(empty));
+        CHECK(empty.check() == VISE_ERR_INVALID_ARG);
+        empty.log(VISE_LOG_INFO, "ignored");
+        int32_t present = 99;
+        CHECK(empty.query_capability("natives", &present) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(!empty.has_capability("natives"));
+        CHECK(!empty.has_natives());
+        vise_handle_t h{};
+        CHECK(empty.register_tick(nullptr, nullptr, &h) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(empty.unregister_tick(h) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(empty.register_ui("tab", nullptr, nullptr, &h) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(empty.unregister_ui(h) == VISE_ERR_NOT_SUPPORTED);
+        vise::NativeCall nc{};
+        CHECK(empty.invoke_native(1u, nc) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(empty.invoke_native(1u, nullptr) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(empty.invoke_interface(1u, 0u, nc) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(empty.invoke_interface(1u, 0u, nullptr) == VISE_ERR_NOT_SUPPORTED);
+        uint64_t hash = 0u;
+        CHECK(empty.resolve_native_name("FOO", &hash) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(empty.resolve_native_name("FOO", nullptr) == VISE_ERR_NOT_SUPPORTED);
+
+        // Mock full-size host verifying null out/ctx pointers are rejected BEFORE invoking callbacks.
+        struct MockState {
+            uint32_t calls = 0u;
+        } state{};
+
+        vise_host_api_v1 full{};
+        full.size = sizeof(full);
+        full.abi_major = VISE_ABI_MAJOR;
+        full.abi_minor = VISE_ABI_MINOR;
+        full.ctx = &state;
+        full.query_capability = [](void* ctx, vise_str_view_t, int32_t* out) -> vise_status_t {
+            ++static_cast<MockState*>(ctx)->calls;
+            *out = 1;
+            return VISE_OK;
+        };
+        full.invoke_native = [](void* ctx, uint64_t, vise_native_ctx_v1*) -> vise_status_t {
+            ++static_cast<MockState*>(ctx)->calls;
+            return VISE_OK;
+        };
+        full.invoke_interface = [](void* ctx, uint32_t, uint32_t,
+                                   vise_native_ctx_v1*) -> vise_status_t {
+            ++static_cast<MockState*>(ctx)->calls;
+            return VISE_OK;
+        };
+        full.resolve_native_name = [](void* ctx, vise_str_view_t, uint64_t* out) -> vise_status_t {
+            ++static_cast<MockState*>(ctx)->calls;
+            *out = 0x1234u;
+            return VISE_OK;
+        };
+
+        vise::Host host(&full);
+        CHECK(static_cast<bool>(host));
+        CHECK(host.check() == VISE_OK);
+        CHECK(host.query_capability("natives", nullptr) == VISE_ERR_INVALID_ARG);
+        CHECK(host.invoke_native(1u, nullptr) == VISE_ERR_INVALID_ARG);
+        CHECK(host.invoke_interface(1u, 0u, nullptr) == VISE_ERR_INVALID_ARG);
+        CHECK(host.resolve_native_name("FOO", nullptr) == VISE_ERR_INVALID_ARG);
+        CHECK(state.calls == 0u);
+
+        // Copy, move, and self-move assignment.
+        vise::Host copied = host;
+        CHECK(copied.get() == &full);
+        vise::Host moved = std::move(copied);
+        CHECK(moved.get() == &full);
+        vise::Host& alias = moved;
+        moved = std::move(alias);
+        CHECK(moved.get() == &full);
+    }
+
+    // 5. vise::Host vtable size-tag bounds protection against ABI 1.0 / truncated structs (ASan-checked).
+    {
+        struct Abi10MockState {
+            uint32_t log_calls = 0u;
+            uint32_t cap_calls = 0u;
+        } abi10_state{};
+
+        // Exact ABI 1.0 vtable prefix: ends right before invoke_native (64 bytes on x64).
+        constexpr std::size_t kAbi10Size = offsetof(vise_host_api_v1, invoke_native);
+        std::vector<std::byte> abi10_buf(kAbi10Size, std::byte{0});
+
+        vise_host_api_v1 staging{};
+        staging.size = static_cast<uint32_t>(kAbi10Size);
+        staging.abi_major = VISE_ABI_MAJOR;
+        staging.abi_minor = 0u;
+        staging.ctx = &abi10_state;
+        staging.log = [](void* ctx, vise_log_level_t, vise_str_view_t) {
+            ++static_cast<Abi10MockState*>(ctx)->log_calls;
+        };
+        staging.query_capability = [](void* ctx, vise_str_view_t, int32_t* out) -> vise_status_t {
+            ++static_cast<Abi10MockState*>(ctx)->cap_calls;
+            *out = 1;
+            return VISE_OK;
+        };
+        std::memcpy(abi10_buf.data(), &staging, kAbi10Size);
+
+        const auto* abi10_ptr = reinterpret_cast<const vise_host_api_v1*>(abi10_buf.data());
+        const vise::Host abi10_host(abi10_ptr);
+        CHECK(abi10_host.check() == VISE_ERR_ABI_MISMATCH);
+
+        // ABI 1.0 slots within declared size work normally.
+        abi10_host.log(VISE_LOG_INFO, "abi10");
+        CHECK(abi10_state.log_calls == 1u);
+        CHECK(abi10_host.has_capability("script_tick"));
+        CHECK(abi10_state.cap_calls == 1u);
+
+        // ABI 1.1 slots beyond kAbi10Size MUST NOT be read (ASan would trap on OOB read).
+        vise::NativeCall nc{};
+        uint64_t hash = 0u;
+        CHECK(abi10_host.invoke_native(1u, nc) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(abi10_host.invoke_interface(1u, 0u, nc) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(abi10_host.resolve_native_name("FOO", &hash) == VISE_ERR_NOT_SUPPORTED);
+
+        // Minimal 4-byte truncated struct (size == sizeof(uint32_t)): all slots safely rejected.
+        std::vector<std::byte> tiny_buf(sizeof(uint32_t), std::byte{0});
+        const uint32_t tiny_size = sizeof(uint32_t);
+        std::memcpy(tiny_buf.data(), &tiny_size, sizeof(tiny_size));
+        const auto* tiny_ptr = reinterpret_cast<const vise_host_api_v1*>(tiny_buf.data());
+        const vise::Host tiny_host(tiny_ptr);
+        tiny_host.log(VISE_LOG_WARN, "ignored");
+        int32_t present = 0;
+        vise_handle_t handle{};
+        CHECK(tiny_host.query_capability("natives", &present) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(tiny_host.register_tick(nullptr, nullptr, &handle) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(tiny_host.unregister_tick(handle) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(tiny_host.register_ui("tab", nullptr, nullptr, &handle) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(tiny_host.unregister_ui(handle) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(tiny_host.invoke_native(1u, nc) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(tiny_host.invoke_interface(1u, 0u, nc) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(tiny_host.resolve_native_name("FOO", &hash) == VISE_ERR_NOT_SUPPORTED);
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -1753,6 +2074,8 @@ int main()
     if (!test_murmurhash3_u64_model_hash_preservation())
         return 1;
     if (!test_multi_arg_boundaries_and_rejection())
+        return 1;
+    if (!test_sdk_vise_hpp_hardening())
         return 1;
 
     std::puts("VISE native ABI & fault-tolerance regression tests passed");

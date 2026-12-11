@@ -21,7 +21,9 @@ import struct
 import subprocess
 import sys
 import tarfile
+import time
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -34,6 +36,7 @@ DEFAULT_VISE_INI = (
     "poll_interval_ms = 25\n"
     "log_level = info\n"
     "enable_luau_watch = true\n"
+    "enable_plugin_watch = false\n"
     "enable_overlay = false\n"
     "profiles_dir = profiles\n"
     "plugins_dir = plugins\n"
@@ -45,6 +48,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "poll_interval_ms": 25,
     "log_level": "info",
     "enable_luau_watch": True,
+    "enable_plugin_watch": False,
     "enable_overlay": False,
     "stop_game_watchdog": False,
     "profiles_dir": "profiles",
@@ -74,6 +78,10 @@ LUAU_LIMIT_BOUNDS: Dict[str, Tuple[int, int]] = {
     "max_storage_bytes": (LUAU_MIN_STORAGE_BYTES, LUAU_MAX_STORAGE_BYTES_UPPER),
 }
 MAX_CONFIG_BYTES = 256 * 1024
+MAX_BUNDLE_FILES = 512
+MAX_BUNDLE_ENTRY_BYTES = 128 * 1024 * 1024
+MAX_BUNDLE_TOTAL_BYTES = 256 * 1024 * 1024
+MAX_BINARY_INSPECT_BYTES = 256 * 1024 * 1024
 
 CORE_INT_BOUNDS: Dict[str, Tuple[int, int]] = {
     "tick_hz": (1, 240),
@@ -84,6 +92,7 @@ ALL_KNOWN_INI_KEYS: Tuple[str, ...] = (
     "poll_interval_ms",
     "log_level",
     "enable_luau_watch",
+    "enable_plugin_watch",
     "enable_overlay",
     "stop_game_watchdog",
     "profiles_dir",
@@ -125,15 +134,44 @@ MANIFEST_SCHEMA = "vise.manage-manifest.v1"
 
 PRIMARY_RUNNER_EXES: Tuple[str, ...] = (
     "larp.exe",
+    "larpcity.exe",
+    "larp-city.exe",
+    "larp-dilih.exe",
     "larpslop.exe",
+    "dilih.exe",
+    "vodka.exe",
+    "minixs.exe",
+    "jaxe.exe",
+    "jaxe-cli.exe",
     "vesper.exe",
     "victory.exe",
+    "revictory.exe",
     "foxhound.exe",
     "darner.exe",
     "oceandrive.exe",
+    "gimzzy.exe",
+    "ditto.exe",
+    "xmem.exe",
+    "xmem-win.exe",
+    "vice.exe",
+    "scarlett.exe",
 )
 RUNNER_EXES: Tuple[str, ...] = PRIMARY_RUNNER_EXES + ("game_scarlett_master.exe",)
-LINUX_RUNNER_BINS: Tuple[str, ...] = ("xmem", "vesper", "victory", "larp")
+LINUX_RUNNER_BINS: Tuple[str, ...] = (
+    "xmem",
+    "vesper",
+    "victory",
+    "revictory",
+    "larp",
+    "larpcity",
+    "vodka",
+    "minixs",
+    "jaxe",
+    "dilih",
+    "darner",
+    "foxhound",
+    "oceandrive",
+)
 
 # Layer 1 & Layer 2 VFS limits (mirrors plugins/vise-vfs/src/vfs_index.hpp & stream_index.hpp)
 VFS_MAX_LOCAL_PATH_BYTES = 250
@@ -245,6 +283,36 @@ def ensure_within_dir(base_dir: Path, candidate: Path) -> Path:
     return cand_resolved
 
 
+def ensure_safe_write_target(base_dir: Path, candidate: Path) -> Path:
+    """Ensure candidate is strictly inside base_dir and traverses no symlinks below base_dir."""
+    base_resolved = base_dir.resolve()
+    if candidate.is_absolute():
+        try:
+            rel = candidate.relative_to(base_resolved)
+        except ValueError:
+            try:
+                rel = candidate.relative_to(base_dir)
+            except ValueError as exc:
+                raise CliError(
+                    f"Path '{candidate}' escapes managed directory '{base_dir}'."
+                ) from exc
+    else:
+        rel = candidate
+
+    if not rel.parts or ".." in rel.parts:
+        raise CliError(f"Path '{candidate}' must reference a file inside '{base_dir}'.")
+
+    cur = base_resolved
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise CliError(
+                f"Refusing to follow symlink inside managed directory: '{cur}'."
+            )
+
+    return ensure_within_dir(base_resolved, cur)
+
+
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest().lower()
 
@@ -275,6 +343,8 @@ class ConfigParseResult:
     explicit_keys: Dict[str, str] = field(default_factory=dict)
     duplicate_keys: List[Dict[str, Any]] = field(default_factory=list)
     clamped_limits: List[Dict[str, Any]] = field(default_factory=list)
+    # Keys under [luau] other than the Luau limits: the core skips them, so they have no effect.
+    ignored_luau_keys: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _strip_inline_comment(line: str) -> str:
@@ -323,6 +393,7 @@ def parse_vise_ini_text(text: str) -> ConfigParseResult:
         text = text[1:]
 
     seen_keys: Dict[str, Tuple[int, str]] = {}
+    active_section = "vise"  # Keys before any header belong to [vise], as in core_config.cpp.
     lines = text.split("\n")
     for line_no, raw_line in enumerate(lines, start=1):
         line = _strip_inline_comment(raw_line)
@@ -335,25 +406,19 @@ def parse_vise_ini_text(text: str) -> ConfigParseResult:
                     "malformed_section",
                     line_no,
                     "malformed section header",
-                    "Use a properly closed '[vise]' section header in vise.ini.",
+                    "Use a properly closed '[vise]' or '[luau]' section header in vise.ini.",
                 )
                 continue
             section = line[1:-1].strip(" \t\r")
-            if section.lower() != "vise":
-                if section.lower() == "luau":
-                    fix_hint = (
-                        "Move Luau limit keys under [vise]; core_config.cpp rejects non-[vise] "
-                        "sections in vise.ini."
-                    )
-                else:
-                    fix_hint = (
-                        f"Remove unsupported section '[{section}]' and place valid keys under [vise]."
-                    )
+            if section.lower() in ("vise", "luau"):
+                active_section = section.lower()
+            else:
                 _add_error(
                     "unknown_section",
                     line_no,
                     f"unsupported section '[{section}]'",
-                    fix_hint,
+                    f"Remove unsupported section '[{section}]'. vise.ini accepts [vise] for core "
+                    "settings and [luau] for " + ", ".join(LUAU_LIMIT_BOUNDS) + ".",
                 )
             continue
 
@@ -388,6 +453,19 @@ def parse_vise_ini_text(text: str) -> ConfigParseResult:
             continue
 
         key = raw_key.lower()
+        if active_section == "luau" and key not in LUAU_LIMIT_BOUNDS:
+            suggestion = _suggest_vise_ini_key(raw_key)
+            result.ignored_luau_keys.append(
+                {
+                    "key": key,
+                    "line": line_no,
+                    "value": value,
+                    "suggestion": suggestion if suggestion in LUAU_LIMIT_BOUNDS else None,
+                    "core_key": key in ALL_KNOWN_INI_KEYS,
+                }
+            )
+            continue
+
         if key in seen_keys:
             first_line, first_value = seen_keys[key]
             result.duplicate_keys.append(
@@ -437,7 +515,7 @@ def parse_vise_ini_text(text: str) -> ConfigParseResult:
                 )
             else:
                 result.config["log_level"] = lower
-        elif key in ("enable_luau_watch", "enable_overlay", "stop_game_watchdog"):
+        elif key in ("enable_luau_watch", "enable_plugin_watch", "enable_overlay", "stop_game_watchdog"):
             lower = value.lower()
             if lower in ("true", "1"):
                 result.config[key] = True
@@ -590,13 +668,18 @@ def enforce_safe_default_vise_ini(raw_bytes: Optional[bytes]) -> bytes:
     if not parsed.ok:
         return DEFAULT_VISE_INI.encode("utf-8")
 
-    if "enable_overlay" in parsed.explicit_keys and parsed.config["enable_overlay"] is False:
+    has_duplicate_overlay = any(d["key"] == "enable_overlay" for d in parsed.duplicate_keys)
+    if (
+        "enable_overlay" in parsed.explicit_keys
+        and parsed.config["enable_overlay"] is False
+        and not has_duplicate_overlay
+    ):
         normalized = text.replace("\r\n", "\n")
         if not normalized.endswith("\n"):
             normalized += "\n"
         return normalized.encode("utf-8")
 
-    # Rebuild/patch cleanly so enable_overlay = false is guaranteed.
+    # Rebuild/patch cleanly so a single enable_overlay = false is guaranteed.
     lines = text.replace("\r\n", "\n").splitlines()
     out_lines: List[str] = []
     replaced = False
@@ -605,8 +688,9 @@ def enforce_safe_default_vise_ini(raw_bytes: Optional[bytes]) -> bytes:
         if "=" in stripped and not stripped.startswith("["):
             k = stripped.split("=", 1)[0].strip().lower()
             if k == "enable_overlay":
-                out_lines.append("enable_overlay = false")
-                replaced = True
+                if not replaced:
+                    out_lines.append("enable_overlay = false")
+                    replaced = True
                 continue
         out_lines.append(line)
     if not replaced:
@@ -898,6 +982,14 @@ def inspect_elf64_bytes(data: bytes) -> BinaryInfo:
 
 def inspect_binary_file(path: Path) -> BinaryInfo:
     try:
+        st = path.stat()
+        if st.st_size > MAX_BINARY_INSPECT_BYTES:
+            return BinaryInfo(
+                format="UNKNOWN",
+                valid=False,
+                arch="unknown",
+                error=f"binary exceeds maximum inspection size ({MAX_BINARY_INSPECT_BYTES} bytes)",
+            )
         data = path.read_bytes()
     except OSError as exc:
         return BinaryInfo(format="UNKNOWN", valid=False, arch="unknown", error=str(exc))
@@ -1254,60 +1346,172 @@ def _strip_single_top_dir(entries: Dict[str, bytes]) -> Dict[str, bytes]:
     return entries
 
 
+def _read_bounded_stream(
+    stream: Any,
+    max_entry_bytes: int,
+    remaining_total_bytes: int,
+    entry_label: str,
+) -> bytes:
+    limit = min(max_entry_bytes, remaining_total_bytes)
+    chunks: List[bytes] = []
+    read_total = 0
+    while True:
+        chunk = stream.read(min(65536, limit - read_total + 1))
+        if not chunk:
+            break
+        read_total += len(chunk)
+        if read_total > max_entry_bytes:
+            raise CliError(
+                f"Bundle entry '{entry_label}' exceeds maximum allowed size ({max_entry_bytes} bytes)."
+            )
+        if read_total > remaining_total_bytes:
+            raise CliError(
+                f"Bundle total uncompressed size exceeds maximum allowed limit ({MAX_BUNDLE_TOTAL_BYTES} bytes)."
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _record_bundle_entry(
+    entries: Dict[str, bytes],
+    seen_lower: Dict[str, str],
+    rel: str,
+    payload: bytes,
+    source_label: str,
+) -> None:
+    if len(entries) >= MAX_BUNDLE_FILES:
+        raise CliError(
+            f"{source_label} exceeds maximum allowed file count ({MAX_BUNDLE_FILES})."
+        )
+    low = rel.lower()
+    if low in seen_lower:
+        raise CliError(
+            f"Duplicate or case-colliding entry in {source_label}: "
+            f"'{rel}' conflicts with '{seen_lower[low]}'."
+        )
+    seen_lower[low] = rel
+    entries[rel] = payload
+
+
 def load_bundle_from_zip(zip_path: Path) -> Dict[str, bytes]:
     entries: Dict[str, bytes] = {}
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            # Reject symlinks stored in ZIP (external_attr Unix mode)
-            unix_mode = (info.external_attr >> 16) & 0xFFFF
-            if stat.S_ISLNK(unix_mode):
-                raise CliError(f"Unsafe symlink entry in ZIP archive: '{info.filename}'")
-            rel = normalize_archive_relpath(info.filename)
-            if rel is None:
-                raise CliError(
-                    f"Unsafe path traversal or absolute entry in ZIP archive: '{info.filename}'"
-                )
-            entries[rel] = zf.read(info)
+    seen_lower: Dict[str, str] = {}
+    total_bytes = 0
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                # Reject symlinks and special Unix file types stored in ZIP external_attr
+                unix_mode = (info.external_attr >> 16) & 0xFFFF
+                if stat.S_ISLNK(unix_mode):
+                    raise CliError(f"Unsafe symlink entry in ZIP archive: '{info.filename}'")
+                if (
+                    stat.S_ISFIFO(unix_mode)
+                    or stat.S_ISCHR(unix_mode)
+                    or stat.S_ISBLK(unix_mode)
+                    or stat.S_ISSOCK(unix_mode)
+                ):
+                    raise CliError(f"Unsafe special file entry in ZIP archive: '{info.filename}'")
+                rel = normalize_archive_relpath(info.filename)
+                if rel is None:
+                    raise CliError(
+                        f"Unsafe path traversal or absolute entry in ZIP archive: '{info.filename}'"
+                    )
+                if info.file_size > MAX_BUNDLE_ENTRY_BYTES:
+                    raise CliError(
+                        f"Bundle entry '{info.filename}' exceeds maximum allowed size ({MAX_BUNDLE_ENTRY_BYTES} bytes)."
+                    )
+                with zf.open(info, "r") as fh:
+                    payload = _read_bounded_stream(
+                        fh,
+                        MAX_BUNDLE_ENTRY_BYTES,
+                        MAX_BUNDLE_TOTAL_BYTES - total_bytes,
+                        info.filename,
+                    )
+                total_bytes += len(payload)
+                _record_bundle_entry(entries, seen_lower, rel, payload, "ZIP archive")
+    except CliError:
+        raise
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError, OSError) as exc:
+        raise CliError(f"Failed to read ZIP bundle '{zip_path}': {exc}") from exc
     return _strip_single_top_dir(entries)
 
 
 def load_bundle_from_tar(tar_path: Path) -> Dict[str, bytes]:
     entries: Dict[str, bytes] = {}
-    with tarfile.open(tar_path, "r:*") as tf:
-        for member in tf.getmembers():
-            if member.isdir():
-                continue
-            if member.issym() or member.islnk():
-                raise CliError(f"Unsafe link entry in tar archive: '{member.name}'")
-            if not member.isfile():
-                continue
-            rel = normalize_archive_relpath(member.name)
-            if rel is None:
-                raise CliError(
-                    f"Unsafe path traversal or absolute entry in tar archive: '{member.name}'"
-                )
-            fh = tf.extractfile(member)
-            if fh is None:
-                continue
-            entries[rel] = fh.read()
+    seen_lower: Dict[str, str] = {}
+    total_bytes = 0
+    try:
+        with tarfile.open(tar_path, "r:*") as tf:
+            for member in tf.getmembers():
+                if member.isdir():
+                    continue
+                if member.issym() or member.islnk():
+                    raise CliError(f"Unsafe link entry in tar archive: '{member.name}'")
+                if member.isdev() or member.isfifo() or member.ischr() or member.isblk():
+                    raise CliError(f"Unsafe special file entry in tar archive: '{member.name}'")
+                if not member.isfile():
+                    continue
+                rel = normalize_archive_relpath(member.name)
+                if rel is None:
+                    raise CliError(
+                        f"Unsafe path traversal or absolute entry in tar archive: '{member.name}'"
+                    )
+                if member.size > MAX_BUNDLE_ENTRY_BYTES:
+                    raise CliError(
+                        f"Bundle entry '{member.name}' exceeds maximum allowed size ({MAX_BUNDLE_ENTRY_BYTES} bytes)."
+                    )
+                fh = tf.extractfile(member)
+                if fh is None:
+                    continue
+                with fh:
+                    payload = _read_bounded_stream(
+                        fh,
+                        MAX_BUNDLE_ENTRY_BYTES,
+                        MAX_BUNDLE_TOTAL_BYTES - total_bytes,
+                        member.name,
+                    )
+                total_bytes += len(payload)
+                _record_bundle_entry(entries, seen_lower, rel, payload, "tar archive")
+    except CliError:
+        raise
+    except (tarfile.TarError, EOFError, OSError) as exc:
+        raise CliError(f"Failed to read tar bundle '{tar_path}': {exc}") from exc
     return _strip_single_top_dir(entries)
 
 
 def load_bundle_from_dir(dir_path: Path) -> Dict[str, bytes]:
     entries: Dict[str, bytes] = {}
+    seen_lower: Dict[str, str] = {}
+    total_bytes = 0
     root = dir_path.resolve()
-    for item in sorted(root.rglob("*")):
-        if item.is_symlink():
-            raise CliError(f"Refusing to read symlink from bundle directory: '{item}'")
-        if not item.is_file():
-            continue
-        rel = item.relative_to(root).as_posix()
-        norm = normalize_archive_relpath(rel)
-        if norm is None:
-            raise CliError(f"Unsafe path in bundle directory: '{rel}'")
-        entries[norm] = item.read_bytes()
+    try:
+        for item in sorted(root.rglob("*")):
+            if item.is_symlink():
+                raise CliError(f"Refusing to read symlink from bundle directory: '{item}'")
+            if not item.is_file():
+                continue
+            rel = item.relative_to(root).as_posix()
+            norm = normalize_archive_relpath(rel)
+            if norm is None:
+                raise CliError(f"Unsafe path in bundle directory: '{rel}'")
+            size = item.stat().st_size
+            if size > MAX_BUNDLE_ENTRY_BYTES:
+                raise CliError(
+                    f"Bundle entry '{rel}' exceeds maximum allowed size ({MAX_BUNDLE_ENTRY_BYTES} bytes)."
+                )
+            if total_bytes + size > MAX_BUNDLE_TOTAL_BYTES:
+                raise CliError(
+                    f"Bundle total uncompressed size exceeds maximum allowed limit ({MAX_BUNDLE_TOTAL_BYTES} bytes)."
+                )
+            payload = item.read_bytes()
+            total_bytes += len(payload)
+            _record_bundle_entry(entries, seen_lower, norm, payload, "bundle directory")
+    except CliError:
+        raise
+    except OSError as exc:
+        raise CliError(f"Failed to read bundle directory '{dir_path}': {exc}") from exc
     return _strip_single_top_dir(entries)
 
 
@@ -1439,6 +1643,29 @@ def _is_installable_vise_file(rel: str, platform: str) -> bool:
     return False
 
 
+def _vise_ini_backup(target_dir: Path, data: Optional[bytes] = None) -> Path:
+    """First free vise.ini.bak-<YYYYmmdd-HHMMSS>[-N]; with data, also creates it holding data.
+
+    Creation is exclusive ("xb"), so a backup another install made first is never replaced:
+    a name that turns out to be taken moves on to the next -N.
+    """
+    base = target_dir / f"vise.ini.bak-{time.strftime('%Y%m%d-%H%M%S')}"
+    candidate = base
+    counter = 2
+    while True:
+        if not (candidate.exists() or candidate.is_symlink()):
+            if data is None:
+                return candidate
+            try:
+                with open(candidate, "xb") as fh:
+                    fh.write(data)
+                return candidate
+            except FileExistsError:
+                pass
+        candidate = base.with_name(f"{base.name}-{counter}")
+        counter += 1
+
+
 def cmd_install(args: argparse.Namespace) -> int:
     target_dir = Path(args.target).resolve()
     if target_dir.exists() and not target_dir.is_dir():
@@ -1450,9 +1677,15 @@ def cmd_install(args: argparse.Namespace) -> int:
     # Filter bundle strictly through VISE allowlist (never touch saves or unrelated files)
     selected: Dict[str, bytes] = {}
     skipped_unrecognized: List[str] = []
+    canonical_root_names = (
+        {"vise.ini", "vise-bundle.json", "vise_core.dll", "xinput1_4.dll"}
+        if platform == "windows"
+        else {"vise.ini", "vise-bundle.json"}
+    )
     for rel, payload in sorted(raw_entries.items()):
         if _is_installable_vise_file(rel, platform):
-            selected[rel] = payload
+            dest_rel = rel.lower() if rel.lower() in canonical_root_names else rel
+            selected[dest_rel] = payload
         else:
             skipped_unrecognized.append(rel)
 
@@ -1476,7 +1709,7 @@ def cmd_install(args: argparse.Namespace) -> int:
                 raise CliError(f"Bundle binary '{rel}' failed ELF64 validation: {binfo.error}")
 
     # Prepare vise.ini with safe enable_overlay=false default (case-insensitive)
-    ini_dest = target_dir / "vise.ini"
+    ini_dest = ensure_safe_write_target(target_dir, target_dir / "vise.ini")
     bundle_ini_bytes: Optional[bytes] = None
     for ini_key in [k for k in list(selected) if k.lower() == "vise.ini"]:
         raw_ini = selected.pop(ini_key)
@@ -1485,6 +1718,9 @@ def cmd_install(args: argparse.Namespace) -> int:
     safe_ini_bytes = enforce_safe_default_vise_ini(bundle_ini_bytes)
 
     actions: List[Dict[str, str]] = []
+    ini_backup: Optional[Path] = None
+    ini_backup_bytes: Optional[bytes] = None
+    ini_backup_action: Dict[str, str] = {}
     if not target_dir.exists():
         actions.append({"action": "mkdir", "path": "."})
 
@@ -1499,6 +1735,17 @@ def cmd_install(args: argparse.Namespace) -> int:
         )
     else:
         act = "update" if ini_dest.is_file() else "create"
+        # ini_dest already passed ensure_safe_write_target: it is inside target_dir and not a symlink.
+        current_ini = ini_dest.read_bytes() if ini_dest.is_file() else None
+        if current_ini is not None and current_ini != safe_ini_bytes:
+            ini_backup_bytes = current_ini
+            ini_backup = _vise_ini_backup(target_dir)  # planned name; the real one is set on write
+            ini_backup_action = {
+                "action": "backup",
+                "path": "vise.ini",
+                "detail": f"existing vise.ini -> {ini_backup.name}",
+            }
+            actions.append(ini_backup_action)
         actions.append(
             {
                 "action": act,
@@ -1531,7 +1778,7 @@ def cmd_install(args: argparse.Namespace) -> int:
     for rel, payload in sorted(selected.items()):
         if rel == "vise.ini":
             continue
-        dest = target_dir / rel
+        dest = ensure_safe_write_target(target_dir, target_dir / rel)
         if dest.is_file():
             if sha256_file(dest) == sha256_bytes(payload):
                 actions.append({"action": "unchanged", "path": rel, "detail": "already up to date"})
@@ -1540,16 +1787,29 @@ def cmd_install(args: argparse.Namespace) -> int:
         else:
             actions.append({"action": "create", "path": rel, "detail": f"{len(payload)} bytes"})
 
+    # Validate backup, manifest, and standard subdir paths before any filesystem mutation (also catches in --dry-run)
+    if backup_xinput:
+        bak_path = ensure_safe_write_target(target_dir, target_dir / "xinput1_4.dll.pre-vise.bak")
+    else:
+        bak_path = target_dir / "xinput1_4.dll.pre-vise.bak"
+    manifest_path = ensure_safe_write_target(target_dir, target_dir / MANIFEST_FILE_NAME)
+    standard_subdirs = [
+        ensure_safe_write_target(target_dir, target_dir / sub)
+        for sub in ("plugins", "profiles", "scripts")
+    ]
+
     if not args.dry_run:
         target_dir.mkdir(parents=True, exist_ok=True)
         if backup_xinput:
-            bak_path = target_dir / "xinput1_4.dll.pre-vise.bak"
             if not bak_path.exists():
                 shutil.copy2(target_dir / "xinput1_4.dll", bak_path)
+        if ini_backup_bytes is not None:
+            ini_backup = _vise_ini_backup(target_dir, ini_backup_bytes)
+            ini_backup_action["detail"] = f"existing vise.ini -> {ini_backup.name}"
 
         manifest_files: List[Dict[str, str]] = []
         for rel, payload in sorted(selected.items()):
-            dest = ensure_within_dir(target_dir, target_dir / rel)
+            dest = ensure_safe_write_target(target_dir, target_dir / rel)
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(payload)
             if platform == "linux" and (rel == "libvise_core.so" or rel.endswith(".so")):
@@ -1560,15 +1820,15 @@ def cmd_install(args: argparse.Namespace) -> int:
             manifest_files.append({"path": rel, "sha256": sha256_bytes(payload)})
 
         # Ensure standard VISE subdirectories exist
-        for sub in ("plugins", "profiles", "scripts"):
-            (target_dir / sub).mkdir(parents=True, exist_ok=True)
+        for sub_path in standard_subdirs:
+            sub_path.mkdir(parents=True, exist_ok=True)
 
         manifest = {
             "schema": MANIFEST_SCHEMA,
             "platform": platform,
             "files": manifest_files,
         }
-        (target_dir / MANIFEST_FILE_NAME).write_text(
+        manifest_path.write_text(
             json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
         )
 
@@ -1579,6 +1839,7 @@ def cmd_install(args: argparse.Namespace) -> int:
         "dry_run": bool(args.dry_run),
         "actions": actions,
         "skipped_non_runtime_entries": skipped_unrecognized,
+        "vise_ini_backup": str(ini_backup) if ini_backup is not None else None,
     }
 
     if args.json:
@@ -1593,6 +1854,8 @@ def cmd_install(args: argparse.Namespace) -> int:
         if args.dry_run:
             print("Dry run complete: no files were modified.")
         else:
+            if ini_backup is not None:
+                print(f"Previous vise.ini saved to {ini_backup}")
             print("Install complete. Run 'vise-manage doctor --target ...' to verify.")
             if platform == "linux":
                 print(
@@ -1645,9 +1908,18 @@ def resolve_runner_dir(raw_path: str) -> Tuple[Path, Path, bool, List[str]]:
     if direct_primary:
         return requested_dir, requested_dir, False, direct_primary
 
-    # Auto-redirect <root> -> <root>/bin, <root>/larp/bin, <root>/target/release, <root>/target/diag
-    # when a primary runner executable (e.g. larp.exe, vesper.exe, victory.exe) lives there.
-    for rel_sub in (("bin",), ("larp", "bin"), ("target", "release"), ("target", "diag")):
+    # Auto-redirect <root> -> <root>/bin, <root>/<fork>/bin, <root>/target/release, <root>/target/diag
+    # when a primary runner executable (e.g. larp.exe, vodka.exe, minixs.exe, jaxe.exe, vesper.exe, victory.exe) lives there.
+    for rel_sub in (
+        ("bin",),
+        ("larp", "bin"),
+        ("vodka", "bin"),
+        ("minixs", "bin"),
+        ("jaxe", "bin"),
+        ("dilih", "bin"),
+        ("target", "release"),
+        ("target", "diag"),
+    ):
         candidate = requested_dir.joinpath(*rel_sub)
         if candidate.is_dir():
             sub_exes = _find_runner_executables(candidate, primary_only=True)
@@ -2849,6 +3121,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 f"vise.ini valid (tick_hz={cfg_result.config['tick_hz']}, "
                 f"log_level={cfg_result.config['log_level']}, "
                 f"enable_luau_watch={str(cfg_result.config['enable_luau_watch']).lower()}, "
+                f"enable_plugin_watch={str(cfg_result.config['enable_plugin_watch']).lower()}, "
                 f"enable_overlay={str(cfg_result.config['enable_overlay']).lower()})"
             ),
             path=str(ini_path),
@@ -2908,7 +3181,22 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 f"vise.ini duplicate key '{dup['key']}' on line {dup['line']} "
                 f"(overrides line {dup['first_line']}: '{dup['first_value']}' -> '{dup['value']}')"
             ),
-            f"Remove the duplicate '{dup['key']}' entry in vise.ini and keep a single definition under [vise].",
+            f"Remove the duplicate '{dup['key']}' entry in vise.ini and keep a single definition.",
+            path=str(ini_path),
+        )
+
+    for ignored in cfg_result.ignored_luau_keys:
+        if ignored["core_key"]:
+            fix = f"Move '{ignored['key']}' under [vise]; [luau] only takes {', '.join(LUAU_LIMIT_BOUNDS)}."
+        elif ignored["suggestion"]:
+            fix = f"Replace '{ignored['key']}' with '{ignored['suggestion']}' under [luau]."
+        else:
+            fix = f"Remove '{ignored['key']}'; [luau] only takes {', '.join(LUAU_LIMIT_BOUNDS)}."
+        add_check(
+            f"config.vise_ini.ignored_luau_key.{ignored['key']}",
+            "warn",
+            f"vise.ini key '{ignored['key']}' on line {ignored['line']} is under [luau], so VISE ignores it",
+            fix,
             path=str(ini_path),
         )
 
@@ -3092,9 +3380,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             elif not p["exports_vise_plugin_init"]:
                 add_check(
                     f"plugin.{p['name']}",
-                    "error",
-                    f"Plugin '{p['name']}' is valid {expected_format} but does not export 'vise_plugin_init'",
-                    f"Export VISE_PLUGIN_ENTRY / vise_plugin_init or disable with 'vise-manage plugins disable {p['name']} --target {target_dir}'.",
+                    "warn",
+                    f"Plugin '{p['name']}' is valid {expected_format} without 'vise_plugin_init', so VISE keeps it loaded as a plain module but does not call it",
+                    f"Nothing to do for a plain ASI. A VISE plugin needs VISE_PLUGIN_ENTRY / vise_plugin_init; disable it with 'vise-manage plugins disable {p['name']} --target {target_dir}'.",
                     path=p["path"],
                 )
             else:
@@ -3629,6 +3917,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "errors": cfg_result.errors,
             "duplicate_keys": cfg_result.duplicate_keys,
             "clamped_limits": cfg_result.clamped_limits,
+            "ignored_luau_keys": cfg_result.ignored_luau_keys,
         },
         "profiles": {
             "dir": str(profiles_dir),
@@ -3706,27 +3995,45 @@ def _resolve_managed_dirs(target_dir: Path, key: str, default_subdir: str) -> Tu
 def _find_item_in_dir(
     directory: Path, validated_name: str, extensions: Sequence[str], kind: str
 ) -> Path:
+    if directory.is_symlink():
+        raise CliError(f"Refusing to operate on symlinked {kind} directory: '{directory}'")
     if not directory.is_dir():
         raise CliError(f"Directory does not exist: '{directory}'")
 
+    allowed_exts = tuple(ext.lower() for ext in extensions)
+
+    def _has_allowed_ext(name: str) -> bool:
+        low = name.lower()
+        return any(low.endswith(ext) for ext in allowed_exts)
+
     direct = directory / validated_name
+    if direct.is_symlink():
+        raise CliError(f"Refusing to move symlinked {kind}: '{direct}'")
     if direct.is_file():
-        return ensure_within_dir(directory, direct)
+        if not _has_allowed_ext(direct.name):
+            ext_list = ", ".join(allowed_exts)
+            raise CliError(
+                f"Refusing to move non-{kind} file '{direct.name}' (expected extension: {ext_list})."
+            )
+        return ensure_safe_write_target(directory, direct)
 
     # Case-insensitive exact match or extension-completed match
     candidates: List[Path] = []
     lower_target = validated_name.lower()
-    possible_names = {lower_target}
-    if not any(lower_target.endswith(ext) for ext in extensions):
-        for ext in extensions:
+    possible_names = {lower_target} if _has_allowed_ext(lower_target) else set()
+    if not _has_allowed_ext(lower_target):
+        for ext in allowed_exts:
             possible_names.add(lower_target + ext)
 
     for entry in sorted(directory.iterdir(), key=lambda p: p.name.lower()):
-        if entry.is_file() and entry.name.lower() in possible_names:
-            candidates.append(entry)
+        if entry.name.lower() in possible_names:
+            if entry.is_symlink():
+                raise CliError(f"Refusing to move symlinked {kind}: '{entry}'")
+            if entry.is_file():
+                candidates.append(entry)
 
     if len(candidates) == 1:
-        return ensure_within_dir(directory, candidates[0])
+        return ensure_safe_write_target(directory, candidates[0])
     if len(candidates) > 1:
         names = ", ".join(c.name for c in candidates)
         raise CliError(
@@ -3745,10 +4052,19 @@ def _toggle_item(
     force: bool = False,
 ) -> Dict[str, str]:
     safe_name = validate_single_filename(raw_name, kind)
+    if src_dir.is_symlink():
+        raise CliError(f"Refusing to operate on symlinked {kind} directory: '{src_dir}'")
+    if dst_dir.is_symlink():
+        raise CliError(f"Refusing to operate on symlinked {kind} directory: '{dst_dir}'")
     try:
         src_file = _find_item_in_dir(src_dir, safe_name, extensions, kind)
     except CliError as src_err:
-        if not str(src_err).startswith("Ambiguous ") and dst_dir.is_dir():
+        err_msg = str(src_err)
+        if (
+            not err_msg.startswith(("Ambiguous ", "Refusing "))
+            and dst_dir.is_dir()
+            and not dst_dir.is_symlink()
+        ):
             try:
                 existing_dst = _find_item_in_dir(dst_dir, safe_name, extensions, kind)
             except CliError:
@@ -3759,7 +4075,7 @@ def _toggle_item(
                 ) from None
         raise src_err
     dst_dir.mkdir(parents=True, exist_ok=True)
-    dst_file = ensure_within_dir(dst_dir, dst_dir / src_file.name)
+    dst_file = ensure_safe_write_target(dst_dir, dst_dir / src_file.name)
 
     if dst_file.exists() and not force:
         raise CliError(
@@ -4080,6 +4396,7 @@ def perform_lookup(
     datasets_loaded: List[str] = []
     datasets_missing: List[str] = []
     scored: List[Tuple[Tuple[int, int, int, str], Dict[str, Any]]] = []
+    native_names: List[str] = []
 
     def add_match(tier: int, entry: Dict[str, Any]) -> None:
         sort_key = (
@@ -4237,6 +4554,7 @@ def perform_lookup(
                     continue
                 h_upper = h_raw.upper()
                 seen_native_hashes[h_upper] = True
+                native_names.append(name)
                 disc_item = disc_by_hash.get(h_upper)
                 src = (
                     "profiles/natives.1.0.2.1.json+discovered-unnamed-natives.json"
@@ -4696,6 +5014,7 @@ def perform_lookup(
     scored.sort(key=lambda pair: pair[0])
     total_matches = len(scored)
     results = [item for _, item in scored[:limit]]
+    suggestions = _suggest_native_names(clean_query, native_names) if total_matches == 0 else []
 
     return {
         "schema": "vise.lookup.v1",
@@ -4709,7 +5028,22 @@ def perform_lookup(
         "datasets_loaded": datasets_loaded,
         "datasets_missing": datasets_missing,
         "results": results,
+        "suggestions": suggestions,
     }
+
+
+def _suggest_native_names(query: str, native_names: Sequence[str], limit: int = 5) -> List[str]:
+    """Closest catalog names for a query that matched nothing, with or without NAMESPACE::."""
+    by_lower: Dict[str, str] = {}
+    for full in native_names:
+        by_lower.setdefault(full.lower(), full)
+        by_lower.setdefault(full.split("::", 1)[-1].lower(), full)
+    suggestions: List[str] = []
+    for close in difflib.get_close_matches(query.lower(), list(by_lower), n=limit * 2, cutoff=0.75):
+        full = by_lower[close]
+        if full not in suggestions:
+            suggestions.append(full)
+    return suggestions[:limit]
 
 
 def _format_lookup_table(payload: Dict[str, Any]) -> str:
@@ -4719,6 +5053,8 @@ def _format_lookup_table(payload: Dict[str, Any]) -> str:
         f"kind={payload['kind']} ({payload['returned']} of {payload['total_matches']} match(es))"
     )
     if not results:
+        if payload.get("suggestions"):
+            return header + "\n  No matches found. Did you mean: " + ", ".join(payload["suggestions"]) + "?"
         return header + "\n  No matches found."
 
     rows: List[Tuple[str, str, str, str, str]] = []
@@ -5176,6 +5512,13 @@ def cmd_toggle(args: argparse.Namespace) -> int:
             print(f"VISE Proxy Status ({target_dir}): {labels[state]}")
         return 0
 
+    if args.off or args.on:
+        for proxy_candidate in (active_path, off_path, core_path):
+            if proxy_candidate.is_symlink():
+                raise CliError(
+                    f"Refusing to toggle symlinked proxy or core file: '{proxy_candidate}'."
+                )
+
     if args.off:
         if not has_core:
             raise CliError(
@@ -5493,7 +5836,7 @@ def cmd_mnk(args: argparse.Namespace) -> int:
     raw_target = _extract_runner_dir_arg(args)
     target_dir, requested_dir, redirected, _ = resolve_runner_dir(raw_target)
     plugins_dir, _ = _resolve_managed_dirs(target_dir, "plugins_dir", "plugins")
-    ini_path = plugins_dir / "vise-mnk.ini"
+    ini_path = ensure_safe_write_target(plugins_dir, plugins_dir / "vise-mnk.ini")
 
     file_exists = ini_path.is_file()
     if file_exists:

@@ -138,9 +138,125 @@ def _write_valid_fixture_repo(root: pathlib.Path) -> None:
     (root / "scripts" / "lib" / "helpers.luau").write_text(
         "-- helper\nreturn {}\n", encoding="utf-8"
     )
-    (root / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+    (root / "docs" / "releases").mkdir(parents=True, exist_ok=True)
+    (root / "sdk" / "vscode").mkdir(parents=True, exist_ok=True)
+    (root / "site" / "data").mkdir(parents=True, exist_ok=True)
+
+    (root / "docs" / "re-deep" / "discovered-unnamed-natives.json").write_text(
+        json.dumps(
+            {
+                "schema": "vise.discovered_unnamed_natives.v1",
+                "build": "1.0.2.1",
+                "binary": "game_scarlett_master.exe",
+                "discoveries": [{"hash": "0x1111111111111111"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "docs" / "re-deep" / "discovered-unnamed-natives-pass2.json").write_text(
+        json.dumps(
+            {
+                "schema": "vise.discovered_unnamed_natives.v1",
+                "build": "1.0.2.1",
+                "binary": "game_scarlett_master.exe",
+                "discoveries": [{"hash": "0x2222222222222222"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "docs" / "re-deep" / "discovered-unnamed-natives-pass3.json").write_text(
+        json.dumps(
+            {
+                "schema": "vise.discovered_unnamed_natives.v1",
+                "build": "1.0.2.1",
+                "binary": "game_scarlett_master.exe",
+                "discoveries": [{"hash": "0x3333333333333333"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "docs" / "re-deep" / "promotion-candidates-v0.3.json").write_text(
+        json.dumps(
+            {
+                "schema": "vise.promotion_candidates.v1",
+                "build": "1.0.2.1",
+                "binary": "game_scarlett_master.exe",
+                "summary": {"total_candidates": 3},
+                "candidates": [
+                    {"hash": "0x1111111111111111"},
+                    {"hash": "0x2222222222222222"},
+                    {"hash": "0x3333333333333333"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    (root / "sdk" / "vscode" / "vise.ini.schema.json").write_text(
+        json.dumps(
+            {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"vise": {"type": "object"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "sdk" / "vscode" / "settings.recommended.json").write_text(
+        json.dumps({"files.associations": {"*.luau": "luau"}}),
+        encoding="utf-8",
+    )
+    (root / "sdk" / "vscode" / "tasks.json").write_text(
+        json.dumps({"version": "2.0.0", "tasks": [{"label": "validate"}]}),
+        encoding="utf-8",
+    )
+    (root / "profiles" / "schema.json").write_text(
+        json.dumps(
+            {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"build": {"type": "string"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "profiles" / "1.0.2.1.json").write_text(
+        json.dumps(
+            {
+                "schema": "vise.profile.v1",
+                "build": "1.0.2.1",
+                "executable": "game_scarlett_master.exe",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    (root / "docs" / "releases" / "v0.3.2.md").write_text("# v0.3.2\n", encoding="utf-8")
+    (root / "docs" / "guide.md").write_text(
+        "# Guide\n\nSee [Release](releases/v0.3.2.md).\n", encoding="utf-8"
+    )
     (root / "README.md").write_text(
         "# VISE\n\nSee [Guide](docs/guide.md#start) and [Deep RE](docs/re-deep/).\n",
+        encoding="utf-8",
+    )
+
+    for fname, schema_name in (
+        ("natives-index.json", "vise.docs_site_index.v2"),
+        ("assets-index.json", "vise.docs_site_assets.v1"),
+        ("ecs-index.json", "vise.docs_site_ecs.v1"),
+        ("world-systems.json", "vise.docs_site_world_systems.v4"),
+    ):
+        (root / "site" / "data" / fname).write_text(
+            json.dumps({"schema": schema_name}), encoding="utf-8"
+        )
+    (root / "site" / "data" / "meta.json").write_text(
+        json.dumps(
+            {
+                "schema": "vise.docs_site_meta.v1",
+                "natives": {"total": 2},
+                "release": {"latest": "v0.3.2", "notes": "docs/releases/v0.3.2.md"},
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -421,6 +537,130 @@ class ReadmeDocLinksTests(unittest.TestCase):
             self.assertTrue(any("Required file not found" in d.message for d in res.diagnostics))
 
 
+
+class DocsInternalLinksTests(unittest.TestCase):
+    def test_valid_relative_and_fenced_links_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs" / "sub").mkdir(parents=True)
+            (root / "docs" / "a.md").write_text(
+                "# A\n[Sub](sub/b.md#top)\n[Ext](https://example.com/x.md)\n"
+                "```md\n[BrokenInFence](missing.md)\n```\n",
+                encoding="utf-8",
+            )
+            (root / "docs" / "sub" / "b.md").write_text(
+                "# B\n[Back](../a.md)\n[Dir](../sub/)\n",
+                encoding="utf-8",
+            )
+            res = checker.check_docs_internal_links(root / "docs", repo_root=root)
+            self.assertTrue(res.passed, res.diagnostics)
+            self.assertEqual(res.stats["links_checked"], 3)
+
+    def test_broken_and_escaping_links_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs").mkdir(parents=True)
+            (root / "docs" / "bad.md").write_text(
+                "[Missing](nope.md)\n[Escape](../../outside.md)\n",
+                encoding="utf-8",
+            )
+            res = checker.check_docs_internal_links(root / "docs", repo_root=root)
+            self.assertFalse(res.passed)
+            self.assertEqual(res.stats["broken_links"], 2)
+            msgs = "\n".join(d.message for d in res.diagnostics)
+            self.assertIn("nope.md", msgs)
+            self.assertIn("escapes repository root", msgs)
+
+
+class VsCodeAndProfileSchemasTests(unittest.TestCase):
+    def test_valid_schemas_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_valid_fixture_repo(root)
+            res = checker.check_vscode_and_profile_schemas(root)
+            self.assertTrue(res.passed, res.diagnostics)
+            self.assertEqual(res.stats["files_checked"], 5)
+
+    def test_invalid_vise_ini_schema_and_empty_tasks_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_valid_fixture_repo(root)
+            (root / "sdk" / "vscode" / "vise.ini.schema.json").write_text("{bad json", encoding="utf-8")
+            (root / "sdk" / "vscode" / "tasks.json").write_text(json.dumps({"tasks": []}), encoding="utf-8")
+            res = checker.check_vscode_and_profile_schemas(root)
+            self.assertFalse(res.passed)
+            msgs = "\n".join(d.message for d in res.diagnostics)
+            self.assertIn("Invalid JSON", msgs)
+            self.assertIn("'tasks' must be a non-empty list", msgs)
+
+
+class ReDeepConsistencyTests(unittest.TestCase):
+    def test_matching_passes_and_promotion_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_valid_fixture_repo(root)
+            res = checker.check_re_deep_consistency(root / "docs" / "re-deep", repo_root=root)
+            self.assertTrue(res.passed, res.diagnostics)
+            self.assertEqual(res.stats["pass_unique_hashes"], 3)
+            self.assertEqual(res.stats["promotion_unique_hashes"], 3)
+
+    def test_cross_pass_duplicate_and_promo_mismatch_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_valid_fixture_repo(root)
+            (root / "docs" / "re-deep" / "discovered-unnamed-natives-pass2.json").write_text(
+                json.dumps(
+                    {
+                        "schema": "vise.discovered_unnamed_natives.v1",
+                        "discoveries": [{"hash": "0x1111111111111111"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res = checker.check_re_deep_consistency(root / "docs" / "re-deep", repo_root=root)
+            self.assertFalse(res.passed)
+            msgs = "\n".join(d.message for d in res.diagnostics)
+            self.assertIn("Duplicate discovery hash", msgs)
+            self.assertIn("Promotion candidate hash mismatch", msgs)
+
+
+class SiteDataParityTests(unittest.TestCase):
+    def test_matching_site_data_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_valid_fixture_repo(root)
+            res = checker.check_site_data_parity(
+                root / "site" / "data",
+                root / "profiles" / "natives.1.0.2.1.json",
+                repo_root=root,
+            )
+            self.assertTrue(res.passed, res.diagnostics)
+            self.assertEqual(res.stats["files_checked"], 5)
+
+    def test_meta_native_count_drift_and_missing_release_notes_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_valid_fixture_repo(root)
+            (root / "site" / "data" / "meta.json").write_text(
+                json.dumps(
+                    {
+                        "schema": "vise.docs_site_meta.v1",
+                        "natives": {"total": 9999},
+                        "release": {"latest": "v9.9.9", "notes": "docs/releases/v9.9.9.md"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res = checker.check_site_data_parity(
+                root / "site" / "data",
+                root / "profiles" / "natives.1.0.2.1.json",
+                repo_root=root,
+            )
+            self.assertFalse(res.passed)
+            msgs = "\n".join(d.message for d in res.diagnostics)
+            self.assertIn("natives.total (9999) != profiles/natives.1.0.2.1.json count (2)", msgs)
+            self.assertIn("release.notes path does not exist", msgs)
+
 class CliAndRealRepoTests(unittest.TestCase):
     def test_cli_json_pass_and_fail_exit_codes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -433,8 +673,8 @@ class CliAndRealRepoTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
             self.assertTrue(payload["passed"])
-            self.assertEqual(payload["checks_total"], 6)
-            self.assertEqual(payload["checks_passed"], 6)
+            self.assertEqual(payload["checks_total"], 10)
+            self.assertEqual(payload["checks_passed"], 10)
             self.assertEqual(payload["error_count"], 0)
 
             # Introduce an oversized script and verify non-zero exit + JSON error_count.

@@ -263,6 +263,14 @@ bool test_resolve()
     hook.submit = 0u;
     CHECK(!resolve_vehicle_create(hook, 0x140000000ull, 0x1000u, untouched));
     CHECK(untouched.submit == nullptr);
+
+    // Reject null image_base and 64-bit address wraparound.
+    hook.submit = 0x400u;
+    CHECK(!resolve_vehicle_create(hook, 0ull, 0x1000u, untouched));
+    CHECK(untouched.submit == nullptr);
+    CHECK(!resolve_vehicle_create(
+        hook, std::numeric_limits<uint64_t>::max() - 0x100ull, 0x1000u, untouched));
+    CHECK(untouched.submit == nullptr);
     return true;
 }
 

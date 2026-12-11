@@ -40,6 +40,14 @@ to_cmake_path() {
     local s="$1"
     s="${s//\\//}"
     s="${s//\"/\\\"}"
+    s="${s//\$/\\\$}"
+    printf '%s' "$s"
+}
+
+to_json_path() {
+    local s="$1"
+    s="${s//\\//}"
+    s="${s//\"/\\\"}"
     printf '%s' "$s"
 }
 
@@ -67,13 +75,13 @@ to_cmake_project() {
 resolve_abs_dir() {
     local path="$1"
     if [ -d "$path" ]; then
-        (cd "$path" && pwd -P)
+        (cd -- "$path" && pwd -P)
     else
         local parent base abs_parent
-        parent="$(dirname "$path")"
-        base="$(basename "$path")"
+        parent="$(dirname -- "$path")"
+        base="$(basename -- "$path")"
         if [ -d "$parent" ]; then
-            abs_parent="$(cd "$parent" && pwd -P)"
+            abs_parent="$(cd -- "$parent" && pwd -P)"
             printf '%s/%s' "${abs_parent%/}" "$base"
         else
             case "$path" in
@@ -183,12 +191,12 @@ if [[ ! "$PROJECT_NAME" =~ ^[A-Za-z][A-Za-z0-9_]{0,63}$ ]]; then
     PROJECT_NAME="$SLUG"
 fi
 
+if [[ "$AUTHOR" == *$'\n'* ]] || printf '%s' "$AUTHOR" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    die "Invalid --author: control characters are not allowed."
+fi
 AUTHOR="$(trim "$AUTHOR")"
 if [ -z "$AUTHOR" ]; then
     AUTHOR="VISE Modder"
-fi
-if printf '%s' "$AUTHOR" | LC_ALL=C grep -q '[[:cntrl:]]'; then
-    die "Invalid --author: control characters are not allowed."
 fi
 
 LANG_LOWER="$(printf '%s' "$LANGUAGE" | tr '[:upper:]' '[:lower:]')"
@@ -200,6 +208,9 @@ esac
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 RESOLVED_VISE_ROOT=""
 if [ -n "$VISE_ROOT" ]; then
+    if [[ "$VISE_ROOT" == *$'\n'* ]] || printf '%s' "$VISE_ROOT" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+        die "Invalid --vise-root: control characters are not allowed."
+    fi
     RESOLVED_VISE_ROOT="$(resolve_abs_dir "$VISE_ROOT")"
 else
     CANDIDATE_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd -P)"
@@ -208,24 +219,27 @@ else
     fi
 fi
 
-if [ -f "$OUT_DIR" ]; then
-    die "Target path '$OUT_DIR' already exists as a file."
+if [ ! -d "$OUT_DIR" ] && { [ -e "$OUT_DIR" ] || [ -L "$OUT_DIR" ]; }; then
+    die "Target path '$OUT_DIR' already exists and is not a directory."
 fi
 
 if [ -d "$OUT_DIR" ]; then
-    if [ "$FORCE" -ne 1 ] && [ -n "$(ls -A "$OUT_DIR" 2>/dev/null)" ]; then
+    if [ "$FORCE" -ne 1 ] && [ -n "$(ls -A -- "$OUT_DIR" 2>/dev/null)" ]; then
         die "Target directory '$OUT_DIR' is not empty. Re-run with --force to overwrite."
     fi
 else
-    mkdir -p "$OUT_DIR"
+    mkdir -p -- "$OUT_DIR"
 fi
 
-TARGET_DIR="$(cd "$OUT_DIR" && pwd -P)"
+TARGET_DIR="$(cd -- "$OUT_DIR" && pwd -P)"
 MOD_NAME_ESC="$(escape_quoted "$MOD_NAME")"
 AUTHOR_ESC="$(escape_quoted "$AUTHOR")"
+AUTHOR_C_COMMENT="${AUTHOR//\*\//* /}"
 VISE_ROOT_CMAKE=""
+VISE_ROOT_JSON=""
 if [ -n "$RESOLVED_VISE_ROOT" ]; then
     VISE_ROOT_CMAKE="$(to_cmake_path "$RESOLVED_VISE_ROOT")"
+    VISE_ROOT_JSON="$(to_json_path "$RESOLVED_VISE_ROOT")"
 fi
 
 CREATED_FILES=()
@@ -600,7 +614,7 @@ EOF
 
     cat <<EOF > "${TARGET_DIR}/src/plugin.c"
 /* ${MOD_NAME} - VISE Strict C11 Native Mod (ABI 1.1)
- * Author: ${AUTHOR}
+ * Author: ${AUTHOR_C_COMMENT}
  *
  * Demonstrates:
  *   - VISE_PLUGIN_ENTRY / VISE_PLUGIN_SHUTDOWN
@@ -809,8 +823,8 @@ else
     mkdir -p "${TARGET_DIR}/.vscode"
 
     DEFS_PATH="sdk/luau/vise.d.luau"
-    if [ -n "$VISE_ROOT_CMAKE" ]; then
-        DEFS_PATH="${VISE_ROOT_CMAKE%/}/sdk/luau/vise.d.luau"
+    if [ -n "$VISE_ROOT_JSON" ]; then
+        DEFS_PATH="${VISE_ROOT_JSON%/}/sdk/luau/vise.d.luau"
     fi
 
     cat <<EOF > "${TARGET_DIR}/${SLUG}.luau"
@@ -1020,6 +1034,13 @@ EOF
   "luau-lsp.platform.type": "standard",
   "luau-lsp.types.definitionFiles": [
     "${DEFS_PATH}"
+  ],
+  "luau-lsp.types.disabledGlobals": [
+    "os",
+    "coroutine",
+    "utf8",
+    "debug",
+    "print"
   ],
   "luau-lsp.diagnostics.workspace": true,
   "luau-lsp.diagnostics.strictDatamodelTypes": true,

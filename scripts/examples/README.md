@@ -80,11 +80,27 @@ Add VISE's generated type definitions to `.vscode/settings.json` for instant Int
 | [`../lib/list_menu_helpers.luau`](../lib/list_menu_helpers.luau) | The game's own vertical list menu with your own rows: `ListMenu.open(rows, options)` (rows are your words or game text labels, or `{ text = ..., enabled = false }` for a greyed row; options `highlight`, `stay_open`, `x, y, z`), `ListMenu.update()` every tick (returns `"picked"`, `"blocked"` (A on a greyed row) or `"back"` and the row), `ListMenu.set_enabled`, `ListMenu.is_enabled`, `ListMenu.close`, `ListMenu.is_open`, `ListMenu.highlighted`. Lends labels from `ListMenu.LABEL_POOL` to rows of your own words while the list is open. | `require("list_menu_helpers")`; call it inside `vise.on_tick`. Rows of your own words need the profile's `hooks.text_labels` (`profiles/1.0.2.1.json` has it). |
 | [`../lib/game_ui.luau`](../lib/game_ui.luau) | One facade over the title's own UI: `hint`/`notice` (hint subset today), `prompt`/`prompt_at`/`prompt_on`, `group`, `menu`/`ask`, `page`/`movie`, `hud`, `phone`, `pause`, `settings`, `radio` (read-only now; stations with a bridge), `blip`, `map` (categories, POIs, saved POIs), `set_label`/`clear_label`, `image`, `sound`, plus `update`, `close_all` and `capabilities` (`"luau"`, `"native"` or `false`). Native-only surfaces return "not installed" until the separate `vise.gameui` bridge exists. | `require("game_ui")`; call `GameUI.update()` every tick. See [docs/game-ui-framework.md](../../docs/game-ui-framework.md) for the API and provider contract. |
 
+### UI Kit Examples
+
+Your own menus, pages, alerts and HUD pieces in the game's own look: [`docs/ui/kit.md`](../../docs/ui/kit.md) (start at *Try it*), with a picture of every piece in the [gallery](../../docs/ui/gallery.md). They need `lib/ui_kit*.luau` and `lib/ui_kit_atlas.png` (in the bundle's `scripts/lib`); the ones that show pictures also need the folder [`ui_kit_examples`](ui_kit_examples) beside them. Each one is also on the shared **Mods** page (**F10** or **LB + RB**).
+
+| Script | What it shows | Opens with |
+| :--- | :--- | :--- |
+| [`ui_kit_hello.luau`](ui_kit_hello.luau) | The smallest menu: a pause page, a toggle, a tip. | `F5` / LB + D-pad right |
+| [`ui_kit_pause.luau`](ui_kit_pause.luau) | The pause menu's home: the VI logo, rows with icons, a sub-page. | `F6` / LB + D-pad left |
+| [`ui_kit_settings.luau`](ui_kit_settings.luau) | A Settings page: tabs, toggles, choices, sliders, saved values, restore defaults. | `F7` / LB + D-pad up |
+| [`ui_kit_help.luau`](ui_kit_help.luau) | A Help page: topics, text with button pictures and bold words, a link box. | `F3` / LB + D-pad down |
+| [`ui_kit_catalogue.luau`](ui_kit_catalogue.luau) | The map section's look: a profile sheet, picture cards, a log with filters. | `F4` / RB + D-pad up |
+| [`ui_kit_dialogs.luau`](ui_kit_dialogs.luau) | The full-screen alert, yes/no and pick-one questions, the game's notices. | `F11` / LB + X |
+| [`ui_kit_world.luau`](ui_kit_world.luau) | The game's own list menu with your rows. | `End` / RB + D-pad down |
+| [`ui_kit_quick.luau`](ui_kit_quick.luau) | A quick-pick wheel, and text entry to name your car. | `Home` / RB + D-pad right |
+| [`ui_kit_hud.luau`](ui_kit_hud.luau) | HUD pieces: an info panel with a meter, a countdown, an objective, a hold prompt, a checklist, subtitles, a label in the world, a busy spinner. | `F9` / RB + D-pad left |
+
 ### Reference & Core Examples
 
 | Script | What it does | Hotkeys |
 | :--- | :--- | :--- |
-| [`vise_trainer.luau`](vise_trainer.luau) | All-in-one showcase trainer (invincibility, never-wanted, vehicle repair/boost, clock advance, waypoint teleport, infinite ammo, slow-mo). | `F4` Status · `F5` Godmode · `F6` Never Wanted · `F7` Repair · `F8` +2h · `F9` +3m Nudge · `F10` Waypoint TP · `F11` Infinite Ammo · `PageUp` Boost · `PageDown` Slow-Mo |
+| [`vise_trainer.luau`](vise_trainer.luau) | All-in-one showcase trainer (invincibility, never-wanted, vehicle repair/boost, clock advance, waypoint teleport, infinite ammo, slow-mo). Its hotkeys stay off until you set `hotkeys = true` at the top of the file. | `F4` Status · `F5` Godmode · `F6` Never Wanted · `F7` Repair · `F8` +2h · `F9` +3m Nudge · `F10` Waypoint TP · `F11` Infinite Ammo · `PageUp` Boost · `PageDown` Slow-Mo |
 | [`custom_hud_example.luau`](custom_hud_example.luau) | Custom-styled *Neon Dusk* floating menu window (`vise.ui.on_menu`) paired with a translucent screen-space telemetry HUD (`vise.ui.on_hud`). | Overlay menu toggle (host-configured) |
 | [`heartbeat.luau`](heartbeat.luau) | Minimal `vise.wait(1000)` + `dt` accumulator logging elapsed host time. | None (automatic) |
 | [`state_machine.luau`](state_machine.luau) | Two coordinated `WAIT(ms)` coroutine handlers (four-phase state machine + watchdog). | None (automatic) |

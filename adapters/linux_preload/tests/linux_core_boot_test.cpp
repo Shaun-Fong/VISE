@@ -212,6 +212,14 @@ int main(int argc, char** argv)
         EXPECT(log_text.find("failed to load profile 'custom_schema_doc.json'") == std::string::npos);
     }
 
+    // Verify re-bootstrap resets g_skip_tls_check when env var is unset.
+    shutdown();
+    setenv("VISE_LINUX_SKIP_TLS_CHECK", "1", 1);
+    EXPECT(bootstrap_utf8(root_utf8.c_str()) == 1);
+    shutdown();
+    unsetenv("VISE_LINUX_SKIP_TLS_CHECK");
+    EXPECT(bootstrap_utf8(root_utf8.c_str()) == 1);
+
     // Shutdown and verify idempotent double-shutdown both leave state STOPPED.
     shutdown();
     {

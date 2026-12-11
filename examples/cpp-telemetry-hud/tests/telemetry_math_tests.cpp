@@ -236,6 +236,31 @@ void test_formatting()
     CHECK(foot_line.find("18.0 KPH") != std::string::npos);
     CHECK(foot_line.find("[FOOT]") != std::string::npos);
     CHECK(foot_line.find("09:05") != std::string::npos);
+
+    // Adversarial non-finite coordinates, negative speed, and out-of-range clock must sanitize cleanly
+    TelemetrySnapshot bad{};
+    bad.pos_x = std::numeric_limits<float>::quiet_NaN();
+    bad.pos_y = std::numeric_limits<float>::infinity();
+    bad.pos_z = -std::numeric_limits<float>::infinity();
+    bad.heading_rad = std::numeric_limits<float>::quiet_NaN();
+    bad.vehicle_speed_mps = -15.0f;
+    bad.in_vehicle = true;
+    bad.clock_hours = 99;
+    bad.clock_minutes = -4;
+
+    const std::string bad_line = format_telemetry_line(bad);
+    CHECK(bad_line.find("Out of Bounds") != std::string::npos);
+    CHECK(bad_line.find("pos=(0.0, 0.0, 0.0)") != std::string::npos);
+    CHECK(bad_line.find("0.0 MPH (0.0 KPH)") != std::string::npos);
+    CHECK(bad_line.find("23:00") != std::string::npos);
+    CHECK(bad_line.find("nan") == std::string::npos);
+    CHECK(bad_line.find("inf") == std::string::npos);
+
+    const std::string bad_hud = format_telemetry_hud(bad);
+    CHECK(bad_hud.find("0.000 rad") != std::string::npos);
+    CHECK(bad_hud.find("Clock 23:00") != std::string::npos);
+    CHECK(bad_hud.find("nan") == std::string::npos);
+    CHECK(bad_hud.find("inf") == std::string::npos);
 }
 
 } // namespace

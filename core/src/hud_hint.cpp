@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <utility>
 
 namespace vise::core {
@@ -52,8 +53,60 @@ void read_text_thunk(void* user)
     }
 }
 
-// Reads NUL-terminated text of at most hud_hint_max_text bytes. False for a
-// null pointer, a fault, a missing NUL or a control character (DEL included).
+// Strict RFC 3629 UTF-8 validation; rejects C0/DEL/C1 control characters,
+// lone continuations, overlongs, UTF-16 surrogates, and code points > U+10FFFF.
+bool is_valid_utf8_printable(const char* data, std::size_t length) noexcept
+{
+    std::size_t i = 0u;
+    while (i < length) {
+        const auto b0 = static_cast<unsigned char>(data[i]);
+        if (b0 < 0x80u) {
+            if (b0 < 0x20u || b0 == 0x7Fu)
+                return false;
+            ++i;
+            continue;
+        }
+        if (b0 >= 0xC2u && b0 <= 0xDFu) {
+            if (i + 1u >= length)
+                return false;
+            const auto b1 = static_cast<unsigned char>(data[i + 1u]);
+            if ((b1 & 0xC0u) != 0x80u || (b0 == 0xC2u && b1 < 0xA0u))
+                return false;
+            i += 2u;
+            continue;
+        }
+        if (b0 >= 0xE0u && b0 <= 0xEFu) {
+            if (i + 2u >= length)
+                return false;
+            const auto b1 = static_cast<unsigned char>(data[i + 1u]);
+            const auto b2 = static_cast<unsigned char>(data[i + 2u]);
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u)
+                return false;
+            if ((b0 == 0xE0u && b1 < 0xA0u) || (b0 == 0xEDu && b1 >= 0xA0u))
+                return false;
+            i += 3u;
+            continue;
+        }
+        if (b0 >= 0xF0u && b0 <= 0xF4u) {
+            if (i + 3u >= length)
+                return false;
+            const auto b1 = static_cast<unsigned char>(data[i + 1u]);
+            const auto b2 = static_cast<unsigned char>(data[i + 2u]);
+            const auto b3 = static_cast<unsigned char>(data[i + 3u]);
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u)
+                return false;
+            if ((b0 == 0xF0u && b1 < 0x90u) || (b0 == 0xF4u && b1 > 0x8Fu))
+                return false;
+            i += 4u;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+// Reads NUL-terminated UTF-8 text of at most hud_hint_max_text bytes. False for
+// a null pointer, a fault, a missing NUL, invalid UTF-8, or a control character.
 bool read_text(const void* source, std::string& out) noexcept
 {
     if (!source)
@@ -62,11 +115,8 @@ bool read_text(const void* source, std::string& out) noexcept
     read.source = static_cast<const char*>(source);
     if (invoke_guarded(read_text_thunk, &read).faulted || !read.terminated)
         return false;
-    for (std::size_t i = 0; i < read.length; ++i) {
-        const auto c = static_cast<unsigned char>(read.bytes[i]);
-        if (c < 0x20u || c == 0x7Fu)
-            return false;
-    }
+    if (!is_valid_utf8_printable(read.bytes.data(), read.length))
+        return false;
     try {
         out.assign(read.bytes.data(), read.length);
     } catch (...) {
@@ -110,11 +160,22 @@ void report_fault(const HudHintNative& native, const char* step, const void* tar
         native.on_fault(step, target, report);
 }
 
+bool is_set_up(const HudHintNative* native) noexcept
+{
+    return native && native->thread_ready && native->game.native_lock && native->game.lock &&
+           native->game.unlock && native->game.message_manager && native->game.allocate &&
+           native->game.base_init && native->game.part_init && native->game.set_string &&
+           native->game.post && native->game.vtable && native->game.vtable2;
+}
+
 } // namespace
 
 bool resolve_hud_hint(const HudHintHook& hook, uint64_t image_base, uint32_t image_size,
                       HudHintGame& out) noexcept
 {
+    if (image_base == 0u || image_size == 0u ||
+        image_base > std::numeric_limits<uint64_t>::max() - image_size)
+        return false;
     const uint32_t rvas[] = {
         hook.native_lock, hook.lock,      hook.unlock,     hook.message_manager,
         hook.allocate,    hook.base_init, hook.part_init,  hook.set_string,
@@ -187,7 +248,7 @@ uint32_t build_and_post_hud_hint(const HudHintGame& game, const HudHint& hint)
 vise_status_t hud_hint_native(void* user, NativeCallContext& ctx) noexcept
 {
     auto* const native = static_cast<HudHintNative*>(user);
-    if (!native || !native->thread_ready)
+    if (!is_set_up(native))
         return VISE_ERR_INTERNAL;
     if (native->disabled.load(std::memory_order_acquire))
         return VISE_ERR_UNAVAILABLE;

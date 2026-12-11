@@ -1,5 +1,7 @@
 #include <vise/near_hook.hpp>
 
+#include "hook_test_page.hpp"
+
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -7,34 +9,18 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <span>
 #include <string>
 #include <thread>
 
-#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
-#  define VISE_TEST_WIN64 1
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  include <windows.h>
-#else
-#  define VISE_TEST_WIN64 0
+#if VISE_TEST_WIN64
+#  include <tlhelp32.h>
 #endif
 
 namespace {
 
 using vise::core::NearHook;
-
-#define CHECK(...)                                                                \
-    do {                                                                          \
-        if (!(__VA_ARGS__)) {                                                     \
-            std::fprintf(stderr, "%s:%d: %s\n", __func__, __LINE__, #__VA_ARGS__); \
-            return false;                                                         \
-        }                                                                         \
-    } while (false)
 
 using TargetFn = int64_t (*)(int64_t);
 
@@ -81,6 +67,16 @@ bool test_argument_validation()
     // Self-hook (target == detour) is refused.
     CHECK(!hook.install(code.data(), code.data(), nullptr, code, 5u, &error));
     CHECK(error.find("same address") != std::string::npos);
+    // Detour overlapping the 5-byte patched region (target, target + 5) is refused.
+    error.clear();
+    CHECK(!hook.install(code.data(), code.data() + 3u, nullptr, code, 5u, &error));
+    CHECK(error.find("overlap") != std::string::npos);
+    // Address-space overflow for target + expected_prologue.size() is refused.
+    error.clear();
+    void* near_max_target =
+        reinterpret_cast<void*>(std::numeric_limits<std::uintptr_t>::max() - 7u);
+    CHECK(!hook.install(near_max_target, detour, nullptr, code, 5u, &error));
+    CHECK(error.find("overflow") != std::string::npos);
     // Targets whose first 5 bytes cross an aligned 8-byte word boundary are refused on all platforms.
     for (std::size_t unaligned_offset : {4u, 5u, 6u, 7u}) {
         error.clear();
@@ -406,6 +402,297 @@ bool test_win64_unaligned_target_rejected()
     return true;
 }
 
+using VirtualProtectFn = BOOL(WINAPI*)(LPVOID, SIZE_T, DWORD, PDWORD);
+using FlushInstructionCacheFn = BOOL(WINAPI*)(HANDLE, LPCVOID, SIZE_T);
+using Thread32FirstFn = BOOL(WINAPI*)(HANDLE, LPTHREADENTRY32);
+using Thread32NextFn = BOOL(WINAPI*)(HANDLE, LPTHREADENTRY32);
+
+VirtualProtectFn g_real_virtual_protect = nullptr;
+FlushInstructionCacheFn g_real_flush_icache = nullptr;
+Thread32FirstFn g_real_thread32_first = nullptr;
+Thread32NextFn g_real_thread32_next = nullptr;
+void* g_fail_word_addr = nullptr;
+DWORD g_fail_prot = 0;
+bool g_injected = true;
+DWORD g_helper_thread_id = 0;
+HANDLE g_helper_thread = nullptr;
+bool g_helper_thread_seen = false;
+DWORD g_helper_suspend_count = 0;
+
+// Each shim fails the first matching call after g_injected is cleared, and sets it.
+BOOL WINAPI fake_near_virtual_protect(LPVOID addr, SIZE_T size, DWORD new_prot, PDWORD old_prot)
+{
+    if (!g_injected && addr == g_fail_word_addr && size == sizeof(uint64_t) &&
+        new_prot == g_fail_prot) {
+        g_injected = true;
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+    return g_real_virtual_protect(addr, size, new_prot, old_prot);
+}
+
+BOOL WINAPI fake_near_flush_icache(HANDLE process, LPCVOID addr, SIZE_T size)
+{
+    if (!g_injected && addr == g_fail_word_addr && size == sizeof(uint64_t)) {
+        g_injected = true;
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+    return g_real_flush_icache(process, addr, size);
+}
+
+BOOL WINAPI fake_thread32_first_fail(HANDLE, LPTHREADENTRY32)
+{
+    SetLastError(ERROR_GEN_FAILURE);
+    return FALSE;
+}
+
+BOOL WINAPI fake_thread32_first_note(HANDLE snapshot, LPTHREADENTRY32 entry)
+{
+    if (!g_real_thread32_first(snapshot, entry))
+        return FALSE;
+    if (entry->th32ThreadID == g_helper_thread_id)
+        g_helper_thread_seen = true;
+    return TRUE;
+}
+
+// Fails the call after the one that listed the helper, by which time the
+// patcher has suspended it; SuspendThread returns the count from before.
+BOOL WINAPI fake_thread32_next_fail(HANDLE snapshot, LPTHREADENTRY32 entry)
+{
+    if (g_helper_thread_seen) {
+        g_helper_suspend_count = SuspendThread(g_helper_thread);
+        (void)ResumeThread(g_helper_thread);
+        SetLastError(ERROR_GEN_FAILURE);
+        return FALSE;
+    }
+    if (!g_real_thread32_next(snapshot, entry))
+        return FALSE;
+    if (entry->th32ThreadID == g_helper_thread_id)
+        g_helper_thread_seen = true;
+    return TRUE;
+}
+
+DWORD WINAPI wait_for_event_thread(void* event_handle)
+{
+    (void)WaitForSingleObject(static_cast<HANDLE>(event_handle), INFINITE);
+    return 0;
+}
+
+bool test_win64_restore_and_flush_failures()
+{
+    const std::span<const uint8_t> prologue(synthetic_code, 12u);
+
+    // 1. Install: VirtualProtect restore fails after commit. The hook is
+    //    installed and reports the error, and uninstall restores the target.
+    {
+        CodePage page;
+        CHECK(load_code(page, 0u));
+        auto* target = static_cast<uint8_t*>(page.ptr);
+        const auto target_fn = reinterpret_cast<TargetFn>(target);
+
+        std::atomic<void*> published{nullptr};
+        g_fail_word_addr = target;
+        g_injected = false;
+        g_fail_prot = PAGE_EXECUTE_READ;
+        NearHook hook;
+        std::string error;
+        {
+            hook_test::IatOverride vp;
+            CHECK(vp.install("VirtualProtect", &fake_near_virtual_protect, g_real_virtual_protect));
+            CHECK(hook.install(target, reinterpret_cast<void*>(&detour_add_100), nullptr,
+                               prologue, 5u, &error, &published));
+        }
+        CHECK(error.find("installed") != std::string::npos);
+        CHECK(error.find("page protection") != std::string::npos);
+        CHECK(hook.installed());
+        CHECK(published.load() != nullptr);
+        g_trampoline = reinterpret_cast<TargetFn>(published.load());
+        CHECK(target_fn(10) == 117);
+        g_trampoline = nullptr;
+        CHECK(hook.uninstall());
+        CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
+        CHECK(target_fn(10) == 17);
+        DWORD ignored = 0;
+        CHECK(VirtualProtect(target, 4096u, PAGE_EXECUTE_READ, &ignored) != 0);
+    }
+
+    // 2. Install: FlushInstructionCache fails after commit. Same rule.
+    {
+        CodePage page;
+        CHECK(load_code(page, 0u));
+        auto* target = static_cast<uint8_t*>(page.ptr);
+        const auto target_fn = reinterpret_cast<TargetFn>(target);
+
+        std::atomic<void*> published{nullptr};
+        g_fail_word_addr = target;
+        g_injected = false;
+        NearHook hook;
+        std::string error;
+        {
+            hook_test::IatOverride flush;
+            CHECK(flush.install("FlushInstructionCache", &fake_near_flush_icache, g_real_flush_icache));
+            CHECK(hook.install(target, reinterpret_cast<void*>(&detour_add_100), nullptr,
+                               prologue, 5u, &error, &published));
+        }
+        CHECK(error.find("installed") != std::string::npos);
+        CHECK(error.find("instruction cache") != std::string::npos);
+        CHECK(hook.installed());
+        CHECK(published.load() != nullptr);
+        // The shim failed the flush; run the new bytes only after a real one.
+        CHECK(FlushInstructionCache(GetCurrentProcess(), target, NearHook::patch_len) != 0);
+        g_trampoline = reinterpret_cast<TargetFn>(published.load());
+        CHECK(target_fn(10) == 117);
+        g_trampoline = nullptr;
+        CHECK(hook.uninstall());
+        CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
+        CHECK(target_fn(10) == 17);
+    }
+
+    // 3. Uninstall: FlushInstructionCache fails after restoring original bytes.
+    {
+        CodePage page;
+        CHECK(load_code(page, 0u));
+        auto* target = static_cast<uint8_t*>(page.ptr);
+        const auto target_fn = reinterpret_cast<TargetFn>(target);
+
+        NearHook hook;
+        CHECK(hook.install(target, reinterpret_cast<void*>(&detour_add_100), nullptr,
+                           prologue, 5u));
+        g_fail_word_addr = target;
+        g_injected = false;
+        {
+            hook_test::IatOverride flush;
+            CHECK(flush.install("FlushInstructionCache", &fake_near_flush_icache, g_real_flush_icache));
+            CHECK(hook.uninstall());
+        }
+        CHECK(g_injected);
+        CHECK(!hook.installed());
+        CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
+        // The shim failed the flush; run the new bytes only after a real one.
+        CHECK(FlushInstructionCache(GetCurrentProcess(), target, NearHook::patch_len) != 0);
+        CHECK(target_fn(10) == 17);
+    }
+
+    // 4. Uninstall: making the word writable fails once. The retry restores it.
+    {
+        CodePage page;
+        CHECK(load_code(page, 0u));
+        auto* target = static_cast<uint8_t*>(page.ptr);
+        const auto target_fn = reinterpret_cast<TargetFn>(target);
+
+        NearHook hook;
+        CHECK(hook.install(target, reinterpret_cast<void*>(&detour_add_100), nullptr,
+                           prologue, 5u));
+        g_fail_word_addr = target;
+        g_injected = false;
+        g_fail_prot = PAGE_EXECUTE_READWRITE;
+        {
+            hook_test::IatOverride vp;
+            CHECK(vp.install("VirtualProtect", &fake_near_virtual_protect, g_real_virtual_protect));
+            CHECK(hook.uninstall());
+        }
+        CHECK(g_injected);
+        CHECK(!hook.installed());
+        CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
+        CHECK(target_fn(10) == 17);
+    }
+
+    // 5. Install: making the word writable fails. The refusal puts the
+    //    previous output back.
+    {
+        CodePage page;
+        CHECK(load_code(page, 0u));
+        auto* target = static_cast<uint8_t*>(page.ptr);
+        const auto target_fn = reinterpret_cast<TargetFn>(target);
+
+        std::atomic<void*> published{target};
+        g_fail_word_addr = target;
+        g_injected = false;
+        g_fail_prot = PAGE_EXECUTE_READWRITE;
+        NearHook hook;
+        std::string error;
+        {
+            hook_test::IatOverride vp;
+            CHECK(vp.install("VirtualProtect", &fake_near_virtual_protect, g_real_virtual_protect));
+            CHECK(!hook.install(target, reinterpret_cast<void*>(&detour_add_100), nullptr,
+                                prologue, 5u, &error, &published));
+        }
+        CHECK(g_injected);
+        CHECK(error.find("writable") != std::string::npos);
+        CHECK(!hook.installed());
+        CHECK(published.load() == target);
+        CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
+        CHECK(target_fn(10) == 17);
+    }
+
+    return true;
+}
+
+bool test_win64_incomplete_thread_enumeration_refused()
+{
+    const std::span<const uint8_t> prologue(synthetic_code, 12u);
+
+    // 1. Thread32First failure must refuse install rather than patching unsuspended.
+    {
+        CodePage page;
+        CHECK(load_code(page, 0u));
+        auto* target = static_cast<uint8_t*>(page.ptr);
+        NearHook hook;
+        std::string error;
+        {
+            hook_test::IatOverride first;
+            CHECK(first.install("Thread32First", &fake_thread32_first_fail, g_real_thread32_first));
+            CHECK(!hook.install(target, reinterpret_cast<void*>(&detour_add_100), nullptr,
+                                prologue, 5u, &error));
+        }
+        CHECK(error.find("suspended") != std::string::npos);
+        CHECK(!hook.installed());
+        CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
+    }
+
+    // 2. Thread32Next stopping without ERROR_NO_MORE_FILES must refuse install
+    //    and resume any threads already suspended.
+    {
+        CodePage page;
+        CHECK(load_code(page, 0u));
+        auto* target = static_cast<uint8_t*>(page.ptr);
+        HANDLE stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        CHECK(stop_event != nullptr);
+        DWORD helper_id = 0;
+        HANDLE helper =
+            CreateThread(nullptr, 0, &wait_for_event_thread, stop_event, 0, &helper_id);
+        CHECK(helper != nullptr);
+        g_helper_thread_id = helper_id;
+        g_helper_thread = helper;
+        g_helper_thread_seen = false;
+        g_helper_suspend_count = 0;
+
+        NearHook hook;
+        std::string error;
+        {
+            hook_test::IatOverride first;
+            CHECK(first.install("Thread32First", &fake_thread32_first_note, g_real_thread32_first));
+            hook_test::IatOverride next;
+            CHECK(next.install("Thread32Next", &fake_thread32_next_fail, g_real_thread32_next));
+            CHECK(!hook.install(target, reinterpret_cast<void*>(&detour_add_100), nullptr,
+                                prologue, 5u, &error));
+        }
+        CHECK(error.find("suspended") != std::string::npos);
+        CHECK(!hook.installed());
+        CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
+        CHECK(g_helper_suspend_count == 1u);
+
+        CHECK(SetEvent(stop_event) != 0);
+        const DWORD wait_status = WaitForSingleObject(helper, 2000);
+        (void)CloseHandle(helper);
+        (void)CloseHandle(stop_event);
+        CHECK(wait_status == WAIT_OBJECT_0);
+    }
+
+    return true;
+}
+
 #endif // VISE_TEST_WIN64
 
 } // namespace
@@ -424,6 +711,10 @@ int main()
     if (!test_win64_thread_inside_patch_refused())
         return 1;
     if (!test_win64_install_while_called())
+        return 1;
+    if (!test_win64_restore_and_flush_failures())
+        return 1;
+    if (!test_win64_incomplete_thread_enumeration_refused())
         return 1;
 #endif
     std::puts("VISE near hook tests passed");

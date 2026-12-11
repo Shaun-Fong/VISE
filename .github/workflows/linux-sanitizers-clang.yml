@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   linux-gcc-asan-ubsan:
-    name: Linux GCC ASan + UBSan (-Werror)
+    name: Linux GCC ASan + UBSan + LSan (-Werror)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -30,7 +30,7 @@ jobs:
           g++ --version | head -n 1
           cmake --version | head -n 1
 
-      - name: Configure (GCC ASan + UBSan + -Werror)
+      - name: Configure (GCC ASan + UBSan + LSan + -Werror)
         run: |
           cmake -S . -B build-asan \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
@@ -50,7 +50,7 @@ jobs:
       - name: Build
         run: cmake --build build-asan --parallel "$(nproc)"
 
-      - name: Test (ASan + UBSan)
+      - name: Test (ASan + UBSan + LSan)
         run: |
           set -euo pipefail
           mkdir -p "$PWD/build-asan/tmp"
@@ -61,14 +61,16 @@ jobs:
           integer-divide-by-zero:trigger_int_divide_by_zero
           integer-divide-by-zero:trigger_fault_mode
           EOF
-          # Note: detect_leaks=0 until PR #51 (LSan cleanup) lands; once merged, flip
-          # to detect_leaks=1 for continuous LeakSanitizer enforcement.
+          # detect_leaks=1 enforces continuous LeakSanitizer checks across all portable
+          # CTest targets (including vise.offline.parser_fuzz_smoke).
           # handle_segv=0:handle_sigfpe=0:allow_user_segv_handler=1 allow POSIX
           # fault_guard tests to verify hardware-fault isolation under ASan.
-          TMPDIR="$PWD/build-asan/tmp" \
-          ASAN_OPTIONS="detect_leaks=0:handle_segv=0:handle_sigfpe=0:allow_user_segv_handler=1:abort_on_error=1:halt_on_error=1" \
-          UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1:suppressions=$PWD/build-asan/ubsan.supp" \
+          export TMPDIR="$PWD/build-asan/tmp"
+          export ASAN_OPTIONS="detect_leaks=1:handle_segv=0:handle_sigfpe=0:allow_user_segv_handler=1:abort_on_error=1:halt_on_error=1"
+          export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1:suppressions=$PWD/build-asan/ubsan.supp"
           ctest --test-dir build-asan --output-on-failure --no-tests=error
+          # Run an extended deterministic parser fuzz pass under ASan + UBSan + LSan.
+          ./build-asan/tests/fuzz/vise_parser_fuzz_tests --iterations 50000
 
   linux-clang-werror:
     name: Linux Clang -Werror (libc++)

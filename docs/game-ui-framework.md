@@ -326,6 +326,12 @@ cleared or the game exits; `close_all` clears labels this module set.
 handle>`, plus optional `style` (default `0x85C4987B`), `color`, `sprite` and
 `scale`. `color`/`sprite` are joaat hashes. `remove_blip` passes the id through a
 4-byte buffer because `MAP::REMOVE_BLIP` takes an `i32*` out-ref and zeroes it.
+`MAP::REMOVE_BLIP` only removes a blip the calling game script made, and VISE's
+ticks run under more than one script. A blip the game left in place on the
+tick of the call is tried again on every `GameUI.update` and goes on the next
+tick under the script that made it, so `remove_blip`, `map.remove_poi` and
+`map.clear` answer `true` for it. A script that unloads before that tick
+leaves the blip on the map.
 
 `image` draws through `vise.ui.draw_image` from a `vise.ui.on_hud` /
 `vise.ui.on_menu` callback, not from the tick. `sound` calls `vise.audio.play`.
@@ -383,7 +389,8 @@ Verified blip natives used or documented (build 1.0.2.1):
 | `MAP::BLIP_ADD_FOR_ENTITY` | `0x2591839EDC08B3D0` | `u32,h,u32,i32,v3,b->i32` | blip on an entity |
 | `MAP::BLIP_ADD_FOR_RADIUS` | `0x15C345EFBC2ED6F4` | `u32,v3,f32,b->i32` | radius blip (not used) |
 | `MAP::REMOVE_BLIP` | `0xB8555AB50D3C3625` | `u64->` | 4-byte out-ref |
-| `MAP::DOES_BLIP_EXIST` | `0xBF7F4C4E327D05E8` | `i32->b` | re-add check |
+| `MAP::DOES_BLIP_EXIST` | `0xBF7F4C4E327D05E8` | `i32->b` | re-add check at the origin |
+| `MAP::GET_BLIP_COORDS` | `0x684259FCDFE3CE68` | `i32->v3` | re-add check |
 | `MAP::SET_BLIP_SPRITE` | `0xF812ADA38B08B2CD` | `i32,u32,b->` | sprite hash |
 | `MAP::_BLIP_SET_STYLE` | `0x67B53D6E12269B48` | `i32,u32->b` | style hash |
 | `MAP::_BLIP_OVERRIDE_COLOUR` | `0xB8122E322D15FD34` | `i32,b,i32->b` | colour hash |
@@ -403,8 +410,11 @@ Custom POIs (default `persist = true`) are saved as JSON under the
 validated before anything reaches a native. Saved POIs reload when
 `game_ui.luau` is required and are added when natives are available.
 `GameUI.update` checks their blips (about every 30 updates) with
-`MAP::DOES_BLIP_EXIST` and re-adds the missing ones, which covers a save load
-or a world that comes back. Only POIs are re-added, because their coords are
+`MAP::GET_BLIP_COORDS` and re-adds the missing ones, which covers a save load
+or a world that comes back. `MAP::DOES_BLIP_EXIST` answers only for blips the
+calling game script made, and VISE's ticks run under more than one script, so
+it is asked only for a blip at `0, 0, 0`, which `GET_BLIP_COORDS` cannot tell
+from a missing one. Only POIs are re-added, because their coords are
 stored; a plain `GameUI.blip` stays the caller's to keep or remove.
 `GameUI.close_all` removes the live blips but keeps the saved entries so they
 return on the next load; `map.clear` deletes them.

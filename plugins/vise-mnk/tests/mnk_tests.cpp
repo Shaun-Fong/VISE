@@ -3,6 +3,7 @@
 #include "mnk_mapper.hpp"
 #include "sdl3_bridge.hpp"
 
+#include <clocale>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -974,6 +975,24 @@ void test_ini_bom_sections_overflow_and_paths() {
         EXPECT(vise_mnk::resolve_base_dir("/") == std::filesystem::path("/"));
         EXPECT(vise_mnk::resolve_base_dir("plugins") == std::filesystem::path("plugins"));
     }
+
+    // Folder names the system code page cannot spell: path::string() throws on
+    // them. No legacy code page has the emoji, so this holds on every machine.
+    {
+        const std::filesystem::path game(u8"/games/\u03A0\u03B1\u03B9\u03C7\u03BD\u03AF\u03B4\u03B9 \u30B2\u30FC\u30E0 \U0001F600");
+        EXPECT(vise_mnk::resolve_base_dir(game / "plugins") == game);
+        EXPECT(vise_mnk::resolve_base_dir(game) == game);
+    }
+
+    // A comma-decimal locale must not change how settings are read or written.
+    // Where the locale is not installed, setlocale leaves "C" in place.
+    {
+        std::setlocale(LC_ALL, "de-DE");
+        const auto cfg = vise_mnk::parse_config_text("sensitivity = 1.50\n");
+        EXPECT(cfg.sensitivity == 1.5f);
+        EXPECT(vise_mnk::serialize_mnk_config(cfg).find("1.50") != std::string::npos);
+        std::setlocale(LC_ALL, "C");
+    }
 }
 
 void test_native_mnk_runner_auto_standby() {
@@ -1012,6 +1031,276 @@ void test_native_mnk_runner_auto_standby() {
 
     (void)vise_mnk::parse_config_text("[vise-mnk]\nenabled = 1\n", &explicit_flag);
     EXPECT(explicit_flag);
+
+    // CNF-Larp naming variants and full-path exe names trigger auto-standby.
+    EXPECT(vise_mnk::should_auto_standby_for_native_runner(
+        false, NativeMnkRunnerProbe{"cnf-larp.exe", false, false}, &reason));
+    EXPECT(reason != nullptr);
+    EXPECT(vise_mnk::should_auto_standby_for_native_runner(
+        false, NativeMnkRunnerProbe{"CNF_LARP.EXE", false, false}, &reason));
+    EXPECT(reason != nullptr);
+    EXPECT(vise_mnk::should_auto_standby_for_native_runner(
+        false, NativeMnkRunnerProbe{"C:\\Games\\LarpCity\\larp.exe", false, false}, &reason));
+    EXPECT(reason != nullptr);
+    EXPECT(vise_mnk::should_auto_standby_for_native_runner(
+        false, NativeMnkRunnerProbe{"/opt/runners/cnf-larp", false, false}, nullptr));
+
+    // Empty or malformed `enabled = ...` MUST NOT mark enabled as explicitly configured.
+    explicit_flag = true;
+    const auto empty_en = vise_mnk::parse_config_text("[vise-mnk]\nenabled = \n", &explicit_flag);
+    EXPECT(!explicit_flag);
+    EXPECT(empty_en.enabled == true);
+
+    explicit_flag = true;
+    const auto bogus_en = vise_mnk::parse_config_text("[vise-mnk]\nenabled = auto\n", &explicit_flag);
+    EXPECT(!explicit_flag);
+    EXPECT(bogus_en.enabled == true);
+
+    // `enabled = 1` inside a foreign section must not set explicit_flag.
+    explicit_flag = true;
+    (void)vise_mnk::parse_config_text("[other]\nenabled = 1\n", &explicit_flag);
+    EXPECT(!explicit_flag);
+
+    // Valid `enabled = 0` followed by bogus `enabled = maybe` retains explicit false.
+    explicit_flag = false;
+    const auto keep_valid = vise_mnk::parse_config_text(
+        "[vise-mnk]\nenabled = 0\nenabled = maybe\n", &explicit_flag);
+    EXPECT(explicit_flag);
+    EXPECT(keep_valid.enabled == false);
+}
+
+void test_negative_zero_and_config_io_guards() {
+    // Negative zero parses and clamps to positive +0.0f (never "-0.00" in logs).
+    {
+        const auto cfg = vise_mnk::parse_config_text(
+            "deadzone_comp = -0.0\n"
+            "mouse_smoothing = -0.0\n");
+        EXPECT(cfg.deadzone_comp == 0.0f);
+        EXPECT(!std::signbit(cfg.deadzone_comp));
+        EXPECT(cfg.mouse_smoothing == 0.0f);
+        EXPECT(!std::signbit(cfg.mouse_smoothing));
+
+        vise_mnk::MnkConfig neg_zero{};
+        neg_zero.deadzone_comp = -0.0f;
+        neg_zero.mouse_smoothing = -0.0f;
+        const auto clamped = vise_mnk::clamp_mnk_config(neg_zero);
+        EXPECT(clamped.deadzone_comp == 0.0f && !std::signbit(clamped.deadzone_comp));
+        EXPECT(clamped.mouse_smoothing == 0.0f && !std::signbit(clamped.mouse_smoothing));
+    }
+
+    // parse_float edge cases: leading/trailing dot, signs, malformed multiple dots.
+    {
+        const auto cfg = vise_mnk::parse_config_text(
+            "sensitivity = .5\n"
+            "aim_sens_mult = 1.\n"
+            "deadzone_comp = +.25\n"
+            "mouse_smoothing = 1.2.3\n"
+            "walk_scale = .\n");
+        EXPECT(std::fabs(cfg.sensitivity - 0.50f) < 0.001f);
+        EXPECT(std::fabs(cfg.aim_sens_mult - 1.00f) < 0.001f);
+        EXPECT(std::fabs(cfg.deadzone_comp - 0.25f) < 0.001f);
+        EXPECT(std::fabs(cfg.mouse_smoothing - vise_mnk::kMouseSmoothingDefault) < 0.001f);
+        EXPECT(std::fabs(cfg.walk_scale - vise_mnk::kWalkScaleDefault) < 0.001f);
+    }
+
+    // Oversized config files (> kMaxConfigFileBytes) and directory paths are safely ignored.
+    std::error_code ec;
+    const auto tmp_dir = std::filesystem::temp_directory_path(ec);
+    if (!ec) {
+        bool found = true;
+        bool explicit_en = true;
+        (void)vise_mnk::load_config_file(tmp_dir, &found, &explicit_en);
+        EXPECT(!found);
+        EXPECT(!explicit_en);
+
+        const auto huge_path = tmp_dir / "vise_mnk_unit_test_oversized.ini";
+        {
+            std::ofstream out(huge_path, std::ios::binary | std::ios::trunc);
+            const std::string chunk(4096u, ' ');
+            for (std::size_t written = 0u; written <= vise_mnk::kMaxConfigFileBytes; written += chunk.size()) {
+                out.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+            }
+        }
+        found = true;
+        explicit_en = true;
+        const auto ignored = vise_mnk::load_config_file(huge_path, &found, &explicit_en);
+        EXPECT(!found);
+        EXPECT(!explicit_en);
+        EXPECT(ignored.enabled == true);
+
+        // Saving under a regular file acting as a parent directory must fail cleanly.
+        EXPECT(!vise_mnk::save_mnk_config(huge_path / "child.ini", vise_mnk::MnkConfig{}));
+        std::filesystem::remove(huge_path, ec);
+    }
+}
+
+void test_raw_mouse_accumulator_saturation_and_consume() {
+    using vise_mnk::RawMouseAccumulator;
+
+    // Positive saturation without signed overflow UB.
+    {
+        RawMouseAccumulator acc{};
+        acc.add_delta(std::numeric_limits<std::int32_t>::max(), std::numeric_limits<std::int64_t>::max());
+        acc.add_delta(std::numeric_limits<std::int32_t>::max(), std::numeric_limits<std::int64_t>::max());
+        acc.add_wheel(std::numeric_limits<std::int64_t>::max());
+        acc.add_wheel(120);
+        EXPECT(acc.dx == RawMouseAccumulator::kMaxDeltaAccum);
+        EXPECT(acc.dy == RawMouseAccumulator::kMaxDeltaAccum);
+        EXPECT(acc.wheel == RawMouseAccumulator::kMaxWheelAccum);
+
+        float dx = 0.0f;
+        float dy = 0.0f;
+        int wheel = 0;
+        acc.consume(dx, dy, wheel);
+        EXPECT(dx == static_cast<float>(RawMouseAccumulator::kMaxDeltaAccum));
+        EXPECT(dy == static_cast<float>(RawMouseAccumulator::kMaxDeltaAccum));
+        EXPECT(wheel == 1);
+        EXPECT(acc.dx == 0 && acc.dy == 0 && acc.wheel == 0);
+    }
+
+    // Negative saturation without signed overflow UB.
+    {
+        RawMouseAccumulator acc{};
+        acc.add_delta(std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int64_t>::min());
+        acc.add_delta(std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int64_t>::min());
+        acc.add_wheel(std::numeric_limits<std::int64_t>::min());
+        acc.add_wheel(-120);
+        EXPECT(acc.dx == -RawMouseAccumulator::kMaxDeltaAccum);
+        EXPECT(acc.dy == -RawMouseAccumulator::kMaxDeltaAccum);
+        EXPECT(acc.wheel == -RawMouseAccumulator::kMaxWheelAccum);
+
+        float dx = 0.0f;
+        float dy = 0.0f;
+        int wheel = 0;
+        acc.consume(dx, dy, wheel);
+        EXPECT(dx == -static_cast<float>(RawMouseAccumulator::kMaxDeltaAccum));
+        EXPECT(dy == -static_cast<float>(RawMouseAccumulator::kMaxDeltaAccum));
+        EXPECT(wheel == -1);
+        EXPECT(acc.dx == 0 && acc.dy == 0 && acc.wheel == 0);
+    }
+
+    // Opposing wheel deltas cancel cleanly to 0 and clear() resets state.
+    {
+        RawMouseAccumulator acc{};
+        acc.add_delta(15, -25);
+        acc.add_wheel(120);
+        acc.add_wheel(-120);
+        float dx = 0.0f;
+        float dy = 0.0f;
+        int wheel = 99;
+        acc.consume(dx, dy, wheel);
+        EXPECT(dx == 15.0f && dy == -25.0f && wheel == 0);
+
+        acc.add_delta(5, 5);
+        acc.add_wheel(120);
+        acc.clear();
+        EXPECT(acc.dx == 0 && acc.dy == 0 && acc.wheel == 0);
+    }
+}
+
+void test_mapper_extreme_deltas_subnormal_and_lifecycle_resets() {
+    // Extreme FLT_MAX deltas at max sensitivity + max ADS multiplier stay finite and preserve 2D angle.
+    {
+        vise_mnk::MnkConfig cfg{};
+        cfg.sensitivity = vise_mnk::kSensitivityMax;
+        cfg.aim_sens_mult = vise_mnk::kAimSensMultMax;
+        cfg.deadzone_comp = 0.0f;
+
+        vise_mnk::MnkMapper mapper{};
+        vise_mnk::MnkInputSnapshot in{};
+        in.mouse_look_active = true;
+        in.mouse_rmb = true;
+        in.mouse_dx = std::numeric_limits<float>::max();
+        in.mouse_dy = -std::numeric_limits<float>::max() * 0.25f;
+        const auto pad = mapper.update(in, cfg);
+        const double mag = std::hypot(static_cast<double>(pad.sThumbRX), static_cast<double>(pad.sThumbRY));
+        EXPECT(std::fabs(mag - 32767.0) < 5.0);
+        const double ratio = static_cast<double>(pad.sThumbRX) / static_cast<double>(pad.sThumbRY);
+        EXPECT(std::fabs(ratio - 4.0) < 0.01);
+    }
+
+    // Single-axis NaN does not discard the other finite axis.
+    {
+        vise_mnk::MnkConfig cfg{};
+        cfg.deadzone_comp = 0.0f;
+        vise_mnk::MnkMapper mapper{};
+        vise_mnk::MnkInputSnapshot in{};
+        in.mouse_look_active = true;
+        in.mouse_dx = std::numeric_limits<float>::quiet_NaN();
+        in.mouse_dy = -10.0f;
+        const auto pad = mapper.update(in, cfg);
+        EXPECT(pad.sThumbRX == 0);
+        EXPECT(pad.sThumbRY > 17000);
+    }
+
+    // Subnormal / sub-epsilon deltas never falsely trigger deadzone compensation boost.
+    {
+        vise_mnk::MnkConfig cfg{};
+        cfg.deadzone_comp = 0.35f;
+        vise_mnk::MnkMapper mapper{};
+        vise_mnk::MnkInputSnapshot in{};
+        in.mouse_look_active = true;
+        in.mouse_dx = 1e-35f;
+        in.mouse_dy = -1e-35f;
+        const auto pad = mapper.update(in, cfg);
+        EXPECT(pad.sThumbRX == 0 && pad.sThumbRY == 0);
+    }
+
+    // Deactivating mouse_look_active resets smoother state cleanly.
+    {
+        vise_mnk::MnkConfig cfg{};
+        vise_mnk::MnkMapper mapper{};
+        vise_mnk::MnkInputSnapshot in{};
+        in.mouse_look_active = true;
+        in.mouse_dx = 12.0f;
+        EXPECT(mapper.update(in, cfg).sThumbRX > 10000);
+
+        in.mouse_look_active = false;
+        in.mouse_dx = 0.0f;
+        EXPECT(mapper.update(in, cfg).sThumbRX == 0);
+
+        in.mouse_look_active = true;
+        EXPECT(mapper.update(in, cfg).sThumbRX == 0);
+    }
+
+    // Wheel input blocked when mouse_buttons_allowed == false and mouse_look_active == false;
+    // active wheel pulse cancelled immediately on focus loss.
+    {
+        vise_mnk::MnkConfig cfg{};
+        cfg.mouse_wheel_enabled = true;
+        vise_mnk::MnkMapper mapper{};
+
+        vise_mnk::MnkInputSnapshot blocked{};
+        blocked.mouse_look_active = false;
+        blocked.mouse_buttons_allowed = false;
+        blocked.mouse_wheel = 1;
+        EXPECT(mapper.update(blocked, cfg).wButtons == 0u);
+
+        vise_mnk::MnkInputSnapshot active{};
+        active.mouse_wheel = 1;
+        EXPECT((mapper.update(active, cfg).wButtons & vise_mnk::kBtnDpadUp) != 0u);
+
+        active.mouse_wheel = 0;
+        active.focused = false;
+        EXPECT(mapper.update(active, cfg).wButtons == 0u);
+
+        active.focused = true;
+        EXPECT(mapper.update(active, cfg).wButtons == 0u);
+    }
+
+    // format_sdl_version boundary & null-buffer safety.
+    {
+        char buf[32]{};
+        vise_mnk::format_sdl_version(std::numeric_limits<std::int32_t>::min(), buf, sizeof(buf));
+        EXPECT(std::string(buf) == "0.0.0");
+        vise_mnk::format_sdl_version(std::numeric_limits<std::int32_t>::max(), buf, sizeof(buf));
+        EXPECT(std::string(buf) == "2147.483.647");
+        vise_mnk::format_sdl_version(3004022, nullptr, 16u);
+        vise_mnk::format_sdl_version(3004022, buf, 0u);
+        char tiny[4]{};
+        vise_mnk::format_sdl_version(3004022, tiny, sizeof(tiny));
+        EXPECT(std::string(tiny) == "3.4");
+    }
 }
 
 } // namespace
@@ -1193,6 +1482,9 @@ int main() {
     test_menu_ext_reports_vise_menu_open_state();
     test_menu_ext_attach_keeps_the_query_when_registration_fails();
     test_menu_ext_calls_survive_a_throwing_table();
+    test_negative_zero_and_config_io_guards();
+    test_raw_mouse_accumulator_saturation_and_consume();
+    test_mapper_extreme_deltas_subnormal_and_lifecycle_resets();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "vise_mnk_tests FAILED (%d failure(s))\n", g_failures);

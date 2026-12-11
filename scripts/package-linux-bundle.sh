@@ -7,8 +7,8 @@
 #   - plugins/hello.so (if built and unless --no-hello)
 #   - profiles/1.0.2.1.json
 #   - profiles/natives.1.0.2.1.json
-#   - scripts/lib/*.luau (vise_helpers.luau, math_helpers.luau)
-#   - scripts/examples/*.luau
+#   - scripts/lib/*.luau (vise_helpers.luau, math_helpers.luau) and scripts/lib/*.png (the UI kit's atlas)
+#   - scripts/examples/*.luau and scripts/examples/ui_kit_examples/*.png (the UI kit examples' pictures)
 #   - sdk/vscode/* (tasks.json, vise.ini.schema.json, settings, snippets)
 #   - sdk/luau/vise.d.luau
 #   - vise.ini
@@ -79,13 +79,13 @@ resolve_path() {
     esac
 
     if [ -d "$candidate" ]; then
-        (cd "$candidate" && pwd -P)
+        (cd -- "$candidate" && pwd -P)
     else
         local parent base abs_parent
-        parent="$(dirname "$candidate")"
-        base="$(basename "$candidate")"
+        parent="$(dirname -- "$candidate")"
+        base="$(basename -- "$candidate")"
         if [ -d "$parent" ]; then
-            abs_parent="$(cd "$parent" && pwd -P)"
+            abs_parent="$(cd -- "$parent" && pwd -P)"
             printf '%s/%s' "${abs_parent%/}" "$base"
         else
             printf '%s' "$candidate"
@@ -139,7 +139,7 @@ verify_elf64_x86_64() {
 
     if command -v file >/dev/null 2>&1; then
         local finfo
-        finfo="$(file -b "$file_path" 2>&1)" || die "file(1) failed on $label ('$file_path'): $finfo"
+        finfo="$(file -Lb "$file_path" 2>&1)" || die "file(1) failed on $label ('$file_path'): $finfo"
         printf '%s\n' "$finfo" | grep -Eq 'ELF 64-bit LSB (shared object|pie executable), x86-64' \
             || die "$label failed ELF64 x86-64 verification: $finfo"
         checked=1
@@ -216,6 +216,11 @@ if [[ ! "$VERSION" =~ ^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$ ]]; then
     die "Invalid --version '$VERSION': expected 1-64 characters from [0-9A-Za-z._-]."
 fi
 
+[ -n "$BUILD_DIR" ] || die "Invalid --build-dir: path must not be empty."
+if [ -n "${SOURCE_DATE_EPOCH:-}" ] && [[ ! "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]]; then
+    die "Invalid SOURCE_DATE_EPOCH '${SOURCE_DATE_EPOCH}': expected a non-negative integer."
+fi
+
 BUILD_ROOT="$(resolve_path "$BUILD_DIR" "$REPO_ROOT")"
 if [ -z "$OUT_DIR" ]; then
     OUT_ROOT="${BUILD_ROOT}/dist"
@@ -276,7 +281,9 @@ LIB_FILES=()
 if [ -d "$LIB_DIR" ]; then
     while IFS= read -r lib_file; do
         [ -n "$lib_file" ] && LIB_FILES+=("$lib_file")
-    done < <(find "$LIB_DIR" -maxdepth 1 -type f -name '*.luau' | LC_ALL=C sort)
+    # make-ui-kit-atlas.py --swf output is made from the player's own game: never shipped.
+    done < <(find "$LIB_DIR" -maxdepth 1 -type f \( -name '*.luau' -o -name '*.png' \) \
+        ! -name 'ui_kit_font_game.luau' ! -name 'ui_kit_atlas_game.png' | LC_ALL=C sort)
 fi
 
 EXAMPLE_FILES=()
@@ -284,6 +291,14 @@ if [ -d "$EXAMPLES_DIR" ]; then
     while IFS= read -r example_file; do
         [ -n "$example_file" ] && EXAMPLE_FILES+=("$example_file")
     done < <(find "$EXAMPLES_DIR" -maxdepth 1 -type f -name '*.luau' | LC_ALL=C sort)
+fi
+
+# Pictures the UI kit examples show; they sit beside the examples, as the examples expect.
+EXAMPLE_PICTURE_FILES=()
+if [ -d "$EXAMPLES_DIR/ui_kit_examples" ]; then
+    while IFS= read -r picture_file; do
+        [ -n "$picture_file" ] && EXAMPLE_PICTURE_FILES+=("$picture_file")
+    done < <(find "$EXAMPLES_DIR/ui_kit_examples" -maxdepth 1 -type f -name '*.png' | LC_ALL=C sort)
 fi
 
 VSCODE_FILES=()
@@ -352,9 +367,9 @@ copy_elf() {
     local src="$1"
     local rel="$2"
     verify_elf64_x86_64 "$src" "Source binary '${rel}'"
-    mkdir -p "$(dirname "${BUNDLE_ROOT}/${rel}")"
-    cp "$src" "${BUNDLE_ROOT}/${rel}"
-    chmod 0755 "${BUNDLE_ROOT}/${rel}"
+    mkdir -p -- "$(dirname -- "${BUNDLE_ROOT}/${rel}")"
+    cp -L -- "$src" "${BUNDLE_ROOT}/${rel}"
+    chmod 0755 -- "${BUNDLE_ROOT}/${rel}"
     ELF_BINARIES+=("$rel")
 }
 
@@ -362,9 +377,9 @@ copy_data() {
     local src="$1"
     local rel="$2"
     local dest="${BUNDLE_ROOT}/${rel}"
-    mkdir -p "$(dirname "$dest")"
-    cp "$src" "$dest"
-    chmod 0644 "$dest"
+    mkdir -p -- "$(dirname -- "$dest")"
+    cp -L -- "$src" "$dest"
+    chmod 0644 -- "$dest"
 }
 
 BUNDLED_PLUGINS=()
@@ -390,6 +405,13 @@ for example_file in "${EXAMPLE_FILES[@]}"; do
     copy_data "$example_file" "scripts/examples/${base_name}"
 done
 
+if [ "${#EXAMPLE_PICTURE_FILES[@]}" -gt 0 ]; then
+    for picture_file in "${EXAMPLE_PICTURE_FILES[@]}"; do
+        base_name="$(basename "$picture_file")"
+        copy_data "$picture_file" "scripts/examples/ui_kit_examples/${base_name}"
+    done
+fi
+
 for vscode_file in "${VSCODE_FILES[@]}"; do
     base_name="$(basename "$vscode_file")"
     copy_data "$vscode_file" "sdk/vscode/${base_name}"
@@ -401,6 +423,7 @@ cat <<'EOF' > "${BUNDLE_ROOT}/vise.ini"
 tick_hz = 60
 log_level = info
 poll_interval_ms = 25
+enable_plugin_watch = false
 enable_luau_watch = true
 scripts_dir = scripts
 EOF
@@ -469,11 +492,21 @@ PAYLOAD_LIST="${WORK_DIR}/payload_files.txt"
     find . -type f | sed 's|^\./||' | LC_ALL=C sort > "$EXPECTED_LIST"
 )
 
-mkdir -p "$OUT_ROOT"
-TEMP_ARCHIVE="${ARCHIVE_PATH}.tmp.$$"
-rm -f "$TEMP_ARCHIVE"
+mkdir -p -- "$OUT_ROOT"
+TEMP_ARCHIVE="$(mktemp "${OUT_ROOT}/.${BUNDLE_NAME}.tar.gz.tmp.XXXXXX")"
 
-tar -C "$STAGE_DIR" -czf "$TEMP_ARCHIVE" "$BUNDLE_NAME"
+ARCHIVE_MTIME="${SOURCE_DATE_EPOCH:-0}"
+if tar --version 2>/dev/null | grep -qi 'gnu tar'; then
+    tar -C "$STAGE_DIR" \
+        --sort=name \
+        --owner=0 \
+        --group=0 \
+        --numeric-owner \
+        --mtime="@${ARCHIVE_MTIME}" \
+        -cf - "$BUNDLE_NAME" | gzip -n > "$TEMP_ARCHIVE"
+else
+    tar -C "$STAGE_DIR" -cf - "$BUNDLE_NAME" | gzip -n > "$TEMP_ARCHIVE"
+fi
 
 # Validate archive SHA-256, extracted inventory, SHA256SUMS.txt, and ELF64 headers.
 ARCHIVE_SHA256="$(sha256_of_file "$TEMP_ARCHIVE")"
@@ -508,7 +541,7 @@ for elf_rel in "${ELF_BINARIES[@]}"; do
     verify_elf64_x86_64 "${EXTRACTED_ROOT}/${elf_rel}" "Packaged binary '${elf_rel}'"
 done
 
-mv -f "$TEMP_ARCHIVE" "$ARCHIVE_PATH"
+mv -f -- "$TEMP_ARCHIVE" "$ARCHIVE_PATH"
 TEMP_ARCHIVE=""
 
 FINAL_ARCHIVE_SHA256="$(sha256_of_file "$ARCHIVE_PATH")"

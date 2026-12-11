@@ -15,6 +15,16 @@ Pure Python 3.11+ stdlib tool (zero external dependencies) that verifies:
      stay within VISE_LUAU_MAX_SOURCE_BYTES (262,144 bytes / 256 KiB).
   6. README doc links: every relative docs/... markdown link in README.md
      resolves to an existing file or directory inside the repository.
+  7. Docs internal links: every relative markdown link across docs/**/*.md
+     resolves to an existing file or directory inside the repository.
+  8. VS Code & profile JSON schemas: sdk/vscode/{vise.ini.schema,
+     settings.recommended,tasks}.json and profiles/{schema,1.0.2.1}.json
+     parse cleanly with required structural keys.
+  9. Re-deep consistency: Pass 1-3 discovered-unnamed-natives*.json have
+     unique valid 64-bit hashes and match promotion-candidates-v0.3.json.
+ 10. Site data parity: site/data/*.json parse cleanly with valid schemas,
+     meta.json native count matches profiles/natives.1.0.2.1.json, and
+     release notes path exists on disk.
 
 Usage:
   python3 scripts/check-repo-integrity.py [--repo-root PATH] [--json]
@@ -49,6 +59,32 @@ README_REF_DOC_LINK_RE = re.compile(
     r"^\s*\[[^\]]+\]:\s*<?(?:\./)?(docs/[^\s>#?]*)(?:#[^\s>]*)?(?:\?[^\s>]*)?>?(?:\s+[\"'][^\"']*[\"'])?\s*$"
 )
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+MARKDOWN_INLINE_LINK_RE = re.compile(
+    r"!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'][^\"']*[\"'])?\s*\)"
+)
+MARKDOWN_REF_LINK_RE = re.compile(
+    r"^\s*\[[^\]]+\]:\s*<?([^\s>]+)>?(?:\s+[\"'][^\"']*[\"'])?\s*$"
+)
+EXTERNAL_LINK_PREFIXES: tuple[str, ...] = (
+    "http://",
+    "https://",
+    "mailto:",
+    "data:",
+    "#",
+)
+EXPECTED_PROMOTION_SCHEMA = "vise.promotion_candidates.v1"
+DISCOVERY_PASS_FILES: tuple[str, ...] = (
+    "discovered-unnamed-natives.json",
+    "discovered-unnamed-natives-pass2.json",
+    "discovered-unnamed-natives-pass3.json",
+)
+SITE_DATA_FILES: tuple[str, ...] = (
+    "natives-index.json",
+    "assets-index.json",
+    "ecs-index.json",
+    "world-systems.json",
+    "meta.json",
+)
 
 RE_DEEP_METADATA_KEYS: frozenset[str] = frozenset({
     "schema",
@@ -827,6 +863,414 @@ def check_readme_doc_links(
     return CheckResult(check_name, passed, summary, stats, diags)
 
 
+
+def check_docs_internal_links(
+    docs_dir: pathlib.Path,
+    *,
+    repo_root: Optional[pathlib.Path] = None,
+) -> CheckResult:
+    """Verify every relative markdown link across docs/**/*.md resolves on disk."""
+    check_name = "docs-internal-links"
+    rel_dir = _rel_path(docs_dir, repo_root)
+    if not docs_dir.is_dir():
+        diag = Diagnostic(check_name, "error", rel_dir, f"Directory not found: {rel_dir}")
+        return CheckResult(check_name, False, diag.message, {}, [diag])
+
+    md_files = sorted(docs_dir.rglob("*.md"))
+    if not md_files:
+        diag = Diagnostic(check_name, "error", rel_dir, f"No *.md files found under {rel_dir}")
+        return CheckResult(check_name, False, diag.message, {}, [diag])
+
+    base_dir = repo_root.resolve() if repo_root is not None else docs_dir.resolve().parent
+    diags: list[Diagnostic] = []
+    links_checked = 0
+    files_checked = 0
+
+    for md_path in md_files:
+        files_checked += 1
+        rel = _rel_path(md_path, repo_root)
+        try:
+            text = md_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            diags.append(Diagnostic(check_name, "error", rel, f"Failed to read file: {exc}"))
+            continue
+
+        active_fence_char: Optional[str] = None
+        active_fence_len = 0
+        reported_broken: set[tuple[int, str]] = set()
+
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            fence_match = FENCE_RE.match(line)
+            if fence_match:
+                marker = fence_match.group(1)
+                if active_fence_char is None:
+                    active_fence_char = marker[0]
+                    active_fence_len = len(marker)
+                elif marker[0] == active_fence_char and len(marker) >= active_fence_len:
+                    active_fence_char = None
+                    active_fence_len = 0
+                continue
+            if active_fence_char is not None:
+                continue
+
+            targets = [m.group(1) for m in MARKDOWN_INLINE_LINK_RE.finditer(line)]
+            ref_match = MARKDOWN_REF_LINK_RE.match(line)
+            if ref_match:
+                targets.append(ref_match.group(1))
+
+            for raw_target in targets:
+                if raw_target.startswith(EXTERNAL_LINK_PREFIXES):
+                    continue
+                path_part = raw_target.split("#", 1)[0].split("?", 1)[0]
+                if not path_part:
+                    continue
+                links_checked += 1
+                decoded_target = urllib.parse.unquote(path_part)
+                is_dir_link = decoded_target.endswith("/")
+                candidate = (md_path.parent / decoded_target).resolve()
+
+                try:
+                    candidate.relative_to(base_dir)
+                    in_repo = True
+                except ValueError:
+                    in_repo = False
+
+                if not in_repo:
+                    key = (lineno, decoded_target)
+                    if key not in reported_broken:
+                        reported_broken.add(key)
+                        diags.append(
+                            Diagnostic(
+                                check_name,
+                                "error",
+                                rel,
+                                f"Line {lineno}: internal link {decoded_target!r} escapes repository root",
+                            )
+                        )
+                    continue
+
+                if is_dir_link:
+                    if not candidate.is_dir():
+                        key = (lineno, decoded_target)
+                        if key not in reported_broken:
+                            reported_broken.add(key)
+                            diags.append(
+                                Diagnostic(
+                                    check_name,
+                                    "error",
+                                    rel,
+                                    f"Line {lineno}: broken directory link {decoded_target!r} (directory not found)",
+                                )
+                            )
+                else:
+                    if not candidate.exists():
+                        key = (lineno, decoded_target)
+                        if key not in reported_broken:
+                            reported_broken.add(key)
+                            diags.append(
+                                Diagnostic(
+                                    check_name,
+                                    "error",
+                                    rel,
+                                    f"Line {lineno}: broken internal link {decoded_target!r} (target not found)",
+                                )
+                            )
+
+    passed = not diags
+    stats: dict[str, object] = {
+        "files_checked": files_checked,
+        "links_checked": links_checked,
+        "broken_links": len(diags),
+    }
+    summary = (
+        f"{links_checked} internal links verified across {files_checked} docs/**/*.md files"
+        if passed
+        else f"Docs internal link verification failed with {len(diags)} error(s)"
+    )
+    return CheckResult(check_name, passed, summary, stats, diags)
+
+
+def check_vscode_and_profile_schemas(
+    repo_root: pathlib.Path,
+) -> CheckResult:
+    """Validate sdk/vscode/*.json and profiles/{schema,1.0.2.1}.json parse cleanly."""
+    check_name = "vscode-and-profile-schemas"
+    targets = [
+        ("vise_ini_schema", repo_root / "sdk" / "vscode" / "vise.ini.schema.json"),
+        ("vscode_settings", repo_root / "sdk" / "vscode" / "settings.recommended.json"),
+        ("vscode_tasks", repo_root / "sdk" / "vscode" / "tasks.json"),
+        ("profile_schema", repo_root / "profiles" / "schema.json"),
+        ("profile_1021", repo_root / "profiles" / "1.0.2.1.json"),
+    ]
+    diags: list[Diagnostic] = []
+    files_checked = 0
+
+    for kind, path in targets:
+        files_checked += 1
+        rel = _rel_path(path, repo_root)
+        data, load_err = _load_json_file(path, check_name, repo_root)
+        if load_err is not None:
+            diags.append(load_err)
+            continue
+        if not isinstance(data, dict):
+            diags.append(Diagnostic(check_name, "error", rel, "Root JSON value must be an object"))
+            continue
+
+        if kind in ("vise_ini_schema", "profile_schema"):
+            if not isinstance(data.get("$schema"), str) or not str(data.get("$schema")).strip():
+                diags.append(Diagnostic(check_name, "error", rel, "Missing or empty '$schema' field"))
+            if data.get("type") != "object":
+                diags.append(
+                    Diagnostic(
+                        check_name,
+                        "error",
+                        rel,
+                        f"Expected root schema type 'object', got {data.get('type')!r}",
+                    )
+                )
+            props = data.get("properties")
+            if not isinstance(props, dict) or not props:
+                diags.append(Diagnostic(check_name, "error", rel, "'properties' must be a non-empty object"))
+        elif kind == "vscode_tasks":
+            tasks = data.get("tasks")
+            if not isinstance(tasks, list) or not tasks:
+                diags.append(Diagnostic(check_name, "error", rel, "'tasks' must be a non-empty list"))
+        elif kind == "profile_1021":
+            for req_key in ("schema", "build", "executable"):
+                val = data.get(req_key)
+                if not isinstance(val, str) or not val.strip():
+                    diags.append(
+                        Diagnostic(check_name, "error", rel, f"Missing or empty string key {req_key!r}")
+                    )
+
+    passed = not diags
+    stats: dict[str, object] = {
+        "files_checked": files_checked,
+        "error_count": len(diags),
+    }
+    summary = (
+        f"{files_checked} VS Code & build profile JSON schemas verified"
+        if passed
+        else f"VS Code & profile schema validation failed with {len(diags)} error(s)"
+    )
+    return CheckResult(check_name, passed, summary, stats, diags)
+
+
+def check_re_deep_consistency(
+    re_deep_dir: pathlib.Path,
+    *,
+    repo_root: Optional[pathlib.Path] = None,
+) -> CheckResult:
+    """Cross-check Pass 1-3 discovery hashes and promotion-candidates-v0.3.json consistency."""
+    check_name = "re-deep-consistency"
+    rel_dir = _rel_path(re_deep_dir, repo_root)
+    if not re_deep_dir.is_dir():
+        diag = Diagnostic(check_name, "error", rel_dir, f"Directory not found: {rel_dir}")
+        return CheckResult(check_name, False, diag.message, {}, [diag])
+
+    diags: list[Diagnostic] = []
+    seen_pass_hashes: dict[str, str] = {}
+
+    for filename in DISCOVERY_PASS_FILES:
+        fp = re_deep_dir / filename
+        rel = _rel_path(fp, repo_root)
+        data, load_err = _load_json_file(fp, check_name, repo_root)
+        if load_err is not None:
+            diags.append(load_err)
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("discoveries"), list):
+            diags.append(Diagnostic(check_name, "error", rel, "'discoveries' must be a list"))
+            continue
+        for idx, entry in enumerate(data["discoveries"]):
+            raw_hash = entry.get("hash") if isinstance(entry, dict) else None
+            if not isinstance(raw_hash, str) or not HEX64_RE.fullmatch(raw_hash):
+                diags.append(
+                    Diagnostic(
+                        check_name,
+                        "error",
+                        rel,
+                        f"discoveries[{idx}] has malformed 64-bit hex hash: {raw_hash!r}",
+                    )
+                )
+                continue
+            norm = raw_hash.upper()
+            if norm in seen_pass_hashes:
+                diags.append(
+                    Diagnostic(
+                        check_name,
+                        "error",
+                        rel,
+                        f"Duplicate discovery hash {raw_hash} (already seen in {seen_pass_hashes[norm]})",
+                    )
+                )
+            else:
+                seen_pass_hashes[norm] = filename
+
+    promo_path = re_deep_dir / "promotion-candidates-v0.3.json"
+    rel_promo = _rel_path(promo_path, repo_root)
+    promo_data, promo_err = _load_json_file(promo_path, check_name, repo_root)
+    promo_hashes: set[str] = set()
+    if promo_err is not None:
+        diags.append(promo_err)
+    elif not isinstance(promo_data, dict):
+        diags.append(Diagnostic(check_name, "error", rel_promo, "Root JSON value must be an object"))
+    else:
+        schema = promo_data.get("schema")
+        if schema != EXPECTED_PROMOTION_SCHEMA:
+            diags.append(
+                Diagnostic(
+                    check_name,
+                    "error",
+                    rel_promo,
+                    f"Expected schema {EXPECTED_PROMOTION_SCHEMA!r}, got {schema!r}",
+                )
+            )
+        candidates = promo_data.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            diags.append(Diagnostic(check_name, "error", rel_promo, "'candidates' must be a non-empty list"))
+        else:
+            for idx, cand in enumerate(candidates):
+                raw_hash = cand.get("hash") if isinstance(cand, dict) else None
+                if not isinstance(raw_hash, str) or not HEX64_RE.fullmatch(raw_hash):
+                    diags.append(
+                        Diagnostic(
+                            check_name,
+                            "error",
+                            rel_promo,
+                            f"candidates[{idx}] has malformed 64-bit hex hash: {raw_hash!r}",
+                        )
+                    )
+                    continue
+                norm = raw_hash.upper()
+                if norm in promo_hashes:
+                    diags.append(
+                        Diagnostic(
+                            check_name,
+                            "error",
+                            rel_promo,
+                            f"Duplicate candidate hash {raw_hash} at candidates[{idx}]",
+                        )
+                    )
+                else:
+                    promo_hashes.add(norm)
+
+            summary_obj = promo_data.get("summary")
+            declared_total = summary_obj.get("total_candidates") if isinstance(summary_obj, dict) else None
+            if declared_total != len(candidates):
+                diags.append(
+                    Diagnostic(
+                        check_name,
+                        "error",
+                        rel_promo,
+                        f"summary.total_candidates ({declared_total}) != len(candidates) ({len(candidates)})",
+                    )
+                )
+
+            if seen_pass_hashes and promo_hashes != set(seen_pass_hashes.keys()):
+                missing_in_promo = sorted(set(seen_pass_hashes.keys()) - promo_hashes)
+                extra_in_promo = sorted(promo_hashes - set(seen_pass_hashes.keys()))
+                diags.append(
+                    Diagnostic(
+                        check_name,
+                        "error",
+                        rel_promo,
+                        f"Promotion candidate hash mismatch vs Pass 1-3 discoveries "
+                        f"(missing={len(missing_in_promo)}, extra={len(extra_in_promo)})",
+                    )
+                )
+
+    passed = not diags
+    stats: dict[str, object] = {
+        "pass_unique_hashes": len(seen_pass_hashes),
+        "promotion_unique_hashes": len(promo_hashes),
+        "error_count": len(diags),
+    }
+    summary = (
+        f"{len(seen_pass_hashes)} Pass 1-3 discoveries match promotion-candidates-v0.3.json with 0 duplicates"
+        if passed
+        else f"docs/re-deep consistency check failed with {len(diags)} error(s)"
+    )
+    return CheckResult(check_name, passed, summary, stats, diags)
+
+
+def check_site_data_parity(
+    site_data_dir: pathlib.Path,
+    natives_path: pathlib.Path,
+    *,
+    repo_root: Optional[pathlib.Path] = None,
+) -> CheckResult:
+    """Verify site/data/*.json parse cleanly and meta.json matches native map & release notes."""
+    check_name = "site-data-parity"
+    rel_dir = _rel_path(site_data_dir, repo_root)
+    if not site_data_dir.is_dir():
+        diag = Diagnostic(check_name, "error", rel_dir, f"Directory not found: {rel_dir}")
+        return CheckResult(check_name, False, diag.message, {}, [diag])
+
+    diags: list[Diagnostic] = []
+    meta_doc: Optional[dict[str, object]] = None
+    files_checked = 0
+
+    for filename in SITE_DATA_FILES:
+        fp = site_data_dir / filename
+        rel = _rel_path(fp, repo_root)
+        files_checked += 1
+        data, load_err = _load_json_file(fp, check_name, repo_root)
+        if load_err is not None:
+            diags.append(load_err)
+            continue
+        if not isinstance(data, dict):
+            diags.append(Diagnostic(check_name, "error", rel, "Root JSON value must be an object"))
+            continue
+        schema = data.get("schema")
+        if not isinstance(schema, str) or not schema.strip():
+            diags.append(Diagnostic(check_name, "error", rel, "Missing or empty 'schema' field"))
+        if filename == "meta.json":
+            meta_doc = data
+
+    natives_doc, natives_err = _load_json_file(natives_path, check_name, repo_root)
+    if natives_err is not None:
+        diags.append(natives_err)
+    elif isinstance(natives_doc, dict) and isinstance(natives_doc.get("natives"), list) and meta_doc is not None:
+        expected_total = len(natives_doc["natives"])
+        meta_natives = meta_doc.get("natives")
+        meta_total = meta_natives.get("total") if isinstance(meta_natives, dict) else None
+        if meta_total != expected_total:
+            diags.append(
+                Diagnostic(
+                    check_name,
+                    "error",
+                    _rel_path(site_data_dir / "meta.json", repo_root),
+                    f"meta.json natives.total ({meta_total}) != profiles/natives.1.0.2.1.json count ({expected_total})",
+                )
+            )
+
+    if meta_doc is not None and repo_root is not None:
+        rel_meta = _rel_path(site_data_dir / "meta.json", repo_root)
+        release_obj = meta_doc.get("release")
+        if isinstance(release_obj, dict):
+            notes_rel = release_obj.get("notes")
+            if not isinstance(notes_rel, str) or not (repo_root / notes_rel).is_file():
+                diags.append(
+                    Diagnostic(
+                        check_name,
+                        "error",
+                        rel_meta,
+                        f"meta.json release.notes path does not exist: {notes_rel!r}",
+                    )
+                )
+
+    passed = not diags
+    stats: dict[str, object] = {
+        "files_checked": files_checked,
+        "error_count": len(diags),
+    }
+    summary = (
+        f"{files_checked} site/data/*.json indexes verified in parity with native map"
+        if passed
+        else f"site/data parity check failed with {len(diags)} error(s)"
+    )
+    return CheckResult(check_name, passed, summary, stats, diags)
+
 def run_all_checks(repo_root: pathlib.Path) -> tuple[bool, list[CheckResult]]:
     """Run all deterministic repository integrity checks against repo_root."""
     results = [
@@ -857,6 +1301,22 @@ def run_all_checks(repo_root: pathlib.Path) -> tuple[bool, list[CheckResult]]:
         ),
         check_readme_doc_links(
             repo_root / "README.md",
+            repo_root=repo_root,
+        ),
+        check_docs_internal_links(
+            repo_root / "docs",
+            repo_root=repo_root,
+        ),
+        check_vscode_and_profile_schemas(
+            repo_root,
+        ),
+        check_re_deep_consistency(
+            repo_root / "docs" / "re-deep",
+            repo_root=repo_root,
+        ),
+        check_site_data_parity(
+            repo_root / "site" / "data",
+            repo_root / "profiles" / "natives.1.0.2.1.json",
             repo_root=repo_root,
         ),
     ]

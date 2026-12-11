@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
@@ -210,19 +211,35 @@ namespace stream_detail {
 
 [[nodiscard]] inline bool is_path_within_root(const std::filesystem::path& candidate,
                                               const std::filesystem::path& canonical_root) {
+    if (canonical_root.empty()) {
+        return false;
+    }
     std::error_code ec;
     const std::filesystem::path canon_cand = std::filesystem::weakly_canonical(candidate, ec);
     if (ec) {
         return false;
     }
     auto root_it = canonical_root.begin();
+    auto root_end = canonical_root.end();
+    if (root_it != root_end) {
+        auto last = root_end;
+        --last;
+        if (last != root_it && last->empty()) {
+            root_end = last;
+        }
+    }
     auto cand_it = canon_cand.begin();
-    for (; root_it != canonical_root.end(); ++root_it, ++cand_it) {
+    for (; root_it != root_end; ++root_it, ++cand_it) {
         if (cand_it == canon_cand.end() || *cand_it != *root_it) {
             return false;
         }
     }
     return true;
+}
+
+inline void add_bytes_saturating(std::uintmax_t& total, std::uintmax_t delta) noexcept {
+    constexpr auto kMax = std::numeric_limits<std::uintmax_t>::max();
+    total = (delta > kMax - total) ? kMax : (total + delta);
 }
 
 [[nodiscard]] inline bool has_control_chars(std::string_view sv) noexcept {
@@ -437,7 +454,7 @@ public:
                 std::error_code size_ec;
                 const std::uintmax_t fsize = dir_entry.file_size(size_ec);
                 const std::uintmax_t valid_size = size_ec ? 0u : fsize;
-                stats.total_bytes += valid_size;
+                stream_detail::add_bytes_saturating(stats.total_bytes, valid_size);
 
                 StreamEntry item{};
                 item.local_utf8_path = std::move(utf8_local);
@@ -492,6 +509,8 @@ public:
             ext.remove_prefix(1u);
         }
         if (stem.empty() || ext.empty() ||
+            stem.find_first_of("/\\") != std::string_view::npos ||
+            ext.find_first_of("/\\.") != std::string_view::npos ||
             stream_detail::has_control_chars(stem) ||
             stream_detail::has_control_chars(ext) ||
             is_ignored_stream_file(stem, ext)) {
@@ -509,7 +528,7 @@ public:
         const std::size_t idx = entries_.size();
         entries_.push_back(std::move(item));
         last_stats_.file_count = entries_.size();
-        last_stats_.total_bytes += file_size;
+        stream_detail::add_bytes_saturating(last_stats_.total_bytes, file_size);
         if (out_entry_idx != nullptr) {
             *out_entry_idx = idx;
         }
@@ -875,6 +894,8 @@ struct StreamSyncPlan {
     plan.str_index = str_index;
     if (local_idx == kInvalidLocalSlot) {
         plan.action = StreamSyncAction::RegisterAddon;
+    } else if (str_index == kInvalidStrIndex) {
+        plan.action = StreamSyncAction::None;
     } else if (!is_loaded) {
         plan.action = StreamSyncAction::ReplaceLate;
     } else {
@@ -965,15 +986,20 @@ public:
             }
             StreamAssetMeta meta{};
             const uint16_t raw_idx = backend_->bind_raw_file(entry.local_utf8_path.c_str(), meta);
-            if (raw_idx == kInvalidRawEntryIndex || meta.file_type_id >= kInvalidFileTypeId) {
+            if (raw_idx == kInvalidRawEntryIndex ||
+                meta.file_type_id >= kInvalidFileTypeId ||
+                (meta.hash32 == 0u && meta.hash64 == 0u)) {
                 index_->mark_entry_state_if_generation(gen, i, StreamEntryState::Failed);
                 index_->record_bind_failure();
                 ++failed;
+                const char* reason = (raw_idx == kInvalidRawEntryIndex)
+                                         ? "RawStreamer::GetEntryIndex failed"
+                                         : (meta.file_type_id >= kInvalidFileTypeId
+                                                ? "unknown streaming file type ID"
+                                                : "asset has zero hash32 and hash64");
                 emit_log(StreamEventKind::BindFailed,
                          entry.local_utf8_path.c_str(),
-                         (raw_idx == kInvalidRawEntryIndex)
-                             ? "RawStreamer::GetEntryIndex failed"
-                             : "unknown streaming file type ID");
+                         reason);
                 continue;
             }
 
@@ -1071,7 +1097,7 @@ public:
                 continue;
             }
 
-            const bool loaded = (local_idx != kInvalidLocalSlot)
+            const bool loaded = (local_idx != kInvalidLocalSlot && str_index != kInvalidStrIndex)
                                     ? backend_->is_loaded(str_index)
                                     : false;
             const StreamSyncPlan plan = plan_stream_sync(local_idx, str_index, loaded);

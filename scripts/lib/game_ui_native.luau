@@ -60,7 +60,24 @@ local function call(f: any, ...: any): (any, any)
 end
 
 local function is_zero_key(key: any): boolean
-    return key == nil or key == 0 or key == "0" or key == "0x0" or key == "0X0"
+    if key == nil or key == 0 then
+        return true
+    end
+    if type(key) == "string" then
+        local n = tonumber(key)
+        return n ~= nil and n == 0
+    end
+    return false
+end
+
+local function valid_seconds(value: any): (boolean, string?)
+    if value == nil then
+        return true, nil
+    end
+    if type(value) ~= "number" or value ~= value or value < 0 or value > 60 then
+        return false, "seconds must be a number between 0 and 60"
+    end
+    return true, nil
 end
 
 local function is_key(text: string): boolean
@@ -137,7 +154,7 @@ end
 local function ready(g: NativeTable): boolean
     if not (fn(g, "notice") and fn(g, "cancel") and fn(g, "hud")
         and fn(g, "group") and fn(g, "group_poll") and fn(g, "group_close")
-        and fn(g, "page") and fn(g, "page_close")) then
+        and fn(g, "page") and fn(g, "page_poll") and fn(g, "page_close")) then
         return false
     end
     local phone = g.phone
@@ -202,6 +219,10 @@ local function build(g: NativeTable): any
             return false, awhy
         end
         local seconds = if opts ~= nil then opts.seconds else nil
+        local sec_ok, sec_err = valid_seconds(seconds)
+        if not sec_ok then
+            return false, sec_err
+        end
         local id, err = call(g.notice, kind, title or "", body or "", key, seconds, answers)
         if id == false or id == nil then
             return false, err or "the native bridge refused the notice"
@@ -232,6 +253,10 @@ local function build(g: NativeTable): any
             return false, awhy
         end
         local seconds = if opts ~= nil then opts.seconds else nil
+        local sec_ok, sec_err = valid_seconds(seconds)
+        if not sec_ok then
+            return false, sec_err
+        end
         local id, err = call(g.hud, native_type, title or "", body or "", key, seconds, answers)
         if id == false or id == nil then
             return false, err or "the native bridge refused the HUD"
@@ -243,6 +268,9 @@ local function build(g: NativeTable): any
     end
 
     function provider.hud_clear(id: number): (boolean, string?)
+        if type(id) ~= "number" then
+            return false, "id is not a number"
+        end
         local ok, err = call(g.cancel, id)
         if ok == false then
             return false, err or "the native bridge refused the cancel"
@@ -366,6 +394,14 @@ local function build(g: NativeTable): any
             state.pages[id] = nil
             pcall(g.page_close, entry.handle)
         end
+        for id in pairs(state.settings_rows) do
+            state.settings_rows[id] = nil
+            pcall(g.settings.row_remove, id)
+        end
+        for id in pairs(state.settings_sections) do
+            state.settings_sections[id] = nil
+            pcall(g.settings.section_remove, id)
+        end
     end
 
     function provider.page_show(opts: any): (any, any)
@@ -385,7 +421,11 @@ local function build(g: NativeTable): any
             end
             for i = 1, #opts.buttons do
                 local row = opts.buttons[i]
-                labels[i] = tostring(if type(row) == "table" then row.text else row)
+                local text = if type(row) == "table" then row.text else row
+                if type(text) ~= "string" then
+                    return nil, string.format("button %d has no text", i)
+                end
+                labels[i] = text
             end
         else
             labels = { "OK" }
@@ -409,6 +449,9 @@ local function build(g: NativeTable): any
 
     -- A page closes on its button press; `on_button(slot)` gets 1..5.
     function provider.page_close(id: number): (boolean, string?)
+        if type(id) ~= "number" then
+            return false, "id is not a number"
+        end
         local entry = state.pages[id]
         if entry == nil then
             return false, "the page is gone"
@@ -553,6 +596,9 @@ local function build(g: NativeTable): any
     end
 
     function provider.phone_remove(kind: string, id: number): (boolean, string?)
+        if type(id) ~= "number" then
+            return false, "id is not a number"
+        end
         if kind == "app" then
             local ok, err = call(g.phone.app_remove, id)
             if ok == false then
@@ -585,6 +631,9 @@ local function build(g: NativeTable): any
     end
 
     function provider.pause_remove(id: number): (boolean, string?)
+        if type(id) ~= "number" then
+            return false, "id is not a number"
+        end
         local ok, err = call(g.pause.row_remove, id)
         if ok == false then
             return false, err or "the native bridge refused the row removal"
@@ -617,13 +666,18 @@ local function build(g: NativeTable): any
         if type(opts.label) ~= "string" then
             return nil, "label is not a string"
         end
-        if opts.kind ~= nil and opts.kind ~= "label" then
-            return false, string.format("native Settings rows are labels only; kind %q is not supported", tostring(opts.kind))
+        local kind = opts.kind
+        if kind ~= nil and kind ~= 0 and kind ~= "bool" and kind ~= "toggle" and kind ~= "label" then
+            return false, string.format("native Settings rows support bool switches only; kind %q is not supported", tostring(kind))
         end
-        if opts.on_change ~= nil then
-            return false, "native Settings rows do not report changes"
+        if opts.value ~= nil and type(opts.value) ~= "boolean" and opts.value ~= 0 and opts.value ~= 1 then
+            return false, "value must be a boolean or 0/1"
         end
-        local id, err = call(g.settings.row_add, opts.section, opts.label)
+        if opts.on_change ~= nil and type(opts.on_change) ~= "function" then
+            return false, "on_change is not a function"
+        end
+        local native_kind = if kind == nil or kind == "label" then nil else "bool"
+        local id, err = call(g.settings.row_add, opts.section, opts.label, native_kind, opts.value, opts.on_change)
         if id == false or id == nil then
             return false, err or "the native bridge refused the Settings row"
         end
@@ -633,6 +687,9 @@ local function build(g: NativeTable): any
 
     -- The facade has one settings remove; remember which native kind each id was.
     function provider.settings_remove(id: number): (boolean, string?)
+        if type(id) ~= "number" then
+            return false, "id is not a number"
+        end
         local ok: any, err: any
         if state.settings_sections[id] then
             ok, err = call(g.settings.section_remove, id)
@@ -674,6 +731,9 @@ local function build(g: NativeTable): any
     end
 
     function provider.radio_remove_station(id: number): (boolean, string?)
+        if type(id) ~= "number" then
+            return false, "id is not a number"
+        end
         local ok, err = call(g.radio.station_remove, id)
         if ok == false then
             return false, err or "the native bridge refused the station removal"
@@ -682,6 +742,9 @@ local function build(g: NativeTable): any
     end
 
     function provider.radio_set_tile(station: number, opts: any): (boolean, string?)
+        if type(station) ~= "number" then
+            return false, "station is not a station id"
+        end
         if type(opts) ~= "table" then
             return false, "opts is not a table"
         end
@@ -734,9 +797,11 @@ local function build(g: NativeTable): any
             c.phone_wallpaper = false
             c.phone_pictures = false
         end
-        if has("pause/settings=not_supported") then
+        if has("pause/settings=not_supported") or has("pause=not_supported") then
             c.pause = false
             c.pause_rows = false
+        end
+        if has("pause/settings=not_supported") or has("settings=not_supported") then
             c.settings = false
             c.settings_rows = false
         end

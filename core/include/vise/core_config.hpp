@@ -14,6 +14,7 @@ struct CoreConfig {
     uint32_t poll_interval_ms = 25;
     vise_log_level_t min_log_level = VISE_LOG_INFO;
     bool enable_luau_watch = true;
+    bool enable_plugin_watch = false;
     bool enable_overlay = false;
     // For debugging plugins: stop the game's own 30 s hang check (see
     // vise/game_watchdog.hpp), so a breakpoint does not end the game.

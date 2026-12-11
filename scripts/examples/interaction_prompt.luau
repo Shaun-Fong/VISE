@@ -125,6 +125,23 @@ local function watch(p: Placed?): Placed?
     return p
 end
 
+local function cleanup_on_unload(reason: string?)
+    if vise.native.available() then
+        local ok, removed, why = pcall(Prompt.remove_all)
+        if not ok then
+            log("unload cleanup failed: " .. tostring(removed))
+        elseif not removed and why ~= nil then
+            log("unload (" .. tostring(reason or "unload") .. "): " .. tostring(why))
+        end
+    end
+    spot, car_prompt, car = nil, nil, nil
+    car_check = 0
+end
+
+if type(vise.on_unload) == "function" then
+    pcall(vise.on_unload, cleanup_on_unload)
+end
+
 log("loaded; Numpad7 = prompt in front of you, Numpad8 = prompt on your car, Numpad9 = remove both")
 
 vise.on_tick(function(dt: number)

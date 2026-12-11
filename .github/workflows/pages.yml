@@ -17,8 +17,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -28,6 +26,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
     outputs:
       pages_enabled: ${{ steps.pages.outcome == 'success' }}
     steps:
@@ -42,7 +43,9 @@ jobs:
           python-version: '3.12'
 
       - name: Validate static portal index & assets
+        shell: bash
         run: |
+          set -euo pipefail
           python3 scripts/build-docs-site.py --check
           node --check site/app.js
 
@@ -65,6 +68,9 @@ jobs:
     needs: build
     if: needs.build.outputs.pages_enabled == 'true'
     timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
     steps:
       - name: Deploy to GitHub Pages
         id: deployment

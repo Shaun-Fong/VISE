@@ -74,9 +74,12 @@ std::vector<CodeRange> normalize_code_ranges(std::span<const CodeRange> code)
                 static_cast<uint64_t>(merged.back().rva) + merged.back().size;
             const uint64_t cur_end = static_cast<uint64_t>(range.rva) + range.size;
             if (range.rva < prev_end) {
-                if (cur_end > prev_end)
-                    merged.back().size = static_cast<uint32_t>(cur_end - merged.back().rva);
-                continue;
+                const uint64_t merged_size =
+                    std::max(prev_end, cur_end) - merged.back().rva;
+                if (merged_size <= std::numeric_limits<uint32_t>::max()) {
+                    merged.back().size = static_cast<uint32_t>(merged_size);
+                    continue;
+                }
             }
         }
         merged.push_back(range);

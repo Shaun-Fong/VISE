@@ -131,14 +131,24 @@ inline void format_sdl_version(std::int32_t version, char* buf, std::size_t buf_
     if (buf == nullptr || buf_size == 0u) {
         return;
     }
+    char tmp[32]{};
+    int written = 0;
     if (version <= 0) {
-        std::snprintf(buf, buf_size, "0.0.0");
-        return;
+        written = std::snprintf(tmp, sizeof(tmp), "0.0.0");
+    } else {
+        const int major = version / 1000000;
+        const int minor = (version / 1000) % 1000;
+        const int micro = version % 1000;
+        written = std::snprintf(tmp, sizeof(tmp), "%d.%d.%d", major, minor, micro);
     }
-    const int major = version / 1000000;
-    const int minor = (version / 1000) % 1000;
-    const int micro = version % 1000;
-    std::snprintf(buf, buf_size, "%d.%d.%d", major, minor, micro);
+    const std::size_t avail = (written > 0)
+        ? std::min<std::size_t>(static_cast<std::size_t>(written), sizeof(tmp) - 1u)
+        : 0u;
+    const std::size_t to_copy = std::min<std::size_t>(avail, buf_size - 1u);
+    for (std::size_t i = 0u; i < to_copy; ++i) {
+        buf[i] = tmp[i];
+    }
+    buf[to_copy] = '\0';
 }
 
 #ifdef _WIN32
@@ -204,13 +214,19 @@ public:
             if (is_sdl_ready_locked()) {
                 return true;
             }
-            reset_virtual_pad_handles_locked();
-            // If SDL3.dll was unloaded or relocated, clear stale exports so we can re-bind cleanly.
-            if (GetModuleHandleW(L"SDL3.dll") != sdl_module_) {
-                clear_exports_locked();
-            } else {
+            handle_sdl_unavailable_locked();
+            if (sdl_module_ != nullptr) {
                 return false;
             }
+        } else if (sdl_module_ != nullptr) {
+            if (GetModuleHandleW(L"SDL3.dll") == sdl_module_ && was_init_ != nullptr) {
+                if ((was_init_(kSdlInitGamepad) & kSdlInitGamepad) != 0u) {
+                    attached_.store(true, std::memory_order_release);
+                    return true;
+                }
+                return false;
+            }
+            clear_exports_locked();
         }
 
         // Only bind to an already-loaded SDL3.dll so we never trigger unexpected DLL loads.
@@ -269,10 +285,7 @@ public:
     [[nodiscard]] bool has_physical_pad() noexcept {
         std::lock_guard lock(mutex_);
         if (!is_sdl_ready_locked()) {
-            reset_virtual_pad_handles_locked();
-            if (GetModuleHandleW(L"SDL3.dll") != sdl_module_) {
-                clear_exports_locked();
-            }
+            handle_sdl_unavailable_locked();
             return false;
         }
         int count = 0;
@@ -295,10 +308,7 @@ public:
     void set_virtual_pad(const VirtualGamepad* pad, bool enabled) noexcept {
         std::lock_guard lock(mutex_);
         if (!is_sdl_ready_locked()) {
-            reset_virtual_pad_handles_locked();
-            if (GetModuleHandleW(L"SDL3.dll") != sdl_module_) {
-                clear_exports_locked();
-            }
+            handle_sdl_unavailable_locked();
             return;
         }
 
@@ -367,6 +377,14 @@ private:
             return false;
         }
         return (was_init_(kSdlInitGamepad) & kSdlInitGamepad) != 0u;
+    }
+
+    void handle_sdl_unavailable_locked() noexcept {
+        reset_virtual_pad_handles_locked();
+        attached_.store(false, std::memory_order_release);
+        if (GetModuleHandleW(L"SDL3.dll") != sdl_module_) {
+            clear_exports_locked();
+        }
     }
 
     void reset_virtual_pad_handles_locked() noexcept {

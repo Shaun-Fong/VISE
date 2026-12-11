@@ -362,7 +362,9 @@ inline void module_anchor_symbol() noexcept {}
     const std::filesystem::path exe_path = luau_detail::query_module_file_path(nullptr);
     return resolve_scripts_dir_from_paths(module_path, exe_path);
 #else
-    return std::filesystem::current_path() / "scripts";
+    std::error_code ec;
+    const auto cwd = std::filesystem::current_path(ec);
+    return ec ? std::filesystem::path{} : (cwd / "scripts");
 #endif
 }
 

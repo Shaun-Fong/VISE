@@ -219,11 +219,11 @@ class TestSyncLuauStubs(unittest.TestCase):
             luau_config_hpp=MOD.DEFAULT_LUAU_CONFIG_HPP,
         )
         self.assertEqual(report.errors, [], msg=str(report.errors))
-        self.assertGreaterEqual(report.runtime_vise_count, 45)
+        self.assertGreaterEqual(report.runtime_vise_count, 90)
         self.assertEqual(report.runtime_vise_count, report.stub_vise_count)
         self.assertGreaterEqual(report.stub_native_count, 6829)
         self.assertEqual(report.stub_native_count, report.catalog_native_count)
-        self.assertGreaterEqual(report.snippets_checked, 13)
+        self.assertGreaterEqual(report.snippets_checked, 19)
 
     def test_extract_plugin_exports_minimal(self) -> None:
         exports = MOD.extract_plugin_exports(MINIMAL_PLUGIN_CPP)
@@ -471,6 +471,150 @@ int resolve(char ch) {
             self.assertIn("vscode_schema", cats)
             self.assertIn("scaffolder_vscode", cats)
             self.assertIn("cpp_snippet_native", cats)
+
+    def test_nested_gameui_subtable_extraction_and_drift_detection(self) -> None:
+        plugin_with_nested = (
+            MINIMAL_PLUGIN_CPP
+            + r"""
+bool read_gameui_kind(lua_State* vm, int idx) {
+    static constexpr struct { const char* name; int value; } kKinds[] = {
+        {"tip", VISE_GAMEUI_NOTICE_TIP},
+        {"toast", VISE_GAMEUI_NOTICE_TOAST},
+    };
+    return false;
+}
+"""
+        ).replace(
+            '    lua_setreadonly(vm, -1, true);\n    lua_setglobal(vm, "vise");',
+            """    lua_createtable(vm, 0, 2);
+    lua_pushcfunction(vm, gameui_notice, "vise.gameui.notice");
+    lua_setfield(vm, -2, "notice");
+    lua_createtable(vm, 0, 1);
+    lua_pushcfunction(vm, gameui_phone_app_add, "vise.gameui.phone.app_add");
+    lua_setfield(vm, -2, "app_add");
+    lua_setreadonly(vm, -1, true);
+    lua_setfield(vm, -2, "phone");
+    lua_setreadonly(vm, -1, true);
+    lua_setfield(vm, -2, "gameui");
+
+    lua_setreadonly(vm, -1, true);
+    lua_setglobal(vm, "vise");""",
+        )
+        stub_with_nested = MINIMAL_VISE_D_LUAU.replace(
+            "type ViseTimerApi = {",
+            """type ViseGameUiNoticeKind =
+    | "tip"
+    | "toast"
+    | number
+
+type ViseGameUiPhoneApi = {
+    app_add: (id: string, label: string?) -> (number | boolean, string?),
+}
+
+type ViseGameUiApi = {
+    notice: (kind: ViseGameUiNoticeKind, title: string, body: string) -> (number | boolean, string?),
+    phone: ViseGameUiPhoneApi,
+}
+
+type ViseTimerApi = {""",
+        ).replace(
+            "    timer: ViseTimerApi,",
+            "    timer: ViseTimerApi,\n    gameui: ViseGameUiApi,",
+        )
+        snippets_with_nested = json.dumps(
+            {
+                "GameUI Snippet": {
+                    "scope": "luau",
+                    "prefix": ["vise-gui"],
+                    "body": [
+                        'vise.gameui.notice("tip", "T", "B")',
+                        'vise.gameui.phone.app_add("demo", "Demo")',
+                        '-- "VISE::_ADD_TEXT_MESSAGE"',
+                    ],
+                }
+            }
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write_fixture(
+                pathlib.Path(td),
+                plugin_cpp=plugin_with_nested,
+                vise_d_luau=stub_with_nested,
+                snippets_json=snippets_with_nested,
+            )
+            report = MOD.audit_luau_stubs(**p)
+            self.assertEqual(report.errors, [], msg=str(report.errors))
+            self.assertEqual(report.runtime_vise_count, 7)
+            self.assertEqual(report.stub_vise_count, 7)
+
+            # Missing nested export and drifted notice kind are caught.
+            broken_stub = stub_with_nested.replace(
+                '    | "toast"\n', ""
+            ).replace(
+                "    app_add: (id: string, label: string?) -> (number | boolean, string?),\n",
+                "",
+            )
+            p["vise_d_luau"].write_text(broken_stub, encoding="utf-8")
+            bad_report = MOD.audit_luau_stubs(**p)
+            msgs = "\n".join(i.message for i in bad_report.errors)
+            self.assertIn("vise.gameui.phone.app_add", msgs)
+            self.assertIn("ViseGameUiNoticeKind", msgs)
+
+            # Bad 3-level snippet API is caught.
+            p["vise_d_luau"].write_text(stub_with_nested, encoding="utf-8")
+            p["snippets_json"].write_text(
+                json.dumps(
+                    {
+                        "Bad Nested": {
+                            "scope": "luau",
+                            "prefix": ["bad-nested"],
+                            "body": ['vise.gameui.phone.nonexistent("x")'],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            snip_report = MOD.audit_luau_stubs(**p)
+            self.assertTrue(
+                any(i.category == "snippet_api" and "vise.gameui.phone.nonexistent" in i.message for i in snip_report.errors)
+            )
+
+    def test_detects_luau_section_drift_in_vise_ini_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            p = self._write_fixture(tmp)
+            vdir = tmp / "vscode"
+            vdir.mkdir()
+            luau_hpp = tmp / "luau_config.hpp"
+            luau_hpp.write_text(
+                "constexpr std::size_t min_max_scripts = 1;\n"
+                "constexpr std::size_t upper_max_scripts = 64;\n"
+                "constexpr std::size_t min_max_source_bytes = 4096;\n"
+                "constexpr std::size_t upper_max_source_bytes = 1048576;\n"
+                "constexpr std::size_t min_max_storage_bytes = 4096;\n"
+                "constexpr std::size_t upper_max_storage_bytes = 1048576;\n",
+                encoding="utf-8",
+            )
+            (vdir / "vise.ini.schema.json").write_text(
+                json.dumps(
+                    {
+                        "properties": {
+                            "vise": {"properties": {}},
+                            "luau": {
+                                "properties": {
+                                    "max_scripts": {"type": "integer", "minimum": 1, "maximum": 32},
+                                    "max_source_bytes": {"type": "integer", "minimum": 4096, "maximum": 1048576},
+                                }
+                            },
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            report = MOD.audit_luau_stubs(**p, vscode_dir=vdir, luau_config_hpp=luau_hpp)
+            schema_msgs = [i.message for i in report.errors if i.category == "vscode_schema"]
+            self.assertTrue(any("max_scripts" in m and "32" in m for m in schema_msgs), msg=schema_msgs)
+            self.assertTrue(any("max_storage_bytes" in m for m in schema_msgs), msg=schema_msgs)
 
 
 if __name__ == "__main__":

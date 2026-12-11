@@ -2,7 +2,7 @@
 #include <vise.hpp>
 #include <vise_luau.h>
 
-#include "../offline_plugin.hpp"
+#include <vise/offline_plugin.hpp>
 
 #include <array>
 #include <chrono>

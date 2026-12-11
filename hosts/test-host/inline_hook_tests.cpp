@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <span>
 #include <string>
 #include <utility>
@@ -109,6 +110,34 @@ bool test_argument_validation()
                         16u,
                         &error));
     CHECK(!error.empty());
+
+    // Self-hook (target == detour) and overlapping detour within [target, target + patch_len).
+    error.clear();
+    CHECK(!hook.install(prologue.data(),
+                        prologue.data(),
+                        prologue,
+                        prologue.size(),
+                        &error));
+    CHECK(error.find("overlap") != std::string::npos);
+
+    error.clear();
+    CHECK(!hook.install(prologue.data(),
+                        prologue.data() + 7u,
+                        prologue,
+                        prologue.size(),
+                        &error));
+    CHECK(error.find("overlap") != std::string::npos);
+
+    // Address-space overflow for target + patch_len.
+    error.clear();
+    void* near_max_target =
+        reinterpret_cast<void*>(std::numeric_limits<std::uintptr_t>::max() - 8u);
+    CHECK(!hook.install(near_max_target,
+                        fn_to_void_ptr(&detour_add_100),
+                        prologue,
+                        prologue.size(),
+                        &error));
+    CHECK(error.find("overflow") != std::string::npos);
 
     return true;
 }
@@ -270,6 +299,7 @@ bool test_win64_inline_hook_lifecycle()
     {
         g_detour_calls = 0;
         g_trampoline = nullptr;
+        TargetFn stale_trampoline = nullptr;
 
         {
             InlineHook scoped_hook;
@@ -280,12 +310,44 @@ bool test_win64_inline_hook_lifecycle()
             g_trampoline = reinterpret_cast<TargetFn>(scoped_hook.trampoline());
             CHECK(target_fn(20) == 127);
             CHECK(g_detour_calls == 1);
+            stale_trampoline = g_trampoline;
         }
+
+        // A thread that read the trampoline before the uninstall may still run it.
+        MEMORY_BASIC_INFORMATION info{};
+        CHECK(VirtualQuery(reinterpret_cast<void*>(stale_trampoline), &info, sizeof(info)) != 0);
+        CHECK(info.State == MEM_COMMIT);
+        CHECK(stale_trampoline(20) == 27);
 
         g_trampoline = nullptr;
         CHECK(std::memcmp(code_page, synthetic_code, sizeof(synthetic_code)) == 0);
         CHECK(target_fn(20) == 27);
         CHECK(g_detour_calls == 1);
+    }
+
+    // 4. uninstall_keep_trampoline restores the target but leaves the trampoline
+    //    callable, for a thread that took the detour just before.
+    {
+        g_detour_calls = 0;
+        g_trampoline = nullptr;
+
+        InlineHook hook;
+        CHECK(hook.install(code_page,
+                           reinterpret_cast<void*>(&detour_add_100),
+                           expected_prologue,
+                           patch_len));
+        const auto kept = reinterpret_cast<TargetFn>(hook.trampoline());
+        CHECK(kept != nullptr);
+        CHECK(hook.uninstall_keep_trampoline());
+        CHECK(!hook.installed());
+        CHECK(hook.trampoline() == nullptr);
+        CHECK(!hook.uninstall_keep_trampoline());
+        CHECK(!hook.uninstall());
+        CHECK(std::memcmp(code_page, synthetic_code, sizeof(synthetic_code)) == 0);
+        CHECK(target_fn(20) == 27);
+        CHECK(kept(20) == 27); // still runs the original
+        CHECK(g_detour_calls == 0);
+        (void)VirtualFree(reinterpret_cast<void*>(kept), 0, MEM_RELEASE);
     }
 
     return true;

@@ -42,13 +42,21 @@ if (-not (Test-Path $source)) {
     Invoke-WebRequest -Uri $url -OutFile $source -UseBasicParsing
 }
 
-$weights = [ordered]@{ 400 = 'Regular'; 700 = 'Bold' }
-foreach ($w in $weights.Keys) {
+$weights = @(
+    @{ Weight = 400; Style = 'Regular' },
+    @{ Weight = 700; Style = 'Bold' }
+)
+# fontTools writes progress lines to stderr; PowerShell 5.1 turns a native
+# command's stderr into NativeCommandError, which aborts under EAP=Stop even
+# though the redirect goes to Out-Null. Keep it non-fatal and verify outputs.
+$ErrorActionPreference = 'Continue'
+foreach ($entry in $weights) {
+    $w = $entry.Weight
     $instance = Join-Path $cache "NotoSansSC-$w-instance.ttf"
     & $Python -m fontTools.varLib.instancer $source "wght=$w" -o $instance 2>&1 | Out-Null
     if (-not (Test-Path $instance)) { throw "failed to instance Noto Sans SC at wght=$w" }
 
-    $name = "ViseSans-$($weights[$w])"
+    $name = "ViseSans-$($entry.Style)"
     $dst = Join-Path $out "$name.ttf"
     & $Python -m fontTools.subset $instance "--text-file=$chars" `
         '--unicodes=U+0020-007E,U+00A0,U+2010-2027' `

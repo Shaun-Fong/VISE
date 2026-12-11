@@ -5884,7 +5884,29 @@
     const sections = links.map(function (a) { return document.getElementById(a.getAttribute("href").slice(1)); });
     const toTop = document.getElementById("to-top");
     let current = -2;
+    let toTopVisible = null;
     let ticking = false;
+
+    function setToTopVisibility(visible) {
+      if (!toTop || toTopVisible === visible) return;
+      toTopVisible = visible;
+      toTop.classList.toggle("is-visible", visible);
+      if (visible) {
+        toTop.inert = false;
+        toTop.removeAttribute("inert");
+        toTop.removeAttribute("tabindex");
+        toTop.removeAttribute("aria-hidden");
+      } else {
+        const hasFocus = document.activeElement === toTop || toTop.contains(document.activeElement);
+        toTop.inert = true;
+        toTop.setAttribute("inert", "");
+        toTop.setAttribute("tabindex", "-1");
+        toTop.setAttribute("aria-hidden", "true");
+        if (hasFocus && typeof toTop.blur === "function") {
+          toTop.blur();
+        }
+      }
+    }
 
     function update() {
       ticking = false;
@@ -5906,7 +5928,7 @@
           nav.scrollLeft = Math.max(0, links[current].offsetLeft - 16);
         }
       }
-      if (toTop) toTop.classList.toggle("is-visible", window.scrollY > 900);
+      setToTopVisibility(window.scrollY > 900);
     }
 
     function schedule() {

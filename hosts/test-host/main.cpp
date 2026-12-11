@@ -8,7 +8,7 @@
 #include <string>
 #include <string_view>
 
-#include "../offline_plugin.hpp"
+#include <vise/offline_plugin.hpp>
 
 namespace {
 

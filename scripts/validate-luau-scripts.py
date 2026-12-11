@@ -248,6 +248,7 @@ RADIAN_NATIVES: dict[str, str] = {
 
 # Known non-native 64-bit constants (e.g. MurmurHash3_x64_128 mixing constants).
 KNOWN_NON_NATIVE_HEX64: set[str] = {
+    "0X0000000000000000",
     "0X87C37B91114253D5",
     "0X4CF5AD432745937F",
     "0XFF51AFD7ED558CCD",
@@ -309,13 +310,16 @@ VISE_BUILTIN_NATIVES: dict[str, str] = {
     "VISE::_ADD_TEXT_MESSAGE": "u32->b",
     "VISE::_LOAD_OUTFIT_COLLECTION": "i32->b",
     "VISE::_CREATE_VEHICLE": "u64,v3,f32->i32",
+    "VISE::_SET_TIMECYCLE_VAR_OVERRIDE": "u32,f32->b",
+    "VISE::_CLEAR_TIMECYCLE_VAR_OVERRIDE": "u32->b",
+    "VISE::_GET_TIMECYCLE_VAR": "u32->f32",
     "VISE::_CREATE_PED": "u64,v3,f32->i32",
     "VISE::_SHOW_OBJECTIVE": "buf,i32->u32",
     "VISE::_CLEAR_OBJECTIVE": "u32->b",
 }
 
 # Exact 64-bit hashes for VISE's built-in natives (hud_hint.hpp, interaction_text.hpp, text_labels.hpp,
-# text_messages.hpp, outfit_collections.hpp, vehicle_create.hpp).
+# text_messages.hpp, outfit_collections.hpp, vehicle_create.hpp, timecycle_vars.hpp).
 VISE_BUILTIN_NATIVE_HASHES: dict[str, str] = {
     "0X56495345484E5431": "VISE::_SHOW_HINT",
     "0X5649534549505431": "VISE::_SET_INTERACTION_PROMPT_TEXT",
@@ -324,6 +328,9 @@ VISE_BUILTIN_NATIVE_HASHES: dict[str, str] = {
     "0X5649534554584D31": "VISE::_ADD_TEXT_MESSAGE",
     "0X564953454F434C31": "VISE::_LOAD_OUTFIT_COLLECTION",
     "0X5649534543525631": "VISE::_CREATE_VEHICLE",
+    "0X5649534554435631": "VISE::_SET_TIMECYCLE_VAR_OVERRIDE",
+    "0X5649534554435630": "VISE::_CLEAR_TIMECYCLE_VAR_OVERRIDE",
+    "0X5649534554435647": "VISE::_GET_TIMECYCLE_VAR",
     "0X5649534550454431": "VISE::_CREATE_PED",
     "0X564953454F424A31": "VISE::_SHOW_OBJECTIVE",
     "0X564953454F424A30": "VISE::_CLEAR_OBJECTIVE",
@@ -2579,6 +2586,527 @@ def _make_removed_legacy_diagnostic(
     )
 
 
+
+# ---------------------------------------------------------------------------
+# Pass 10: vise.gameui.* API surface, argument validation, and UI-thread safety
+# ---------------------------------------------------------------------------
+
+GAMEUI_TOP_FUNCS: frozenset[str] = frozenset(
+    {
+        "available",
+        "status",
+        "notice",
+        "cancel",
+        "hud",
+        "hud_poll",
+        "prompt",
+        "prompt_pressed",
+        "prompt_hide",
+        "group",
+        "group_poll",
+        "group_close",
+        "page",
+        "page_update",
+        "page_poll",
+        "page_close",
+        "picture_load",
+        "picture_release",
+        "picture_bind",
+    }
+)
+
+GAMEUI_SUBTABLES: dict[str, frozenset[str]] = {
+    "phone": frozenset(
+        {
+            "app_add",
+            "app_remove",
+            "reminder_add",
+            "message_send",
+            "feed_post",
+            "wallpaper_set",
+            "picture_set",
+            "is_open",
+            "screen_rect",
+            "set_screen_rect",
+        }
+    ),
+    "pause": frozenset({"row_add", "row_remove"}),
+    "settings": frozenset({"section_add", "section_remove", "row_add", "row_remove"}),
+    "radio": frozenset({"station_add", "station_remove", "tile_set"}),
+}
+
+GAMEUI_NOTICE_KINDS: frozenset[str] = frozenset({"tip", "toast", "banner", "big", "card", "choice"})
+
+GAMEUI_TYPO_RE = re.compile(r"\bvise\.game_ui(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+GAMEUI_MEMBER_RE = re.compile(
+    r"\bvise\.gameui\.(?P<first>[A-Za-z_][A-Za-z0-9_]*)(?:\.(?P<second>[A-Za-z_][A-Za-z0-9_]*))?"
+)
+GAMEUI_CALL_RE = re.compile(
+    r"(?:\bpcall\s*\(\s*)?\bvise\.gameui\.(?P<path>[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)"
+)
+
+
+def _is_zero_key_expr(expr: str) -> bool:
+    s = expr.strip()
+    if not s:
+        return False
+    unq = _unquote_luau_string(s)
+    if unq is not None:
+        s_val = unq.strip()
+        if re.fullmatch(r"0", s_val) or re.fullmatch(r"0[xX]0+", s_val):
+            return True
+        return False
+    num = _parse_numeric_literal(s)
+    return num is not None and num == 0
+
+
+def _extract_call_args_from_match(code: str, masked_code: str, match_start: int, match_end: int) -> list[str] | None:
+    """Return top-level arg expressions for either `fn(a, b)` or `pcall(fn, a, b)`."""
+    prefix = masked_code[match_start:match_end]
+    is_pcall = prefix.lstrip().startswith("pcall")
+    rest = masked_code[match_end:]
+    if is_pcall:
+        m_comma = re.match(r"\s*,", rest)
+        if m_comma:
+            open_paren = masked_code.rfind("(", match_start, match_end)
+            if open_paren == -1:
+                return None
+            close_paren = _find_matching_paren(code, open_paren)
+            if close_paren == -1:
+                return None
+            all_args = _split_top_level_args(code[open_paren + 1 : close_paren])
+            return all_args[1:]
+        # pcall(fn) with no extra args
+        return []
+    m_open = re.match(r"\s*\(", rest)
+    if not m_open:
+        return None
+    open_paren = match_end + m_open.end() - 1
+    close_paren = _find_matching_paren(code, open_paren)
+    if close_paren == -1:
+        return None
+    return _split_top_level_args(code[open_paren + 1 : close_paren])
+
+
+def check_gameui_calls(
+    file_label: str,
+    code: str,
+    masked_code: str,
+    directives: dict[int, set[str]],
+    diagnostics: list[Diagnostic],
+) -> None:
+    """Validate vise.gameui.* API names, arguments, and UI-thread safety."""
+    # 1. Catch common `vise.game_ui` typo
+    for m in GAMEUI_TYPO_RE.finditer(masked_code):
+        line, col = offset_to_line_col(code, m.start())
+        if "ignore" in directives.get(line, set()):
+            continue
+        diagnostics.append(
+            Diagnostic(
+                file=file_label,
+                line=line,
+                column=col,
+                severity="error",
+                rule="unknown-gameui-api",
+                message="`vise.game_ui` is not a valid namespace; use `vise.gameui`.",
+            )
+        )
+
+    # 2. Validate member names under vise.gameui.*
+    all_top = sorted(GAMEUI_TOP_FUNCS | set(GAMEUI_SUBTABLES.keys()))
+    for m in GAMEUI_MEMBER_RE.finditer(masked_code):
+        first = m.group("first")
+        second = m.group("second")
+        line, col = offset_to_line_col(code, m.start())
+        if "ignore" in directives.get(line, set()):
+            continue
+        if first in GAMEUI_SUBTABLES:
+            if second is not None and second not in GAMEUI_SUBTABLES[first]:
+                matches = difflib.get_close_matches(second, sorted(GAMEUI_SUBTABLES[first]), n=1, cutoff=0.6)
+                hint = f" Did you mean `vise.gameui.{first}.{matches[0]}`?" if matches else ""
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="error",
+                        rule="unknown-gameui-api",
+                        message=f"Unknown `vise.gameui.{first}` member `{second}`.{hint}",
+                    )
+                )
+        elif first not in GAMEUI_TOP_FUNCS:
+            matches = difflib.get_close_matches(first, all_top, n=1, cutoff=0.6)
+            hint = f" Did you mean `vise.gameui.{matches[0]}`?" if matches else ""
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="error",
+                    rule="unknown-gameui-api",
+                    message=f"Unknown `vise.gameui` member `{first}`.{hint}",
+                )
+            )
+        elif second is not None:
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="error",
+                    rule="unknown-gameui-api",
+                    message=f"`vise.gameui.{first}` is a function, not a subtable (`{second}`).",
+                )
+            )
+
+    # 3. Argument validation on known vise.gameui.* calls
+    for m in GAMEUI_CALL_RE.finditer(masked_code):
+        path = m.group("path")
+        line, col = offset_to_line_col(code, m.start())
+        if "ignore" in directives.get(line, set()):
+            continue
+        args = _extract_call_args_from_match(code, masked_code, m.start(), m.end())
+        if args is None:
+            continue
+
+        if path == "notice":
+            if len(args) >= 1:
+                kind_expr = args[0].strip()
+                kind_str = _unquote_luau_string(kind_expr)
+                if kind_str is not None:
+                    if kind_str not in GAMEUI_NOTICE_KINDS:
+                        diagnostics.append(
+                            Diagnostic(
+                                file=file_label,
+                                line=line,
+                                column=col,
+                                severity="error",
+                                rule="invalid-gameui-arg",
+                                message=(
+                                    f"`vise.gameui.notice` kind {kind_str!r} is unsupported; "
+                                    "expected 'tip', 'toast', 'banner', 'big', 'card', 'choice', or 0..5."
+                                ),
+                            )
+                        )
+                else:
+                    kind_num = _parse_numeric_literal(kind_expr)
+                    if kind_num is not None and (kind_num != int(kind_num) or kind_num < 0 or kind_num > 5):
+                        diagnostics.append(
+                            Diagnostic(
+                                file=file_label,
+                                line=line,
+                                column=col,
+                                severity="error",
+                                rule="invalid-gameui-arg",
+                                message=f"`vise.gameui.notice` numeric kind {kind_expr} must be an integer in 0..5.",
+                            )
+                        )
+            if len(args) >= 5:
+                sec = _parse_numeric_literal(args[4].strip())
+                if sec is not None and sec < 0:
+                    diagnostics.append(
+                        Diagnostic(
+                            file=file_label,
+                            line=line,
+                            column=col,
+                            severity="error",
+                            rule="invalid-gameui-arg",
+                            message=f"`vise.gameui.notice` seconds ({args[4].strip()}) must be >= 0.",
+                        )
+                    )
+        elif path == "hud" and len(args) >= 5:
+            sec = _parse_numeric_literal(args[4].strip())
+            if sec is not None and sec < 0:
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="error",
+                        rule="invalid-gameui-arg",
+                        message=f"`vise.gameui.hud` seconds ({args[4].strip()}) must be >= 0.",
+                    )
+                )
+        elif path == "settings.row_add":
+            if len(args) >= 3:
+                k_expr = args[2].strip()
+                if k_expr != "nil":
+                    k_str = _unquote_luau_string(k_expr)
+                    if k_str is not None:
+                        if k_str != "bool":
+                            diagnostics.append(
+                                Diagnostic(
+                                    file=file_label,
+                                    line=line,
+                                    column=col,
+                                    severity="error",
+                                    rule="invalid-gameui-arg",
+                                    message=f"`vise.gameui.settings.row_add` kind {k_str!r} is unsupported; expected nil, 0, or 'bool'.",
+                                )
+                            )
+                    else:
+                        k_num = _parse_numeric_literal(k_expr)
+                        if k_num is not None and k_num != 0:
+                            diagnostics.append(
+                                Diagnostic(
+                                    file=file_label,
+                                    line=line,
+                                    column=col,
+                                    severity="error",
+                                    rule="invalid-gameui-arg",
+                                    message=f"`vise.gameui.settings.row_add` numeric kind {k_expr} must be 0 or 'bool'.",
+                                )
+                            )
+            if len(args) >= 4:
+                v_expr = args[3].strip()
+                if v_expr not in ("nil", "true", "false"):
+                    v_str = _unquote_luau_string(v_expr)
+                    v_num = _parse_numeric_literal(v_expr)
+                    if v_str is not None or (v_num is not None and v_num not in (0, 1)):
+                        diagnostics.append(
+                            Diagnostic(
+                                file=file_label,
+                                line=line,
+                                column=col,
+                                severity="error",
+                                rule="invalid-gameui-arg",
+                                message=f"`vise.gameui.settings.row_add` value ({v_expr}) must be a boolean or 0/1.",
+                            )
+                        )
+        elif path in {
+            "page_close",
+            "page_update",
+            "page_poll",
+            "picture_release",
+            "picture_bind",
+            "phone.wallpaper_set",
+            "phone.picture_set",
+            "radio.tile_set",
+        }:
+            key_idx = 1 if path == "radio.tile_set" else 0
+            if len(args) > key_idx and _is_zero_key_expr(args[key_idx]):
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="error",
+                        rule="invalid-gameui-arg",
+                        message=f"`vise.gameui.{path}` requires a non-zero 64-bit key/handle (got {args[key_idx].strip()}).",
+                    )
+                )
+
+    # 4. UI-thread safety: mutating vise.gameui.* calls cannot run inside UI callbacks
+    reported_ui: set[tuple[int, int]] = set()
+    named_ui_funcs: dict[str, str] = {}
+
+    def _is_mutating_gameui(path: str) -> bool:
+        return path not in ("available", "status", "phone.is_open", "phone.screen_rect")
+
+    for m in UI_CALLBACK_RE.finditer(masked_code):
+        cb_name = f"vise.ui.{m.group('fn')}"
+        open_paren = code.find("(", m.start())
+        if open_paren == -1:
+            continue
+        end_paren = _find_matching_paren(code, open_paren)
+        if end_paren == -1:
+            continue
+        inner_masked = masked_code[open_paren + 1 : end_paren]
+        for gm in GAMEUI_CALL_RE.finditer(inner_masked):
+            gpath = gm.group("path")
+            if not _is_mutating_gameui(gpath):
+                continue
+            abs_pos = open_paren + 1 + gm.start()
+            line, col = offset_to_line_col(code, abs_pos)
+            if "ignore" in directives.get(line, set()) or (line, col) in reported_ui:
+                continue
+            reported_ui.add((line, col))
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="error",
+                    rule="gameui-in-ui-callback",
+                    message=(
+                        f"`vise.gameui.{gpath}` cannot be called inside `{cb_name}` "
+                        "(UI render callbacks run on the UI thread); call it inside `vise.on_tick`."
+                    ),
+                )
+            )
+        inner_ident = inner_masked.strip()
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", inner_ident):
+            named_ui_funcs[inner_ident] = cb_name
+
+    if not named_ui_funcs:
+        return
+
+    masked_lines = masked_code.splitlines()
+    for fn_name, cb_name in named_ui_funcs.items():
+        fn_re = re.compile(rf"^(\s*)(?:local\s+)?function\s+{re.escape(fn_name)}\s*\(")
+        in_fn = False
+        fn_indent = 0
+        for idx, mline in enumerate(masked_lines, start=1):
+            if not in_fn:
+                mf = fn_re.match(mline)
+                if mf:
+                    in_fn = True
+                    fn_indent = len(mf.group(1))
+                continue
+            stripped = mline.lstrip()
+            indent = len(mline) - len(stripped)
+            for gm in GAMEUI_CALL_RE.finditer(mline):
+                gpath = gm.group("path")
+                if not _is_mutating_gameui(gpath):
+                    continue
+                col = gm.start() + 1
+                if "ignore" in directives.get(idx, set()) or (idx, col) in reported_ui:
+                    continue
+                reported_ui.add((idx, col))
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=idx,
+                        column=col,
+                        severity="error",
+                        rule="gameui-in-ui-callback",
+                        message=(
+                            f"`vise.gameui.{gpath}` cannot be called inside `{cb_name}` "
+                            "(UI render callbacks run on the UI thread); call it inside `vise.on_tick`."
+                        ),
+                    )
+                )
+            if stripped == "end" and indent <= fn_indent:
+                in_fn = False
+
+
+# ---------------------------------------------------------------------------
+# Pass 11: vise.memory.read size & argument order validation
+# ---------------------------------------------------------------------------
+
+MEMORY_READ_RE = re.compile(r"(?:\bpcall\s*\(\s*)?\bvise\.memory\.read\b")
+
+
+def check_memory_calls(
+    file_label: str,
+    code: str,
+    masked_code: str,
+    directives: dict[int, set[str]],
+    diagnostics: list[Diagnostic],
+) -> None:
+    """Validate vise.memory.read(address, size) size bounds (1..4096) and arg order."""
+    for m in MEMORY_READ_RE.finditer(masked_code):
+        line, col = offset_to_line_col(code, m.start())
+        if "ignore" in directives.get(line, set()):
+            continue
+        args = _extract_call_args_from_match(code, masked_code, m.start(), m.end())
+        if args is None or len(args) < 2:
+            continue
+        size_expr = args[1].strip()
+        if _unquote_luau_string(size_expr) is not None:
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="error",
+                    rule="invalid-memory-read-size",
+                    message="`vise.memory.read(address, size)` expects a numeric byte count as arg 2 (got string literal; check argument order).",
+                )
+            )
+            continue
+        size_num = _parse_numeric_literal(size_expr)
+        if size_num is not None and (size_num != int(size_num) or size_num < 1 or size_num > 4096):
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="error",
+                    rule="invalid-memory-read-size",
+                    message=f"`vise.memory.read` byte count ({size_expr}) must be a whole number between 1 and 4096.",
+                )
+            )
+
+
+# ---------------------------------------------------------------------------
+# Pass 12: Font, image, and audio asset path / parameter validation
+# ---------------------------------------------------------------------------
+
+LOAD_FONT_RE = re.compile(r"(?:\bpcall\s*\(\s*)?\bvise\.ui\.load_font\b")
+DRAW_IMAGE_RE = re.compile(r"(?:\bpcall\s*\(\s*)?\bvise\.ui\.draw_image\b")
+AUDIO_PLAY_RE = re.compile(r"(?:\bpcall\s*\(\s*)?\bvise\.audio\.play\b")
+
+FONT_EXTS: frozenset[str] = frozenset({".ttf", ".otf"})
+IMAGE_EXTS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".gif"})
+AUDIO_EXTS: frozenset[str] = frozenset({".wav", ".opus"})
+
+
+def _validate_asset_rel_path(path_str: str, allowed_exts: frozenset[str], api_name: str) -> str | None:
+    if not path_str or "\x00" in path_str:
+        return f"`{api_name}` path cannot be empty or contain NUL bytes."
+    if path_str.startswith(("/", "\\")) or "\\" in path_str:
+        return f"`{api_name}` path {path_str!r} must be a relative forward-slash path."
+    if len(path_str) >= 2 and path_str[1] == ":" and path_str[0].isalpha():
+        return f"`{api_name}` path {path_str!r} cannot contain a drive letter."
+    parts = path_str.split("/")
+    if any(part == ".." for part in parts):
+        return f"`{api_name}` path {path_str!r} cannot contain '..' traversal."
+    lower = path_str.lower()
+    if not any(lower.endswith(ext) for ext in allowed_exts):
+        exts = ", ".join(sorted(allowed_exts))
+        return f"`{api_name}` path {path_str!r} must end with one of: {exts}."
+    return None
+
+
+def check_asset_api_calls(
+    file_label: str,
+    code: str,
+    masked_code: str,
+    directives: dict[int, set[str]],
+    diagnostics: list[Diagnostic],
+) -> None:
+    """Validate relative paths, extensions, and size_px for load_font, draw_image, and audio.play."""
+    for pattern, api_name, exts, rule in (
+        (LOAD_FONT_RE, "vise.ui.load_font", FONT_EXTS, "invalid-font-arg"),
+        (DRAW_IMAGE_RE, "vise.ui.draw_image", IMAGE_EXTS, "invalid-image-arg"),
+        (AUDIO_PLAY_RE, "vise.audio.play", AUDIO_EXTS, "invalid-audio-arg"),
+    ):
+        for m in pattern.finditer(masked_code):
+            line, col = offset_to_line_col(code, m.start())
+            if "ignore" in directives.get(line, set()):
+                continue
+            args = _extract_call_args_from_match(code, masked_code, m.start(), m.end())
+            if args is None or not args:
+                continue
+            path_lit = _unquote_luau_string(args[0].strip())
+            if path_lit is not None:
+                err = _validate_asset_rel_path(path_lit, exts, api_name)
+                if err is not None:
+                    diagnostics.append(
+                        Diagnostic(
+                            file=file_label,
+                            line=line,
+                            column=col,
+                            severity="error",
+                            rule=rule,
+                            message=err,
+                        )
+                    )
+            if api_name == "vise.ui.load_font" and len(args) >= 2:
+                sz = _parse_numeric_literal(args[1].strip())
+                if sz is not None and (sz < 6 or sz > 128):
+                    diagnostics.append(
+                        Diagnostic(
+                            file=file_label,
+                            line=line,
+                            column=col,
+                            severity="error",
+                            rule="invalid-font-arg",
+                            message=f"`vise.ui.load_font` size_px ({args[1].strip()}) must be in 6..128.",
+                        )
+                    )
+
 def validate_source(
     source: str,
     file_label: str,
@@ -2770,6 +3298,14 @@ def validate_source(
                     call_args=call_args,
                 )
 
+    # Exclude 64-bit hex arguments to vise.gameui.* (picture keys / page handles) and
+    # vise.memory.* (addresses) from Pass 2's standalone native-hash sweep.
+    for m_non_native in re.finditer(r"\bvise\.(?:gameui|memory)(?:\.[A-Za-z_][A-Za-z0-9_]*)+\s*\(", code):
+        open_idx = m_non_native.end() - 1
+        close_idx = _find_matching_paren(code, open_idx)
+        if close_idx != -1:
+            call_arg_spans.append((open_idx + 1, close_idx))
+
     # Pass 2: Any remaining 64-bit hex literals in code (e.g. `local H = "0x..."` or `0x...`).
     for m in HEX64_RE.finditer(code):
         start, end = m.start(), m.end()
@@ -2925,6 +3461,15 @@ def validate_source(
     # Pass 9: Sandboxed require() module name & scripts/lib/ existence validation.
     lib_dir = find_scripts_lib_dir(source_path, file_label)
     check_require_calls(file_label, code, masked_code, directives, diagnostics, lib_dir=lib_dir)
+
+    # Pass 10: vise.gameui.* API surface, argument, and UI-thread safety checks.
+    check_gameui_calls(file_label, code, masked_code, directives, diagnostics)
+
+    # Pass 11: vise.memory.read size and argument order validation.
+    check_memory_calls(file_label, code, masked_code, directives, diagnostics)
+
+    # Pass 12: Font, image, and audio asset path / parameter validation.
+    check_asset_api_calls(file_label, code, masked_code, directives, diagnostics)
 
     diagnostics.sort(key=lambda d: (d.line, d.column, d.severity, d.rule))
     return diagnostics, hashes_checked, names_checked

@@ -735,7 +735,8 @@ struct InputPoller {
 
         const MenuSettings cfg = ui->settings();
         const int toggle_vk = cfg.toggle_vk > 0 ? cfg.toggle_vk : VK_F4;
-        const bool toggle_pressed = vk_down(toggle_vk) || vk_down(VK_INSERT);
+        const bool alt_down = vk_down(VK_MENU);
+        const bool toggle_pressed = !alt_down && (vk_down(toggle_vk) || vk_down(VK_INSERT));
         if (toggle.poll(toggle_pressed, now_ms, false)) {
             last_input_was_gamepad = false;
             ui->toggle_open();

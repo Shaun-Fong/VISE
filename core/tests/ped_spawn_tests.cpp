@@ -325,6 +325,27 @@ void test_refuses_without_a_task_token()
     CHECK(g_pin_calls == 0);
 }
 
+void test_rejects_null_user_and_missing_handlers_without_side_effects()
+{
+    reset_fakes();
+    auto ctx = valid_call(1u, 0.0f, 0.0f, 30.0f, 0.0f);
+    CHECK(vise::core::ped_spawn_native(nullptr, ctx) == VISE_ERR_INTERNAL);
+
+    vise::core::PedSpawnNative missing_request{};
+    missing_request.game.create_ped = reinterpret_cast<void*>(&fake_create_ped);
+    missing_request.thread_ready = &thread_ready;
+    CHECK(vise::core::ped_spawn_native(&missing_request, ctx) == VISE_ERR_INTERNAL);
+    CHECK(!missing_request.disabled.load());
+    CHECK(g_create_calls == 0);
+
+    vise::core::PedSpawnNative missing_create{};
+    missing_create.game.request_model = reinterpret_cast<void*>(&fake_request_model);
+    missing_create.thread_ready = &thread_ready;
+    CHECK(vise::core::ped_spawn_native(&missing_create, ctx) == VISE_ERR_INTERNAL);
+    CHECK(!missing_create.disabled.load());
+    CHECK(g_request_calls == 0);
+}
+
 } // namespace
 
 int main()
@@ -338,6 +359,7 @@ int main()
     test_pin_fault_disables_the_native();
     test_dispatches_variant_with_token_and_pins();
     test_refuses_without_a_task_token();
+    test_rejects_null_user_and_missing_handlers_without_side_effects();
     if (g_failures != 0) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
         return 1;

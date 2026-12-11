@@ -110,15 +110,21 @@ inline std::size_t parse_size(std::string_view raw, std::size_t fallback,
         return fallback;
     }
     std::size_t acc = 0u;
+    bool saturated = false;
     for (const char ch : trimmed) {
         if (ch < '0' || ch > '9') {
             return fallback;
         }
-        const std::size_t digit = static_cast<std::size_t>(ch - '0');
-        if (acc > (max_val - digit) / 10u) {
-            return max_val;
+        if (saturated) {
+            continue;
         }
-        acc = acc * 10u + digit;
+        const std::size_t digit = static_cast<std::size_t>(ch - '0');
+        if (digit > max_val || acc > (max_val - digit) / 10u) {
+            acc = max_val;
+            saturated = true;
+        } else {
+            acc = acc * 10u + digit;
+        }
     }
     return std::clamp(acc, min_val, max_val);
 }
@@ -213,9 +219,22 @@ inline VfsConfig load_config_file(const std::filesystem::path& path, bool* out_f
     if (!in.is_open()) {
         return VfsConfig{};
     }
-    std::string content(
-        (std::istreambuf_iterator<char>(in)),
-        std::istreambuf_iterator<char>());
+    std::string content;
+    content.reserve(static_cast<std::size_t>(fsize));
+    char chunk[4096];
+    while (in) {
+        in.read(chunk, sizeof(chunk));
+        const std::streamsize got = in.gcount();
+        if (got > 0) {
+            if (content.size() + static_cast<std::size_t>(got) > kMaxConfigBytes) {
+                return VfsConfig{};
+            }
+            content.append(chunk, static_cast<std::size_t>(got));
+        }
+    }
+    if (in.bad()) {
+        return VfsConfig{};
+    }
     if (out_found != nullptr) {
         *out_found = true;
     }

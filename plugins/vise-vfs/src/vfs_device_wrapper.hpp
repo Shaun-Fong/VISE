@@ -12,9 +12,78 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace vise_vfs {
+
+namespace atomic_detail {
+
+#if !(defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L) && \
+    (defined(__clang__) || defined(__GNUC__))
+inline constexpr int to_builtin_memory_order(std::memory_order order) noexcept {
+    switch (order) {
+        case std::memory_order_relaxed: return __ATOMIC_RELAXED;
+        case std::memory_order_consume: return __ATOMIC_CONSUME;
+        case std::memory_order_acquire: return __ATOMIC_ACQUIRE;
+        case std::memory_order_release: return __ATOMIC_RELEASE;
+        case std::memory_order_acq_rel: return __ATOMIC_ACQ_REL;
+        case std::memory_order_seq_cst: return __ATOMIC_SEQ_CST;
+    }
+    return __ATOMIC_SEQ_CST;
+}
+#endif
+
+template <typename T>
+[[nodiscard]] inline T atomic_load(T& obj,
+                                   std::memory_order order = std::memory_order_seq_cst) noexcept {
+    static_assert(std::is_trivially_copyable_v<T>, "atomic_load requires trivially copyable T");
+#if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
+    return std::atomic_ref<T>(obj).load(order);
+#elif defined(__clang__) || defined(__GNUC__)
+    return __atomic_load_n(&obj, to_builtin_memory_order(order));
+#else
+#   error "Neither std::atomic_ref nor GCC/Clang __atomic builtins are available"
+#endif
+}
+
+template <typename T>
+inline void atomic_store(T& obj,
+                         T value,
+                         std::memory_order order = std::memory_order_seq_cst) noexcept {
+    static_assert(std::is_trivially_copyable_v<T>, "atomic_store requires trivially copyable T");
+#if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
+    std::atomic_ref<T>(obj).store(value, order);
+#elif defined(__clang__) || defined(__GNUC__)
+    __atomic_store_n(&obj, value, to_builtin_memory_order(order));
+#else
+#   error "Neither std::atomic_ref nor GCC/Clang __atomic builtins are available"
+#endif
+}
+
+template <typename T>
+[[nodiscard]] inline bool atomic_compare_exchange_strong(
+    T& obj,
+    T& expected,
+    T desired,
+    std::memory_order success_order = std::memory_order_seq_cst,
+    std::memory_order failure_order = std::memory_order_seq_cst) noexcept {
+    static_assert(std::is_trivially_copyable_v<T>,
+                  "atomic_compare_exchange_strong requires trivially copyable T");
+#if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
+    return std::atomic_ref<T>(obj).compare_exchange_strong(
+        expected, desired, success_order, failure_order);
+#elif defined(__clang__) || defined(__GNUC__)
+    return __atomic_compare_exchange_n(
+        &obj, &expected, desired, false,
+        to_builtin_memory_order(success_order),
+        to_builtin_memory_order(failure_order));
+#else
+#   error "Neither std::atomic_ref nor GCC/Clang __atomic builtins are available"
+#endif
+}
+
+} // namespace atomic_detail
 
 // Optional diagnostic callback fired when a VFS path is redirected.
 using RedirectLogFn = void (*)(const char* vfs_path, const char* local_path, void* user);
@@ -45,7 +114,8 @@ public:
               VfsIndex* index,
               RedirectLogFn log_fn = nullptr,
               void* log_user = nullptr) noexcept {
-        if (local_device == nullptr || local_device->vtable == nullptr || index == nullptr) {
+        if (local_device == nullptr || local_device == &device_ ||
+            local_device->vtable == nullptr || index == nullptr) {
             return false;
         }
 
@@ -121,12 +191,13 @@ public:
                 }
             }
 
-            // Atomically publish the immutable vtable pointer.
-            std::atomic_ref<void**>(device_.vtable).store(
-                published_vt_ptr, std::memory_order_release);
-
             auto& reg = registry();
             std::lock_guard<std::mutex> reg_lock(reg.mutex);
+            if (reg.owner != nullptr && reg.owner != this) {
+                return false;
+            }
+            // Atomically publish the immutable vtable pointer.
+            atomic_detail::atomic_store(device_.vtable, published_vt_ptr, std::memory_order_release);
             active_state_ = new_state;
             bound_.store(true, std::memory_order_release);
             reg.owner = this;
@@ -151,8 +222,8 @@ public:
                 state_to_drain = std::move(active_state_);
                 state_to_drain->active.store(false, std::memory_order_seq_cst);
                 bound_.store(false, std::memory_order_release);
-                std::atomic_ref<void**>(device_.vtable).store(
-                    unbound_vtable(), std::memory_order_release);
+                atomic_detail::atomic_store(
+                    device_.vtable, unbound_vtable(), std::memory_order_release);
                 if (reg.owner == this) {
                     reg.owner = nullptr;
                     reg.state.reset();
@@ -160,8 +231,8 @@ public:
                 draining_state_ = state_to_drain;
             } else {
                 bound_.store(false, std::memory_order_release);
-                std::atomic_ref<void**>(device_.vtable).store(
-                    unbound_vtable(), std::memory_order_release);
+                atomic_detail::atomic_store(
+                    device_.vtable, unbound_vtable(), std::memory_order_release);
                 if (reg.owner == this) {
                     reg.owner = nullptr;
                     reg.state.reset();
@@ -175,7 +246,7 @@ public:
         }
 
         bool drained = (state_to_drain->in_flight.load(std::memory_order_seq_cst) == 0u);
-        if (!drained) {
+        if (!drained && timeout > std::chrono::milliseconds::zero()) {
             struct DrainWaiterGuard {
                 BindingState& state;
                 explicit DrainWaiterGuard(BindingState& s) noexcept : state(s) {
@@ -186,7 +257,11 @@ public:
                 }
             } waiter_guard(*state_to_drain);
 
-            const auto deadline = std::chrono::steady_clock::now() + timeout;
+            const auto now = std::chrono::steady_clock::now();
+            const auto max_wait = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::time_point::max() - now);
+            const auto clamped_timeout = std::min(timeout, max_wait);
+            const auto deadline = now + clamped_timeout;
             std::unique_lock<std::mutex> drain_lock(state_to_drain->drain_mutex);
             drained = state_to_drain->drain_cv.wait_until(
                 drain_lock,

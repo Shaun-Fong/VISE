@@ -19,6 +19,8 @@ Reads:
   - docs/re-deep/vehicle-paints-cosmetics-1.0.2.1.json  (86 cosmetic VEHICLE:: natives, g_PaintCatalog 0x0A922F70, CPlateData 8-char plate writer, 21 light groups, 7 anomalies)
   - docs/re-deep/ped-spawning-population-1.0.2.1.json   (81 ped-spawning/group/population natives, 3x traffic cap breakthrough, 16B CPedGroup, eAcquaintanceType 0..5, 4-cell CLEAR_AREA)
   - docs/re-deep/zones-pathfind-scripts-1.0.2.1.json    (118 zones/PATH/SCRIPT/ANIMSCENE/AUDIO/telemetry natives, g_mapZones, mixed PATH:: heading units, scrVmContext/GtaThread layouts, SYSTEM::SETTIMERA trap)
+  - docs/re-deep/promotion-candidates-v0.3.json         (648 deduplicated Pass 1–3 promotion candidates cross-checked against discovery passes)
+  - docs/releases/v*.md & GameUI / VISE::_ADD_TEXT_MESSAGE guides (v0.3.2 release metadata & doc index in site/data/meta.json)
   - plugins/vise-menu/src/trainer.cpp                   (106 verified 32-bit weapon keys)
   - plugins/vise-menu/src/leonida_landmarks.hpp         (27 verified Leonida landmarks)
   - docs/assets/* (and docs/images/* if present)
@@ -67,6 +69,13 @@ PED_FLAGS_ANIMS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "ped-flags-anims-task
 VEHICLE_PAINTS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "vehicle-paints-cosmetics-1.0.2.1.json"
 PED_SPAWNING_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "ped-spawning-population-1.0.2.1.json"
 ZONES_PATHFIND_SCRIPTS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "zones-pathfind-scripts-1.0.2.1.json"
+PROMOTION_CANDIDATES_PATH = REPO_ROOT / "docs" / "re-deep" / "promotion-candidates-v0.3.json"
+RE_DEEP_DIR = REPO_ROOT / "docs" / "re-deep"
+RELEASES_DIR = REPO_ROOT / "docs" / "releases"
+GAME_UI_FRAMEWORK_DOC = REPO_ROOT / "docs" / "game-ui-framework.md"
+GAME_UI_BRIDGE_DOC = REPO_ROOT / "docs" / "game-ui-native-bridge.md"
+GAME_UI_DEMO_DOC = REPO_ROOT / "docs" / "game-ui-demo.md"
+LUAU_COOKBOOK_DOC = REPO_ROOT / "docs" / "luau-cookbook.md"
 TRAINER_CPP_PATH = REPO_ROOT / "plugins" / "vise-menu" / "src" / "trainer.cpp"
 
 WORLD_SYSTEMS_RE_PATHS = (
@@ -90,6 +99,10 @@ DEEP_RE_DATASET_PATHS = (
     ASSETS_RE_PATH,
     ECS_RE_PATH,
     *WORLD_SYSTEMS_RE_PATHS,
+)
+INDEXED_RE_DEEP_JSON_PATHS = (
+    *DEEP_RE_DATASET_PATHS,
+    PROMOTION_CANDIDATES_PATH,
 )
 LANDMARKS_HPP_PATH = REPO_ROOT / "plugins" / "vise-menu" / "src" / "leonida_landmarks.hpp"
 
@@ -3474,17 +3487,101 @@ def build_world_systems_payload(
     }
 
 
+RELEASE_TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+
+
+def collect_release_metadata(releases_dir: Path) -> dict[str, Any]:
+    """Discover stable VISE release notes from docs/releases/vX.Y.Z.md."""
+    found: list[tuple[tuple[int, int, int], str, Path]] = []
+    if releases_dir.is_dir():
+        for fp in releases_dir.glob("v*.md"):
+            m = RELEASE_TAG_RE.fullmatch(fp.stem)
+            if not m:
+                continue
+            ver_tuple = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            found.append((ver_tuple, fp.stem, fp))
+    found.sort(key=lambda item: item[0])
+    if not found:
+        raise ValueError(f"No stable release notes (vX.Y.Z.md) found in {releases_dir}")
+    latest_ver, latest_path = found[-1][1], found[-1][2]
+    return {
+        "latest": latest_ver,
+        "notes": latest_path.relative_to(REPO_ROOT).as_posix(),
+        "versions": [ver for _, ver, _ in found],
+    }
+
+
+def collect_docs_metadata(repo_root: Path) -> dict[str, Any]:
+    """Index key v0.3.2 GameUI, VISE::_ADD_TEXT_MESSAGE, and RE documentation paths."""
+    cookbook_text = LUAU_COOKBOOK_DOC.read_text(encoding="utf-8")
+    add_text_documented = "VISE::_ADD_TEXT_MESSAGE" in cookbook_text
+    if not add_text_documented:
+        raise ValueError("VISE::_ADD_TEXT_MESSAGE is not documented in docs/luau-cookbook.md")
+    re_deep_json_files = sorted(RE_DEEP_DIR.glob("*.json"))
+    guides_count = len(list((repo_root / "docs").glob("*.md")))
+    return {
+        "guides_count": guides_count,
+        "re_deep_json_files": len(re_deep_json_files),
+        "game_ui": {
+            "framework": GAME_UI_FRAMEWORK_DOC.relative_to(repo_root).as_posix(),
+            "native_bridge": GAME_UI_BRIDGE_DOC.relative_to(repo_root).as_posix(),
+            "demo": GAME_UI_DEMO_DOC.relative_to(repo_root).as_posix(),
+        },
+        "phone_text_messages": {
+            "native": "VISE::_ADD_TEXT_MESSAGE",
+            "doc": LUAU_COOKBOOK_DOC.relative_to(repo_root).as_posix(),
+            "documented": add_text_documented,
+        },
+    }
+
+
+def build_promotion_summary(
+    promo_doc: dict[str, Any],
+    expected_discovered_total: int,
+) -> dict[str, Any]:
+    """Validate docs/re-deep/promotion-candidates-v0.3.json and return compact summary."""
+    candidates = promo_doc.get("candidates", [])
+    if not isinstance(candidates, list) or not candidates:
+        raise ValueError("promotion-candidates-v0.3.json contains no candidates")
+    seen: set[str] = set()
+    for c in candidates:
+        h = normalize_hex(str(c.get("hash", "")))
+        if h in seen:
+            raise ValueError(f"Duplicate hash in promotion-candidates-v0.3.json: {h}")
+        seen.add(h)
+    if len(candidates) != expected_discovered_total:
+        raise ValueError(
+            f"promotion-candidates-v0.3.json has {len(candidates)} candidates, "
+            f"expected {expected_discovered_total} matching Pass 1-3 discoveries"
+        )
+    summary = promo_doc.get("summary", {})
+    return {
+        "schema": str(promo_doc.get("schema", "vise.promotion_candidates.v1")),
+        "bundle_version": str(promo_doc.get("bundle_version", "0.3")),
+        "total": len(candidates),
+        "namespaces": int(summary.get("namespaces_covered", 0)),
+        "by_tier": summary.get("by_tier", {}),
+        "ragetools_abi_patched_overlap": int(summary.get("ragetools_abi_patched_overlap", 0)),
+    }
+
+
 def build_meta_payload(
     natives_payload: dict[str, Any],
     assets_payload: dict[str, Any],
     ecs_payload: dict[str, Any],
     world_payload: dict[str, Any],
+    release_meta: dict[str, Any],
+    docs_meta: dict[str, Any],
+    promotion_meta: dict[str, Any],
 ) -> dict[str, Any]:
     return {
         "schema": "vise.docs_site_meta.v1",
         "build": natives_payload.get("build", "1.0.2.1"),
         "binary": natives_payload.get("binary", "game_scarlett_master.exe"),
         "image_base": natives_payload.get("image_base", "0x140000000"),
+        "release": release_meta,
+        "docs": docs_meta,
+        "promotion_candidates": promotion_meta,
         "natives": natives_payload["stats"],
         "assets": assets_payload["stats"],
         "ecs": ecs_payload["summary"],
@@ -3532,6 +3629,11 @@ def run_build(check_only: bool) -> int:
         ("vehicle paints, plates, lights & cosmetics catalog", VEHICLE_PAINTS_RE_PATH),
         ("ped spawning, groups & population catalog", PED_SPAWNING_RE_PATH),
         ("zones, pathfinding & script VM catalog", ZONES_PATHFIND_SCRIPTS_RE_PATH),
+        ("promotion candidates bundle", PROMOTION_CANDIDATES_PATH),
+        ("GameUI framework guide", GAME_UI_FRAMEWORK_DOC),
+        ("GameUI native bridge guide", GAME_UI_BRIDGE_DOC),
+        ("GameUI demo guide", GAME_UI_DEMO_DOC),
+        ("Luau cookbook", LUAU_COOKBOOK_DOC),
         ("trainer weapon catalog", TRAINER_CPP_PATH),
         ("Leonida landmarks catalog", LANDMARKS_HPP_PATH),
     ]
@@ -3559,6 +3661,18 @@ def run_build(check_only: bool) -> int:
     veh_paints_doc = json.loads(VEHICLE_PAINTS_RE_PATH.read_text(encoding="utf-8"))
     ped_spawning_doc = json.loads(PED_SPAWNING_RE_PATH.read_text(encoding="utf-8"))
     zones_pathfind_doc = json.loads(ZONES_PATHFIND_SCRIPTS_RE_PATH.read_text(encoding="utf-8"))
+    promo_candidates_doc = json.loads(PROMOTION_CANDIDATES_PATH.read_text(encoding="utf-8"))
+    indexed_re_deep = {p.resolve() for p in INDEXED_RE_DEEP_JSON_PATHS}
+    unindexed_re_deep = sorted(
+        p.name for p in RE_DEEP_DIR.glob("*.json") if p.resolve() not in indexed_re_deep
+    )
+    if unindexed_re_deep:
+        print(
+            f"ERROR: Unindexed docs/re-deep/*.json file(s) not wired into build-docs-site.py: "
+            f"{', '.join(unindexed_re_deep)}",
+            file=sys.stderr,
+        )
+        return 1
     trainer_cpp_text = TRAINER_CPP_PATH.read_text(encoding="utf-8")
     landmarks_hpp_text = LANDMARKS_HPP_PATH.read_text(encoding="utf-8")
 
@@ -3600,8 +3714,20 @@ def run_build(check_only: bool) -> int:
         ped_spawning_doc,
         zones_pathfind_doc,
     )
+    release_meta = collect_release_metadata(RELEASES_DIR)
+    docs_meta = collect_docs_metadata(REPO_ROOT)
+    promotion_meta = build_promotion_summary(
+        promo_candidates_doc,
+        expected_discovered_total=int(natives_payload["stats"]["discovered_total"]),
+    )
     meta_payload = build_meta_payload(
-        natives_payload, assets_payload, ecs_payload, world_payload
+        natives_payload,
+        assets_payload,
+        ecs_payload,
+        world_payload,
+        release_meta=release_meta,
+        docs_meta=docs_meta,
+        promotion_meta=promotion_meta,
     )
 
     natives_bytes = serialize_compact(natives_payload)
@@ -3682,8 +3808,9 @@ def run_build(check_only: bool) -> int:
         estats = ecs_payload["summary"]
         wstats = world_payload["stats"]
         print(
-            f"OK: site/data/*.json verified "
-            f"(natives={nstats['total']:,}, discovered={nstats['discovered_total']} "
+            f"OK: site/data/*.json verified ({release_meta['latest']}, "
+            f"re_deep_json={docs_meta['re_deep_json_files']}, "
+            f"natives={nstats['total']:,}, discovered={nstats['discovered_total']} "
             f"[{nstats['discovered_high']}H/{nstats['discovered_medium']}M], "
             f"vehicles={astats['vehicles']}, weapons={astats['weapons']}, landmarks={astats['landmarks']}, "
             f"ecs={estats['fixed_domain_unique']}+{estats['global_polymorphic_unique']}, "

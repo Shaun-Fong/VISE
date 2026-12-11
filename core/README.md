@@ -148,6 +148,8 @@ the C runtime API declared in `<vise/core_runtime.h>`:
 - `vise_core_shutdown(void)`: wakes the tick loop immediately outside the OS
   loader lock, logs total dispatched ticks, unloads plugins on the worker
   thread, joins it cleanly, resets runtime counters, and closes `vise.log`.
+  It removes the game hooks, but a core that matched a game image stays loaded
+  until the process exits, because game threads may still be inside them.
 
 `vise_core.dll` and `vise_dx12_overlay` are not installed into the offline Luau
 CPack package.

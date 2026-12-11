@@ -261,9 +261,15 @@ struct ScriptTickScheduler {
     // and returns the clamped frame delta in seconds `[0.001, 0.25]`.
     double commit_dispatch(TimePoint now) noexcept
     {
-        const double raw_dt = initialized_clock
-            ? std::chrono::duration<double>(now - last_tick).count()
-            : 0.0;
+        double raw_dt = 0.0;
+        if (initialized_clock && now > last_tick) {
+            if (last_tick < TimePoint{} &&
+                now > TimePoint::max() + last_tick.time_since_epoch()) {
+                raw_dt = 0.25;
+            } else {
+                raw_dt = std::chrono::duration<double>(now - last_tick).count();
+            }
+        }
         const Duration step =
             (tick_interval > Duration::zero()) ? tick_interval : Duration::zero();
         last_tick = now;

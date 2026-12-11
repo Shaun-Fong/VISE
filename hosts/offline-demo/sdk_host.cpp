@@ -1,6 +1,6 @@
 #include <vise/offline_core.hpp>
 
-#include "../offline_plugin.hpp"
+#include <vise/offline_plugin.hpp>
 
 #include <cstdio>
 #include <exception>

@@ -682,7 +682,8 @@ void OverlayDx12::render() {
     g_host_keys.store(&host_keys, std::memory_order_release);
     host_keys.update(menu_open, menu_open && ui_->is_filter_active());
     const int toggle_vk = cfg.toggle_vk > 0 ? cfg.toggle_vk : VK_F4;
-    if (keys.toggle.poll(key_down(toggle_vk) || key_down(VK_INSERT), now_ms, 0)) {
+    const bool alt_down = key_down(VK_MENU);
+    if (keys.toggle.poll(!alt_down && (key_down(toggle_vk) || key_down(VK_INSERT)), now_ms, 0)) {
         ui_->toggle_open();
     }
 

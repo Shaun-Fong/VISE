@@ -34,10 +34,15 @@ namespace vise::core {
 // suspended while it is written, and install retries (50 times, each after a
 // Sleep(1), so up to about 0.8 s at the default timer resolution; then fails)
 // while one of them is stopped inside those 5 bytes, where it would
-// resume in the middle of the jump. If a live thread can't be suspended,
-// install fails. A thread started during the install is not covered. Uninstall restores only those 5 bytes, and only while they still
-// hold this hook's jump. The stub memory is never freed: a thread may still be
-// inside the detour or trampoline after uninstall.
+// resume in the middle of the jump. If thread enumeration fails or stops before
+// ERROR_NO_MORE_FILES, or if a live thread can't be suspended, install fails
+// and resumes any threads already suspended. A thread started during the
+// install is not covered. Once the jump is written the hook is installed and
+// install() returns true; if restoring page protection or flushing the
+// instruction cache then fails, out_error says so. Uninstall restores only
+// those 5 bytes, and only while they still hold this hook's jump; it returns
+// true once they are restored. The stub memory is never freed: a thread may
+// still be inside the detour or trampoline after uninstall.
 class NearHook {
 public:
     static constexpr std::size_t patch_len = 5u;
@@ -45,6 +50,10 @@ public:
     static constexpr std::size_t max_move_len = 16u;
 
     NearHook() noexcept = default;
+    // Attempts uninstall() and ignores a refusal. Before releasing the detour,
+    // its context or the output, call uninstall() and check that it returned true.
+    // A call already on its way into or inside the detour still uses the
+    // detour, its context and the output after that.
     ~NearHook() noexcept;
 
     NearHook(const NearHook&) = delete;
@@ -54,7 +63,9 @@ public:
     // move_len of them, at most 64); nothing is changed if they differ.
     // out_trampoline, if given, receives the trampoline before the patch goes
     // live, so a detour that runs at once can already call it; uninstall
-    // leaves it set, since a thread may still be on its way through.
+    // leaves it set, since a thread may still be on its way through. While a
+    // detour of this installation may still read it, leave its value alone:
+    // give it to no other hook and not to this object's next install().
     bool install(void* target,
                  void* detour,
                  void* context,

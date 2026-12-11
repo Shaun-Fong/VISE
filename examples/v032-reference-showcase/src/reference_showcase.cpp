@@ -176,196 +176,234 @@ void log_and_cache_snapshot(const vise::game::NativeInvoker& inv)
 
 void VISE_CALL on_tick(void* /*user*/, double dt_seconds)
 {
-    if (!vise::showcase::is_valid_dt(dt_seconds))
-        return;
+    try {
+        if (!g_state.host || !vise::showcase::is_valid_dt(dt_seconds))
+            return;
 
-    const vise::game::NativeInvoker inv(g_state.host);
-    if (!inv.ready()) {
+        const vise::game::NativeInvoker inv(g_state.host);
+        if (!inv.ready()) {
+            if (!g_state.logged_initial_status) {
+                g_state.logged_initial_status = true;
+                g_state.host.log(VISE_LOG_INFO,
+                                 "v032-showcase: tick active (offline mode, natives unavailable)");
+            }
+            return;
+        }
+
         if (!g_state.logged_initial_status) {
             g_state.logged_initial_status = true;
-            g_state.host.log(VISE_LOG_INFO,
-                             "v032-showcase: tick active (offline mode, natives unavailable)");
-        }
-        return;
-    }
-
-    if (!g_state.logged_initial_status) {
-        g_state.logged_initial_status = true;
-        log_and_cache_snapshot(inv);
-    }
-
-    if (key_just_pressed(kVkF5, g_state.f5_down))
-        log_and_cache_snapshot(inv);
-
-    if (key_just_pressed(kVkF6, g_state.f6_down)) {
-        const auto& preset = vise::showcase::kPresets[g_state.preset_index];
-        g_state.preset_index = vise::showcase::next_preset_index(g_state.preset_index);
-
-        const vise::game::World world(inv);
-        const bool clock_ok = world.set_clock_time(preset.hours, preset.minutes, 0, false);
-        const bool weather_ok = world.set_weather(preset.weather_name);
-
-        std::array<char, 160> msg{};
-        const int written = std::snprintf(
-            msg.data(), msg.size(),
-            "v032-showcase: preset '%.*s' (%02d:%02d, %.*s) -> %s",
-            static_cast<int>(preset.label.size()), preset.label.data(),
-            preset.hours, preset.minutes,
-            static_cast<int>(preset.weather_name.size()), preset.weather_name.data(),
-            (clock_ok && weather_ok) ? "applied" : "partial/failed");
-        if (written > 0) {
-            const auto len = static_cast<std::size_t>(written) < msg.size()
-                                 ? static_cast<std::size_t>(written)
-                                 : msg.size() - 1u;
-            g_state.host.log((clock_ok && weather_ok) ? VISE_LOG_INFO : VISE_LOG_WARN,
-                             std::string_view(msg.data(), len));
-        }
-    }
-
-    if (key_just_pressed(kVkF7, g_state.f7_down)) {
-        const vise::game::World world(inv);
-        const auto player = vise::game::Player::local(inv);
-        const bool enable = !g_state.restore_flags.slow_motion_active;
-
-        const bool time_ok =
-            enable ? world.set_slow_motion(vise::showcase::kDefaultSlowMoScale)
-                   : world.reset_time_scale();
-        if (time_ok)
-            g_state.restore_flags.slow_motion_active = enable;
-
-        if (player.set_police_ignore(enable))
-            g_state.restore_flags.police_ignore_active = enable;
-
-        g_state.host.log(VISE_LOG_INFO,
-                         enable ? "v032-showcase: slow-motion (0.35x) + stealth ON"
-                                : "v032-showcase: slow-motion + stealth OFF");
-    }
-
-    if (key_just_pressed(kVkF8, g_state.f8_down)) {
-        const auto player = vise::game::Player::local(inv);
-        const bool next_god = !g_state.restore_flags.godmode_active;
-        if (player.set_invincible(next_god)) {
-            g_state.restore_flags.godmode_active = next_god;
-            g_state.host.log(VISE_LOG_INFO,
-                             next_god ? "v032-showcase: godmode ON"
-                                      : "v032-showcase: godmode OFF");
-        } else {
-            g_state.host.log(VISE_LOG_WARN, "v032-showcase: failed to toggle godmode");
+            log_and_cache_snapshot(inv);
         }
 
-        if (const auto veh = player.current_vehicle(false); veh.valid() && veh.exists()) {
-            (void)veh.repair();
-            // GTA VI 1.0.2.1 dirt level is normalized [0.0f..1.0f].
-            (void)veh.set_dirt_level(vise::showcase::sanitize_unit_scale(0.0f));
-        }
-    }
+        if (key_just_pressed(kVkF5, g_state.f5_down))
+            log_and_cache_snapshot(inv);
 
-    if (key_just_pressed(kVkF9, g_state.f9_down)) {
-        restore_all_mod_state(inv);
-        g_state.host.log(VISE_LOG_INFO, "v032-showcase: all toggled states restored");
+        if (key_just_pressed(kVkF6, g_state.f6_down)) {
+            const auto& preset = vise::showcase::kPresets[g_state.preset_index];
+            g_state.preset_index = vise::showcase::next_preset_index(g_state.preset_index);
+
+            const vise::game::World world(inv);
+            const bool clock_ok = world.set_clock_time(preset.hours, preset.minutes, 0, false);
+            const bool weather_ok = world.set_weather(preset.weather_name);
+
+            std::array<char, 160> msg{};
+            const int written = std::snprintf(
+                msg.data(), msg.size(),
+                "v032-showcase: preset '%.*s' (%02d:%02d, %.*s) -> %s",
+                static_cast<int>(preset.label.size()), preset.label.data(),
+                preset.hours, preset.minutes,
+                static_cast<int>(preset.weather_name.size()), preset.weather_name.data(),
+                (clock_ok && weather_ok) ? "applied" : "partial/failed");
+            if (written > 0) {
+                const auto len = static_cast<std::size_t>(written) < msg.size()
+                                     ? static_cast<std::size_t>(written)
+                                     : msg.size() - 1u;
+                g_state.host.log((clock_ok && weather_ok) ? VISE_LOG_INFO : VISE_LOG_WARN,
+                                 std::string_view(msg.data(), len));
+            }
+        }
+
+        if (key_just_pressed(kVkF7, g_state.f7_down)) {
+            const vise::game::World world(inv);
+            const auto player = vise::game::Player::local(inv);
+            const bool any_active = g_state.restore_flags.slow_motion_active ||
+                                    g_state.restore_flags.police_ignore_active;
+            const bool enable = !any_active;
+
+            bool time_ok = true;
+            if (enable) {
+                time_ok = world.set_slow_motion(vise::showcase::kDefaultSlowMoScale);
+            } else if (g_state.restore_flags.slow_motion_active) {
+                time_ok = world.reset_time_scale();
+                (void)world.reset_time_scale_effects();
+            }
+            if (time_ok)
+                g_state.restore_flags.slow_motion_active = enable;
+
+            bool police_ok = true;
+            if (enable || g_state.restore_flags.police_ignore_active)
+                police_ok = player.set_police_ignore(enable);
+            if (police_ok)
+                g_state.restore_flags.police_ignore_active = enable;
+
+            if (time_ok && police_ok) {
+                g_state.host.log(VISE_LOG_INFO,
+                                 enable ? "v032-showcase: slow-motion (0.35x) + stealth ON"
+                                        : "v032-showcase: slow-motion + stealth OFF");
+            } else {
+                g_state.host.log(VISE_LOG_WARN,
+                                 "v032-showcase: slow-motion/stealth toggle partially failed");
+            }
+        }
+
+        if (key_just_pressed(kVkF8, g_state.f8_down)) {
+            const auto player = vise::game::Player::local(inv);
+            const bool next_god = !g_state.restore_flags.godmode_active;
+            if (player.set_invincible(next_god)) {
+                g_state.restore_flags.godmode_active = next_god;
+                g_state.host.log(VISE_LOG_INFO,
+                                 next_god ? "v032-showcase: godmode ON"
+                                          : "v032-showcase: godmode OFF");
+            } else {
+                g_state.host.log(VISE_LOG_WARN, "v032-showcase: failed to toggle godmode");
+            }
+
+            if (const auto veh = player.current_vehicle(false); veh.valid() && veh.exists()) {
+                (void)veh.repair();
+                // GTA VI 1.0.2.1 dirt level is normalized [0.0f..1.0f].
+                (void)veh.set_dirt_level(vise::showcase::sanitize_unit_scale(0.0f));
+            }
+        }
+
+        if (key_just_pressed(kVkF9, g_state.f9_down)) {
+            restore_all_mod_state(inv);
+            g_state.host.log(VISE_LOG_INFO, "v032-showcase: all toggled states restored");
+        }
+    } catch (...) {
+        // Never allow C++ exceptions to cross the C11 VISE ABI boundary.
     }
 }
 
 // Overlay callback runs on the render thread: never invoke natives here.
 void VISE_CALL on_ui(void* /*user*/)
 {
-    std::lock_guard<std::mutex> lock(g_state.ui_mutex);
-    if (g_state.cached_status_line.empty())
-        g_state.cached_status_line = "v032-showcase: awaiting live script tick";
+    try {
+        std::lock_guard<std::mutex> lock(g_state.ui_mutex);
+        if (g_state.cached_status_line.empty())
+            g_state.cached_status_line = "v032-showcase: awaiting live script tick";
+    } catch (...) {
+        // Never allow C++ exceptions to cross the C11 VISE ABI boundary.
+    }
 }
 
 } // namespace
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
 {
-    const vise::Host api(host);
-    if (const auto status = api.check(); status != VISE_OK)
-        return status;
-    if (g_state.host)
-        return VISE_ERR_ALREADY_REGISTERED;
-    if (!api.has_capability("script_tick"))
-        return VISE_ERR_NOT_SUPPORTED;
-    if (const auto status = vise::fill_info(info, "v032-reference-showcase", "0.3.2", "VISE");
-        status != VISE_OK) {
-        return status;
-    }
-
-    g_state.host = api;
-    g_state.tick_handle = {};
-    g_state.ui_handle = {};
-    g_state.logged_initial_status = false;
-    g_state.preset_index = 0u;
-    g_state.restore_flags.clear();
-    g_state.f5_down = false;
-    g_state.f6_down = false;
-    g_state.f7_down = false;
-    g_state.f8_down = false;
-    g_state.f9_down = false;
-    {
-        std::lock_guard<std::mutex> lock(g_state.ui_mutex);
-        g_state.cached_status_line.clear();
-    }
-
-    vise_handle_t tick_handle{};
-    if (const auto status = api.register_tick(&on_tick, nullptr, &tick_handle); status != VISE_OK) {
-        g_state.host = vise::Host{nullptr};
-        return status;
-    }
-    g_state.tick_handle = tick_handle;
-
-    bool ui_registered = false;
-    if (api.has_capability("overlay")) {
-        vise_handle_t ui_handle{};
-        if (api.register_ui("v0.3.2 Reference Showcase", &on_ui, nullptr, &ui_handle) == VISE_OK) {
-            g_state.ui_handle = ui_handle;
-            ui_registered = true;
+    try {
+        const vise::Host api(host);
+        if (const auto status = api.check(); status != VISE_OK)
+            return status;
+        if (g_state.host)
+            return VISE_ERR_ALREADY_REGISTERED;
+        if (!api.has_capability("script_tick"))
+            return VISE_ERR_NOT_SUPPORTED;
+        if (const auto status = vise::fill_info(info, "v032-reference-showcase", "0.3.2", "VISE");
+            status != VISE_OK) {
+            return status;
         }
-    }
 
-    std::array<char, 208> init_msg{};
-    const int written = std::snprintf(
-        init_msg.data(), init_msg.size(),
-        "v032-showcase: initialized (build %s, natives=%s, overlay=%s, banshee=0x%016llX, sun=0x%08X)",
-        vise::natives::kBuild,
-        api.has_natives() ? "live" : "offline",
-        ui_registered ? "registered" : "headless",
-        static_cast<unsigned long long>(vise::game::model_hash64("banshee")),
-        vise::game::joaat32("SUN"));
-    if (written > 0) {
-        const auto len = static_cast<std::size_t>(written) < init_msg.size()
-                             ? static_cast<std::size_t>(written)
-                             : init_msg.size() - 1u;
-        api.log(VISE_LOG_INFO, std::string_view(init_msg.data(), len));
+        g_state.host = api;
+        g_state.tick_handle = {};
+        g_state.ui_handle = {};
+        g_state.logged_initial_status = false;
+        g_state.preset_index = 0u;
+        g_state.restore_flags.clear();
+        g_state.f5_down = false;
+        g_state.f6_down = false;
+        g_state.f7_down = false;
+        g_state.f8_down = false;
+        g_state.f9_down = false;
+        {
+            std::lock_guard<std::mutex> lock(g_state.ui_mutex);
+            g_state.cached_status_line.clear();
+        }
+
+        vise_handle_t tick_handle{};
+        if (const auto status = api.register_tick(&on_tick, nullptr, &tick_handle);
+            status != VISE_OK) {
+            g_state.host = vise::Host{nullptr};
+            return status;
+        }
+        g_state.tick_handle = tick_handle;
+
+        bool ui_registered = false;
+        if (api.has_capability("overlay")) {
+            vise_handle_t ui_handle{};
+            if (api.register_ui("v0.3.2 Reference Showcase", &on_ui, nullptr, &ui_handle) ==
+                VISE_OK) {
+                g_state.ui_handle = ui_handle;
+                ui_registered = true;
+            }
+        }
+
+        std::array<char, 208> init_msg{};
+        const int written = std::snprintf(
+            init_msg.data(), init_msg.size(),
+            "v032-showcase: initialized (build %s, natives=%s, overlay=%s, banshee=0x%016llX, sun=0x%08X)",
+            vise::natives::kBuild,
+            api.has_natives() ? "live" : "offline",
+            ui_registered ? "registered" : "headless",
+            static_cast<unsigned long long>(vise::game::model_hash64("banshee")),
+            vise::game::joaat32("SUN"));
+        if (written > 0) {
+            const auto len = static_cast<std::size_t>(written) < init_msg.size()
+                                 ? static_cast<std::size_t>(written)
+                                 : init_msg.size() - 1u;
+            api.log(VISE_LOG_INFO, std::string_view(init_msg.data(), len));
+        }
+        return VISE_OK;
+    } catch (...) {
+        g_state.host = vise::Host{nullptr};
+        return VISE_ERR_INTERNAL;
     }
-    return VISE_OK;
 }
 
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
 {
-    if (!g_state.host || g_state.host.get() != host)
-        return;
+    try {
+        if (!g_state.host || g_state.host.get() != host)
+            return;
 
-    if (vise_handle_valid(g_state.ui_handle))
-        (void)g_state.host.unregister_ui(g_state.ui_handle);
+        if (vise_handle_valid(g_state.ui_handle))
+            (void)g_state.host.unregister_ui(g_state.ui_handle);
 
-    const bool tick_unregistered =
-        vise_handle_valid(g_state.tick_handle) &&
-        g_state.host.unregister_tick(g_state.tick_handle) == VISE_OK;
+        const bool tick_unregistered =
+            vise_handle_valid(g_state.tick_handle) &&
+            g_state.host.unregister_tick(g_state.tick_handle) == VISE_OK;
 
-    const vise::game::NativeInvoker inv(g_state.host);
-    restore_all_mod_state(inv);
+        const vise::game::NativeInvoker inv(g_state.host);
+        restore_all_mod_state(inv);
 
-    if (tick_unregistered)
-        g_state.host.log(VISE_LOG_INFO, "v032-showcase: shutdown restore complete");
+        if (tick_unregistered)
+            g_state.host.log(VISE_LOG_INFO, "v032-showcase: shutdown restore complete");
 
-    g_state.host = vise::Host{nullptr};
-    g_state.tick_handle = {};
-    g_state.ui_handle = {};
-    g_state.logged_initial_status = false;
-    g_state.preset_index = 0u;
-    g_state.restore_flags.clear();
-    {
-        std::lock_guard<std::mutex> lock(g_state.ui_mutex);
-        g_state.cached_status_line.clear();
+        g_state.host = vise::Host{nullptr};
+        g_state.tick_handle = {};
+        g_state.ui_handle = {};
+        g_state.logged_initial_status = false;
+        g_state.preset_index = 0u;
+        g_state.restore_flags.clear();
+        g_state.f5_down = false;
+        g_state.f6_down = false;
+        g_state.f7_down = false;
+        g_state.f8_down = false;
+        g_state.f9_down = false;
+        {
+            std::lock_guard<std::mutex> lock(g_state.ui_mutex);
+            g_state.cached_status_line.clear();
+        }
+    } catch (...) {
+        g_state.host = vise::Host{nullptr};
     }
 }

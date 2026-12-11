@@ -8,6 +8,7 @@
 #include "menu_settings.hpp"
 #include "object_ped_catalog.hpp"
 #include "ped_catalog_data.hpp"
+#include "plugin_menu_registry.hpp"
 #include "saved_locations.hpp"
 #include "scenario_catalog.hpp"
 #include "scarlett_runtime.hpp"
@@ -1523,6 +1524,319 @@ void test_world_poi_and_scenario_catalogs_portable() {
     CHECK(scen_total == kScenarioCatalog.size());
 }
 
+
+void test_plugin_menu_registry() {
+    using namespace vise_menu;
+
+    // 1. C ABI vtable compatibility checks
+    const vise_menu_ext_v1* ext = global_plugin_menu_ext_v1();
+    CHECK(ext != nullptr);
+    CHECK(vise_menu_ext_compatible(ext) == 1);
+    CHECK(vise_menu_ext_compatible(nullptr) == 0);
+    vise_menu_ext_v1 bad_size = *ext;
+    bad_size.size = sizeof(vise_menu_ext_v1) - 1u;
+    CHECK(vise_menu_ext_compatible(&bad_size) == 0);
+    vise_menu_ext_v1 bad_major = *ext;
+    bad_major.abi_major = VISE_MENU_EXT_ABI_MAJOR + 1;
+    CHECK(vise_menu_ext_compatible(&bad_major) == 0);
+
+    // 2. Native plugin submenu/action/toggle lifecycle, validation, and re-entrancy
+    PluginMenuRegistry reg;
+    vise_menu_ext_handle_t sub_h = 0u;
+    CHECK(reg.register_submenu("", "Empty ID", "", &sub_h) == VISE_ERR_INVALID_ARG);
+    CHECK(reg.register_submenu("!!!", "Bad ID", "", &sub_h) == VISE_ERR_INVALID_ARG);
+    CHECK(reg.register_submenu("my_mod", "   ", "", &sub_h) == VISE_ERR_INVALID_ARG);
+    CHECK(reg.register_submenu("my_mod", "My Mod", "Test submenu", &sub_h) == VISE_OK);
+    CHECK(sub_h != 0u);
+
+    // Non-empty invalid page_id must return VISE_ERR_INVALID_ARG, NOT silently register at root.
+    vise_menu_ext_handle_t bad_item_h = 0u;
+    CHECK(reg.register_action("!!!", "Bad Page Action", "", []() {}, &bad_item_h) == VISE_ERR_INVALID_ARG);
+    CHECK(reg.register_toggle("///", "Bad Page Toggle", "", false, [](bool) {}, &bad_item_h) == VISE_ERR_INVALID_ARG);
+    CHECK(reg.register_action("missing_page", "Missing", "", []() {}, &bad_item_h) == VISE_ERR_NOT_FOUND);
+    CHECK(reg.snapshot_items("").empty());
+
+    // Valid root item and submenu items + re-entrant callback invocation.
+    int action_hits = 0;
+    bool toggle_val = false;
+    vise_menu_ext_handle_t root_act_h = 0u;
+    vise_menu_ext_handle_t sub_act_h = 0u;
+    vise_menu_ext_handle_t sub_tog_h = 0u;
+    CHECK(reg.register_action("", "Root Action", "", [&]() {
+        ++action_hits;
+        // Re-enter registry from callback to verify no deadlock.
+        CHECK(reg.submenu_count() == 1u);
+    }, &root_act_h) == VISE_OK);
+    CHECK(reg.register_action("my_mod", "Sub Action", "", [&]() {
+        ++action_hits;
+        throw std::runtime_error("swallowed");
+    }, &sub_act_h) == VISE_OK);
+    CHECK(reg.register_toggle("my_mod", "Sub Toggle", "", false, [&](bool v) {
+        toggle_val = v;
+        CHECK(reg.item_count() == 3u);
+    }, &sub_tog_h) == VISE_OK);
+
+    CHECK(reg.invoke_action(root_act_h));
+    CHECK(reg.invoke_action(sub_act_h));
+    CHECK(action_hits == 2);
+    CHECK(reg.invoke_toggle(sub_tog_h, true));
+    CHECK(toggle_val);
+    CHECK(reg.set_toggle_state(sub_tog_h, false) == VISE_OK);
+    CHECK(reg.set_toggle_state(sub_act_h, true) == VISE_ERR_NOT_FOUND);
+
+    // Re-registration invalidates old handles and preserves root items.
+    vise_menu_ext_handle_t replacement = 0u;
+    CHECK(reg.register_submenu("my_mod", "Reloaded Mod", "", &replacement) == VISE_OK);
+    CHECK(replacement != sub_h);
+    CHECK(reg.unregister_submenu(sub_h) == VISE_ERR_NOT_FOUND);
+    CHECK(!reg.invoke_action(sub_act_h) && !reg.invoke_toggle(sub_tog_h, true));
+    CHECK(reg.snapshot_items("my_mod").empty());
+    CHECK(reg.unregister_submenu(replacement) == VISE_OK);
+    CHECK(reg.submenu_count() == 0u);
+    CHECK(reg.item_count() == 1u);
+    CHECK(reg.unregister_item(root_act_h) == VISE_OK);
+    CHECK(!reg.has_any_entries());
+
+    // 3. Luau JSON bridge sync, toggle state preservation, and command emission
+    ScopedTempDir tmp("plugin_menu_reg");
+    const auto menu_json = tmp.path / "custom_menu.json";
+    const auto cmd_json = tmp.path / "custom_menu_cmd.json";
+    reg.set_json_bridge_paths(menu_json, cmd_json);
+
+    // Keep one native submenu to verify JSON bridge never disturbs NativePlugin entries.
+    vise_menu_ext_handle_t native_h = 0u;
+    CHECK(reg.register_submenu("native_mod", "Native Mod", "", &native_h) == VISE_OK);
+
+    {
+        std::ofstream ofs(menu_json, std::ios::binary | std::ios::trunc);
+        ofs << R"({
+            "menus": [
+                {
+                    "id": "luau_demo",
+                    "title": "Luau Demo",
+                    "items": [
+                        {"id": "spawn_fx", "label": "Spawn FX", "type": "action"},
+                        {"id": "turbo_mode", "label": "Turbo Mode", "type": "toggle", "value": false}
+                    ]
+                }
+            ]
+        })";
+    }
+    CHECK(reg.sync_json_bridge(true));
+    CHECK(reg.submenu_count() == 2u);
+    const auto luau_items = reg.snapshot_items("luau_demo");
+    CHECK(luau_items.size() == 2u);
+    CHECK(reg.invoke_toggle(luau_items[1].handle, true));
+    CHECK(std::filesystem::exists(cmd_json));
+
+    // Re-syncing preserves toggled state across reload.
+    CHECK(reg.sync_json_bridge(true));
+    const auto luau_items2 = reg.snapshot_items("luau_demo");
+    CHECK(luau_items2.size() == 2u && luau_items2[1].toggle_state);
+
+    // Removing custom_menu.json clears Luau entries while keeping NativePlugin entries.
+    std::error_code ec;
+    std::filesystem::remove(menu_json, ec);
+    CHECK(!reg.sync_json_bridge(true));
+    CHECK(reg.submenu_count() == 1u);
+    CHECK(reg.find_submenu("native_mod").has_value());
+    CHECK(!reg.find_submenu("luau_demo").has_value());
+
+    // 4. C ABI trampoline round-trip on global registry (cleaned up afterward)
+    global_plugin_menu_registry().clear();
+    vise_menu_ext_handle_t abi_sub = 0u;
+    CHECK(ext->register_submenu("abi_test", "ABI Test", "desc", &abi_sub) == VISE_OK);
+    CHECK(ext->register_action("!!!", "Bad", "", [](void*) {}, nullptr, &bad_item_h) == VISE_ERR_INVALID_ARG);
+    CHECK(ext->unregister_submenu(abi_sub) == VISE_OK);
+    global_plugin_menu_registry().clear();
+}
+
+void test_hardening_regressions() {
+    using namespace vise_menu;
+
+    // 1. LoadoutPresetStore: extreme finite floats (FLT_MAX) must clamp and never truncate num_buf.
+    {
+        LoadoutPreset p{};
+        p.name = "MaxFloat";
+        p.vehicle_model = "adder";
+        p.paint_primary_mod_hash = 0xFFFFFFFFu;
+        p.paint_secondary_mod_hash = 0xFFFFFFFFu;
+        p.primary_weapon_hash = 0xFFFFFFFFu;
+        p.fast_run_mult = 3.0f;
+        p.has_position = true;
+        p.pos_x = std::numeric_limits<float>::max();
+        p.pos_y = std::numeric_limits<float>::lowest();
+        p.pos_z = std::numeric_limits<float>::max();
+        p.heading_rad = std::numeric_limits<float>::max();
+
+        LoadoutPresetStore store;
+        const auto stored = store.upsert(p);
+        CHECK(stored.pos_x == 50000.0f && stored.pos_y == -50000.0f && stored.pos_z == 50000.0f);
+        CHECK(std::isfinite(stored.heading_rad) && std::fabs(stored.heading_rad) < 6.3f);
+
+        const std::string json = store.serialize_json();
+        LoadoutPresetStore reloaded;
+        CHECK(reloaded.parse_json(json));
+        CHECK(reloaded.size() == 1u);
+        CHECK(reloaded.presets()[0].has_position);
+        CHECK(reloaded.presets()[0].pos_x == 50000.0f);
+        CHECK(reloaded.presets()[0].pos_y == -50000.0f);
+        CHECK(reloaded.presets()[0].pos_z == 50000.0f);
+    }
+
+    // 2. MenuSettingsStore: extreme finite bookmark coords must clamp and never truncate coord_buf.
+    {
+        MenuSettingsStore store;
+        const auto bm = store.add_bookmark(
+            std::numeric_limits<float>::max(),
+            std::numeric_limits<float>::lowest(),
+            std::numeric_limits<float>::max(),
+            std::numeric_limits<float>::lowest(),
+            "Extreme");
+        CHECK(bm.has_value());
+        CHECK(bm->x == 50000.0f && bm->y == -50000.0f && bm->z == 50000.0f);
+        CHECK(std::isfinite(bm->heading_rad) && std::fabs(bm->heading_rad) < 6.3f);
+
+        MenuProfileData parsed{};
+        CHECK(MenuSettingsStore::parse_json(store.serialize_json(), parsed));
+        CHECK(parsed.bookmarks.size() == 1u);
+        CHECK(parsed.bookmarks[0].x == 50000.0f);
+        CHECK(parsed.bookmarks[0].y == -50000.0f);
+        CHECK(parsed.bookmarks[0].z == 50000.0f);
+    }
+
+    // 3. JSON number & bool parsers reject trailing garbage, hex literals, and leading '+'.
+    {
+        double num = 0.0;
+        CHECK(!menu_settings_detail::find_json_number("{\"x\": 123abc}", "x", num));
+        CHECK(!menu_settings_detail::find_json_number("{\"x\": 0x10}", "x", num));
+        CHECK(!menu_settings_detail::find_json_number("{\"x\": -0X10}", "x", num));
+        CHECK(!menu_settings_detail::find_json_number("{\"x\": +5}", "x", num));
+        CHECK(menu_settings_detail::find_json_number("{\"x\": -12.5}", "x", num) && num == -12.5);
+
+        bool bval = false;
+        CHECK(!menu_settings_detail::find_json_bool("{\"g\": true_garbage}", "g", bval));
+        CHECK(!menu_settings_detail::find_json_bool("{\"g\": falsehood}", "g", bval));
+        CHECK(menu_settings_detail::find_json_bool("{\"g\": true}", "g", bval) && bval);
+        CHECK(menu_settings_detail::find_json_bool("{\"g\": false}", "g", bval) && !bval);
+    }
+
+    // 4. SavedLocationStore::add_auto_named with 80-char zone_name preserves unique #N suffixes.
+    {
+        SavedLocationStore store;
+        const std::string long_zone(80u, 'Z');
+        const auto l1 = store.add_auto_named(1.0f, 2.0f, 3.0f, 0.0f, long_zone);
+        const auto l2 = store.add_auto_named(4.0f, 5.0f, 6.0f, 0.0f, long_zone);
+        const auto l3 = store.add_auto_named(7.0f, 8.0f, 9.0f, 0.0f, long_zone);
+        CHECK(l1.has_value() && l2.has_value() && l3.has_value());
+        CHECK(l1->name.size() <= 80u && l2->name.size() <= 80u && l3->name.size() <= 80u);
+        CHECK(l1->name != l2->name && l2->name != l3->name && l1->name != l3->name);
+        CHECK(l1->name.ends_with(" #1") && l2->name.ends_with(" #2") && l3->name.ends_with(" #3"));
+    }
+
+    // 5. VehicleFavoritesStore::parse_json deduplicates case-insensitive preset names & caps text length.
+    {
+        VehicleFavoritesStore store;
+        const char* dup_json =
+            "{\"presets\":["
+            "{\"name\":\"Drift\",\"model\":\"banshee\",\"top_speed_mult\":2.0},"
+            "{\"name\":\"drift\",\"model\":\"sultan\",\"top_speed_mult\":4.0}"
+            "]}";
+        CHECK(store.parse_json(dup_json));
+        CHECK(store.presets().size() == 1u);
+        CHECK(store.presets()[0].model == "sultan");
+        CHECK(store.presets()[0].top_speed_mult == 4.0f);
+
+        const std::string huge(500u, 'A');
+        CHECK(detail::sanitize_text(huge).size() == 80u);
+    }
+
+    // 6. wardrobe_logic::build_live_dress_piece_list places uncategorized target_item_hash LAST.
+    {
+        struct FakeInv { uint32_t item_hash; bool worn; };
+        const std::vector<FakeInv> inv = {
+            {0x11111111u, true}, // uncategorized target already worn in inventory
+            {0x22222222u, true}, // another uncategorized worn item
+        };
+        std::vector<uint32_t> session;
+        const auto pieces = wardrobe_logic::build_live_dress_piece_list(
+            inv, session, 0x11111111u, true,
+            [](uint32_t) -> std::optional<uint16_t> { return std::nullopt; });
+        CHECK(pieces.size() == 2u);
+        CHECK(pieces[0] == 0x22222222u);
+        CHECK(pieces[1] == 0x11111111u);
+    }
+
+    // 7. FirstPersonController handles NaN/Inf timestamps without poisoning timers.
+    {
+        struct MockFp {
+            std::uintptr_t base = 0x140000000u;
+            std::uintptr_t comp = 0x200000000u;
+            std::int32_t mode = scarlett::kFpModeThird;
+            std::int32_t req = scarlett::kFpReqNone;
+            bool hooked = false;
+        } mock{};
+
+        scarlett::FirstPersonControllerOps ops{};
+        ops.ctx = &mock;
+        ops.verify_binary = [](void* ctx, std::uintptr_t* out_base, const char**) noexcept {
+            *out_base = static_cast<MockFp*>(ctx)->base;
+            return true;
+        };
+        ops.arm_hook = [](void* ctx, const char**) noexcept {
+            static_cast<MockFp*>(ctx)->hooked = true;
+            return true;
+        };
+        ops.disarm_hook = [](void* ctx) noexcept {
+            static_cast<MockFp*>(ctx)->hooked = false;
+            return true;
+        };
+        ops.read_captured_component = [](void* ctx) noexcept {
+            return static_cast<MockFp*>(ctx)->comp;
+        };
+        ops.read_u64 = [](void* ctx, std::uintptr_t addr, std::uint64_t& out) noexcept {
+            auto* m = static_cast<MockFp*>(ctx);
+            if (addr != m->comp) return false;
+            out = static_cast<std::uint64_t>(m->base + scarlett::kFpVtableRva);
+            return true;
+        };
+        ops.read_i32 = [](void* ctx, std::uintptr_t addr, std::int32_t& out) noexcept {
+            auto* m = static_cast<MockFp*>(ctx);
+            if (addr == m->comp + scarlett::kFpModeOff) { out = m->mode; return true; }
+            if (addr == m->comp + scarlett::kFpRequestOff) { out = m->req; return true; }
+            return false;
+        };
+        ops.write_i32 = [](void* ctx, std::uintptr_t addr, std::int32_t val) noexcept {
+            auto* m = static_cast<MockFp*>(ctx);
+            if (addr == m->comp + scarlett::kFpRequestOff) { m->req = val; return true; }
+            return false;
+        };
+
+        scarlett::FirstPersonController fp{};
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        fp.tick(true, false, nan, ops); // arms hook
+        fp.tick(true, false, nan, ops); // captures component & applies FP without poisoning next_verify
+        CHECK(fp.applied);
+        CHECK(std::isfinite(fp.next_verify));
+        mock.mode = scarlett::kFpModeFirst;
+        fp.tick(false, false, nan, ops); // disables FP with NaN timestamp; completes restore immediately
+        CHECK(!fp.applied && !fp.restoring);
+        CHECK(mock.req == scarlett::kFpReqNone);
+        CHECK(std::isfinite(fp.restore_by));
+    }
+
+    // 8. RepeatButtonState::poll near INT64_MAX does not overflow.
+    {
+        RepeatButtonState btn{};
+        const std::int64_t near_max = std::numeric_limits<std::int64_t>::max() - 10;
+        CHECK(btn.poll(true, near_max, true));
+        CHECK(btn.next_repeat_ms == std::numeric_limits<std::int64_t>::max());
+        CHECK(!btn.poll(true, near_max + 5, true));
+        CHECK(btn.poll(true, std::numeric_limits<std::int64_t>::max(), true));
+        CHECK(btn.next_repeat_ms == std::numeric_limits<std::int64_t>::max());
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1546,11 +1860,13 @@ int main() {
     test_script_task_token_cache();
     test_fuzzer_ub_and_control_char_regressions();
     test_world_poi_and_scenario_catalogs_portable();
+    test_plugin_menu_registry();
+    test_hardening_regressions();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_portable_tests: %d failure(s)\n", g_failures);
         return EXIT_FAILURE;
     }
-    std::printf("vise_menu_portable_tests: PASS (19/19 suites)\n");
+    std::printf("vise_menu_portable_tests: PASS (22/22 suites)\n");
     return EXIT_SUCCESS;
 }

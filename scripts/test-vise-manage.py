@@ -2058,6 +2058,7 @@ class ViseManageTests(unittest.TestCase):
                 "tick_hz = 60\n"
                 "TICK_HZ = 120\n"
                 "poll_interval_ms = 25\n"
+                "enable_plugin_watch = 1\n"
                 "enable_overlay = false\n",
                 encoding="utf-8",
             )
@@ -2066,6 +2067,8 @@ class ViseManageTests(unittest.TestCase):
             rep_dup = json.loads(res_dup.stdout)
             self.assertEqual(rep_dup["status"], "warnings")
             self.assertEqual(len(rep_dup["config"]["duplicate_keys"]), 1)
+            cfg_chk = next(c for c in rep_dup["checks"] if c["id"] == "config.vise_ini")
+            self.assertIn("enable_plugin_watch=true", cfg_chk["message"])
             dup_chk = next(c for c in rep_dup["checks"] if c["id"] == "config.vise_ini.duplicate_key.tick_hz")
             self.assertEqual(dup_chk["severity"], "warn")
             self.assertEqual(dup_chk["status"], "warn")
@@ -2075,7 +2078,7 @@ class ViseManageTests(unittest.TestCase):
 
             # 2. Unknown section, unknown keys with typo suggestions, invalid types, and out-of-range bounds.
             (target / "vise.ini").write_text(
-                "[luau]\n"
+                "[runtime]\n"
                 "tick_rate = 60\n"
                 "max_script_bytes = 65536\n"
                 "instruction_limit = 500000\n"
@@ -2084,6 +2087,7 @@ class ViseManageTests(unittest.TestCase):
                 "poll_interval_ms = 2\n"
                 "log_level = verbose\n"
                 "enable_overlay = maybe\n"
+                "enable_plugin_watch = maybe\n"
                 "max_source_bytes = 2048\n"
                 "max_storage_bytes = huge\n",
                 encoding="utf-8",
@@ -2102,7 +2106,8 @@ class ViseManageTests(unittest.TestCase):
 
             combined_fixes = "\n".join(c["fix"] for c in ini_checks)
             combined_msgs = "\n".join(c["message"] for c in ini_checks)
-            self.assertIn("core_config.cpp", combined_fixes)
+            self.assertIn("unsupported section '[runtime]'", combined_msgs)
+            self.assertIn("[luau]", combined_fixes)
             self.assertIn("tick_hz", combined_fixes)
             self.assertIn("max_source_bytes", combined_fixes)
             self.assertIn("instruction_limit", combined_msgs)
@@ -2110,6 +2115,7 @@ class ViseManageTests(unittest.TestCase):
             self.assertIn("poll_interval_ms=2 is out of range [5, 1000]", combined_msgs)
             self.assertIn("invalid log_level", combined_msgs)
             self.assertIn("invalid boolean for enable_overlay", combined_msgs)
+            self.assertIn("invalid boolean for enable_plugin_watch", combined_msgs)
             self.assertIn("invalid integer for max_storage_bytes", combined_msgs)
 
             # 3. Embedded NUL byte rejected like core_config.cpp.
@@ -2341,6 +2347,438 @@ class ViseManageTests(unittest.TestCase):
                 self.assertTrue(chk["message"])
                 if chk["severity"] != "ok":
                     self.assertTrue(chk.get("fix"), f"missing fix hint on {chk['id']}")
+
+    def test_install_refuses_symlinks_on_targets_manifest_backup_and_dry_run(self) -> None:
+        if not hasattr(os, "symlink"):
+            self.skipTest("os.symlink not supported on this platform")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            win_zip = root / "win.zip"
+            self._create_windows_bundle_zip(win_zip)
+
+            outside_manifest = root / "outside_manifest.txt"
+            outside_manifest.write_text("KEEP-MANIFEST", encoding="utf-8")
+            outside_bak = root / "outside_bak.bin"
+            outside_ini = root / "outside_ini.txt"
+            outside_ini.write_text("KEEP-INI", encoding="utf-8")
+
+            # 1. Symlinked manifest must fail in both --dry-run and real install without touching outside file.
+            t1 = root / "runner_manifest_sym"
+            t1.mkdir()
+            try:
+                os.symlink(str(outside_manifest), t1 / ".vise-manage-manifest.json")
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks unavailable without elevated privileges on this platform")
+            for extra in (["--dry-run"], []):
+                res = run_cli("install", "--target", str(t1), "--bundle", str(win_zip), *extra, "--json")
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn("symlink", json.loads(res.stdout)["error"].lower())
+                self.assertEqual(outside_manifest.read_text(encoding="utf-8"), "KEEP-MANIFEST")
+
+            # 2. Symlinked vise.ini must be refused.
+            t2 = root / "runner_ini_sym"
+            t2.mkdir()
+            os.symlink(str(outside_ini), t2 / "vise.ini")
+            res2 = run_cli("install", "--target", str(t2), "--bundle", str(win_zip), "--force-config", "--json")
+            self.assertEqual(res2.returncode, 2, res2.stdout + res2.stderr)
+            self.assertIn("symlink", json.loads(res2.stdout)["error"].lower())
+            self.assertEqual(outside_ini.read_text(encoding="utf-8"), "KEEP-INI")
+
+            # 3. Symlinked plugins/ directory must be refused (even in --dry-run).
+            t3 = root / "runner_plugins_sym"
+            t3.mkdir()
+            ext_plugins = root / "ext_plugins"
+            ext_plugins.mkdir()
+            os.symlink(str(ext_plugins), t3 / "plugins")
+            res3 = run_cli("install", "--target", str(t3), "--bundle", str(win_zip), "--dry-run", "--json")
+            self.assertEqual(res3.returncode, 2, res3.stdout + res3.stderr)
+            self.assertIn("symlink", json.loads(res3.stdout)["error"].lower())
+
+            # 4. Dangling symlink at xinput1_4.dll.pre-vise.bak must be refused and not create outside file.
+            t4 = root / "runner_bak_sym"
+            t4.mkdir()
+            (t4 / "xinput1_4.dll").write_bytes(b"THIRD-PARTY-XINPUT")
+            os.symlink(str(outside_bak), t4 / "xinput1_4.dll.pre-vise.bak")
+            res4 = run_cli("install", "--target", str(t4), "--bundle", str(win_zip), "--json")
+            self.assertEqual(res4.returncode, 2, res4.stdout + res4.stderr)
+            self.assertIn("symlink", json.loads(res4.stdout)["error"].lower())
+            self.assertFalse(outside_bak.exists())
+
+    def test_install_windows_uppercase_core_and_xinput_preserve_backup_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle_zip = root / "upper_win.zip"
+            with zipfile.ZipFile(bundle_zip, "w") as zf:
+                zf.writestr("VISE_CORE.DLL", build_minimal_pe64(["vise_core_bootstrap"]))
+                zf.writestr("XINPUT1_4.DLL", build_minimal_pe64(["XInputGetState"]))
+                zf.writestr("profiles/1.0.2.1.json", json.dumps({"schema": "vise.profile.v1", "build": "1.0.2.1"}))
+
+            target = root / "runner"
+            target.mkdir()
+            (target / "xinput1_4.dll").write_bytes(b"EXISTING-NON-VISE-PROXY")
+
+            res = run_cli("install", "--target", str(target), "--bundle", str(bundle_zip), "--platform", "windows", "--json")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            payload = json.loads(res.stdout)
+            self.assertTrue((target / "vise_core.dll").is_file())
+            self.assertTrue((target / "xinput1_4.dll").is_file())
+            self.assertTrue((target / "xinput1_4.dll.pre-vise.bak").is_file())
+            self.assertEqual((target / "xinput1_4.dll.pre-vise.bak").read_bytes(), b"EXISTING-NON-VISE-PROXY")
+            self.assertTrue(any(a["action"] == "backup" and a["path"] == "xinput1_4.dll" for a in payload["actions"]))
+
+    def test_install_rejects_corrupt_archives_special_files_and_case_collisions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "runner"
+
+            # 1. Corrupt ZIP returns clean JSON CliError (exit 2, no traceback).
+            bad_zip = root / "corrupt.zip"
+            bad_zip.write_bytes(b"not-a-valid-zip-file")
+            res_zip = run_cli("install", "--target", str(target), "--bundle", str(bad_zip), "--json")
+            self.assertEqual(res_zip.returncode, 2, res_zip.stdout + res_zip.stderr)
+            self.assertIn("Failed to read ZIP bundle", json.loads(res_zip.stdout)["error"])
+
+            # 2. Corrupt tar.gz returns clean JSON CliError (exit 2, no traceback).
+            bad_tar = root / "corrupt.tar.gz"
+            bad_tar.write_bytes(b"not-a-valid-tar-gz")
+            res_tar = run_cli("install", "--target", str(target), "--bundle", str(bad_tar), "--json")
+            self.assertEqual(res_tar.returncode, 2, res_tar.stdout + res_tar.stderr)
+            self.assertIn("Failed to read tar bundle", json.loads(res_tar.stdout)["error"])
+
+            # 3. Case-colliding ZIP entries rejected.
+            dup_zip = root / "dup.zip"
+            with zipfile.ZipFile(dup_zip, "w") as zf:
+                zf.writestr("vise_core.dll", build_minimal_pe64(["vise_core_bootstrap"]))
+                zf.writestr("VISE_CORE.DLL", build_minimal_pe64(["vise_core_bootstrap"]))
+            res_dup = run_cli("install", "--target", str(target), "--bundle", str(dup_zip), "--json")
+            self.assertEqual(res_dup.returncode, 2, res_dup.stdout + res_dup.stderr)
+            self.assertIn("case-colliding", json.loads(res_dup.stdout)["error"].lower())
+
+            # 4. Special FIFO entry in tar rejected.
+            fifo_tar = root / "fifo.tar.gz"
+            with tarfile.open(fifo_tar, "w:gz") as tf:
+                ti = tarfile.TarInfo("plugins/evil_pipe")
+                ti.type = tarfile.FIFOTYPE
+                tf.addfile(ti)
+            res_fifo = run_cli("install", "--target", str(target), "--bundle", str(fifo_tar), "--json")
+            self.assertEqual(res_fifo.returncode, 2, res_fifo.stdout + res_fifo.stderr)
+            self.assertIn("special file", json.loads(res_fifo.stdout)["error"].lower())
+
+    def test_plugins_and_scripts_reject_non_managed_extensions_and_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "runner"
+            plugins_dir = target / "plugins"
+            scripts_dir = target / "scripts"
+            plugins_dir.mkdir(parents=True)
+            scripts_dir.mkdir(parents=True)
+
+            # Non-plugin and non-script files sitting inside plugins/ and scripts/.
+            mnk_ini = plugins_dir / "vise-mnk.ini"
+            mnk_ini.write_text("[vise-mnk]\nenabled = 1\n", encoding="utf-8")
+            readme = scripts_dir / "README.md"
+            readme.write_text("# Notes\n", encoding="utf-8")
+
+            res_p = run_cli("plugins", "disable", "vise-mnk.ini", "--target", str(target), "--json")
+            self.assertEqual(res_p.returncode, 2, res_p.stdout + res_p.stderr)
+            self.assertIn("non-plugin", json.loads(res_p.stdout)["error"].lower())
+            self.assertTrue(mnk_ini.is_file())
+
+            res_s = run_cli("scripts", "disable", "README.md", "--target", str(target), "--json")
+            self.assertEqual(res_s.returncode, 2, res_s.stdout + res_s.stderr)
+            self.assertIn("non-script", json.loads(res_s.stdout)["error"].lower())
+            self.assertTrue(readme.is_file())
+
+            # Symlinked plugin and dangling destination symlink (skip symlink portion on unprivileged NTFS).
+            ext_asi = root / "ext.asi"
+            ext_asi.write_bytes(build_minimal_pe64(["vise_plugin_init"]))
+            symlinks_supported = hasattr(os, "symlink")
+            if symlinks_supported:
+                try:
+                    os.symlink(str(ext_asi), plugins_dir / "linked.asi")
+                except (OSError, NotImplementedError):
+                    symlinks_supported = False
+            if symlinks_supported:
+                res_sym = run_cli("plugins", "disable", "linked.asi", "--target", str(target), "--json")
+                self.assertEqual(res_sym.returncode, 2, res_sym.stdout + res_sym.stderr)
+                self.assertIn("symlink", json.loads(res_sym.stdout)["error"].lower())
+                self.assertTrue(ext_asi.is_file())
+
+                real_asi = plugins_dir / "hello.asi"
+                real_asi.write_bytes(build_minimal_pe64(["vise_plugin_init"]))
+                disabled_dir = plugins_dir / ".disabled"
+                disabled_dir.mkdir()
+                os.symlink(str(root / "nonexistent_target.asi"), disabled_dir / "hello.asi")
+                res_dst = run_cli("plugins", "disable", "hello.asi", "--target", str(target), "--json")
+                self.assertEqual(res_dst.returncode, 2, res_dst.stdout + res_dst.stderr)
+                self.assertIn("symlink", json.loads(res_dst.stdout)["error"].lower())
+                self.assertTrue(real_asi.is_file())
+
+    def test_toggle_and_mnk_refuse_symlinks(self) -> None:
+        if not hasattr(os, "symlink"):
+            self.skipTest("os.symlink not supported on this platform")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "runner"
+            plugins_dir = target / "plugins"
+            plugins_dir.mkdir(parents=True)
+            (target / "vise_core.dll").write_bytes(build_minimal_pe64(["vise_core_bootstrap"]))
+            (target / "xinput1_4.dll").write_bytes(build_minimal_pe64(["XInputGetState"]))
+
+            # Dangling symlink at xinput1_4.dll.off must prevent toggle --off.
+            try:
+                os.symlink(str(root / "outside_proxy.off"), target / "xinput1_4.dll.off")
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks unavailable without elevated privileges on this platform")
+            res_tog = run_cli("toggle", str(target), "--off", "--json")
+            self.assertEqual(res_tog.returncode, 2, res_tog.stdout + res_tog.stderr)
+            self.assertIn("symlink", json.loads(res_tog.stdout)["error"].lower())
+            self.assertTrue((target / "xinput1_4.dll").is_file())
+
+            # Symlinked plugins/vise-mnk.ini must prevent mnk --enable from overwriting outside file.
+            outside_mnk = root / "outside_mnk.ini"
+            outside_mnk.write_text("KEEP-MNK", encoding="utf-8")
+            os.symlink(str(outside_mnk), plugins_dir / "vise-mnk.ini")
+            res_mnk = run_cli("mnk", str(target), "--enable", "--json")
+            self.assertEqual(res_mnk.returncode, 2, res_mnk.stdout + res_mnk.stderr)
+            self.assertIn("symlink", json.loads(res_mnk.stdout)["error"].lower())
+            self.assertEqual(outside_mnk.read_text(encoding="utf-8"), "KEEP-MNK")
+
+    def test_enforce_safe_default_vise_ini_deduplicates_overlay_and_bounds(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("vise_manage_mod", str(CLI_PATH))
+        self.assertIsNotNone(spec)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["vise_manage_mod"] = mod
+        spec.loader.exec_module(mod)
+
+        # Duplicate enable_overlay lines (true then false, or false then true) collapse to a single false.
+        for raw_ini in (
+            b"[vise]\nenable_overlay = true\nenable_overlay = false\n",
+            b"[vise]\nenable_overlay = false\nenable_overlay = true\n",
+        ):
+            safe = mod.enforce_safe_default_vise_ini(raw_ini).decode("utf-8")
+            parsed = mod.parse_vise_ini_text(safe)
+            self.assertTrue(parsed.ok, parsed.errors)
+            self.assertIs(parsed.config["enable_overlay"], False)
+            self.assertEqual(parsed.duplicate_keys, [])
+            self.assertEqual(safe.lower().count("enable_overlay"), 1)
+
+        # Bounded stream reader enforces both per-entry and remaining-total limits.
+        with self.assertRaises(mod.CliError):
+            mod._read_bounded_stream(io.BytesIO(b"A" * 20), 10, 100, "big.bin")
+        with self.assertRaises(mod.CliError):
+            mod._read_bounded_stream(io.BytesIO(b"A" * 20), 100, 10, "total.bin")
+        self.assertEqual(mod._read_bounded_stream(io.BytesIO(b"OK"), 10, 10, "ok.bin"), b"OK")
+
+        # inspect_binary_file enforces MAX_BINARY_INSPECT_BYTES without reading oversized files.
+        with tempfile.TemporaryDirectory() as tmp:
+            big = Path(tmp) / "oversized.dll"
+            big.write_bytes(b"MZ" + b"\x00" * 128)
+            orig_cap = mod.MAX_BINARY_INSPECT_BYTES
+            try:
+                mod.MAX_BINARY_INSPECT_BYTES = 64
+                info = mod.inspect_binary_file(big)
+                self.assertFalse(info.valid)
+                self.assertIn("maximum inspection size", info.error or "")
+            finally:
+                mod.MAX_BINARY_INSPECT_BYTES = orig_cap
+
+    def test_doctor_accepts_luau_section_and_warns_on_keys_it_ignores(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            win_zip = root / "win.zip"
+            self._create_windows_bundle_zip(win_zip)
+            target = root / "runner"
+            self.assertEqual(
+                run_cli("install", "--target", str(target), "--bundle", str(win_zip)).returncode,
+                0,
+            )
+
+            # 1. Luau limits under [luau] are valid, as core_config.cpp and luau_config.cpp read them.
+            (target / "vise.ini").write_text(
+                "[vise]\n"
+                "tick_hz = 60\n"
+                "enable_overlay = false\n"
+                "[luau]\n"
+                "max_scripts = 16\n"
+                "max_source_bytes = 131072\n"
+                "max_storage_bytes = 131072\n",
+                encoding="utf-8",
+            )
+            res_ok = run_cli("doctor", "--target", str(target), "--json")
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+            rep_ok = json.loads(res_ok.stdout)
+            self.assertTrue(rep_ok["config"]["ok"])
+            self.assertEqual(rep_ok["config"]["values"]["max_scripts"], 16)
+            self.assertEqual(rep_ok["config"]["values"]["max_storage_bytes"], 131072)
+            self.assertEqual(rep_ok["config"]["ignored_luau_keys"], [])
+            limits_chk = next(c for c in rep_ok["checks"] if c["id"] == "config.luau_limits")
+            self.assertEqual(limits_chk["severity"], "ok")
+
+            # 2. Other keys under [luau] are skipped by the core: warn, keep defaults, never fail.
+            (target / "vise.ini").write_text(
+                "[luau]\n"
+                "tick_hz = 30\n"
+                "max_scrpts = 4\n"
+                "instruction_limit = 500000\n",
+                encoding="utf-8",
+            )
+            res_ign = run_cli("doctor", "--target", str(target), "--json")
+            self.assertEqual(res_ign.returncode, 0, res_ign.stdout + res_ign.stderr)
+            rep_ign = json.loads(res_ign.stdout)
+            self.assertEqual(rep_ign["status"], "warnings")
+            self.assertTrue(rep_ign["config"]["ok"])
+            self.assertEqual(rep_ign["config"]["values"]["tick_hz"], 60)
+            self.assertEqual(rep_ign["config"]["values"]["max_scripts"], 8)
+            fixes = {
+                c["id"].rsplit(".", 1)[-1]: c["fix"]
+                for c in rep_ign["checks"]
+                if c["id"].startswith("config.vise_ini.ignored_luau_key.")
+            }
+            self.assertEqual(set(fixes), {"tick_hz", "max_scrpts", "instruction_limit"})
+            self.assertIn("under [vise]", fixes["tick_hz"])
+            self.assertIn("'max_scripts'", fixes["max_scrpts"])
+            self.assertIn("Remove 'instruction_limit'", fixes["instruction_limit"])
+
+            # 3. Syntax errors under [luau] still fail, as core_config.cpp rejects them in any section.
+            (target / "vise.ini").write_text("[luau]\nmax_scripts\n", encoding="utf-8")
+            res_syn = run_cli("doctor", "--target", str(target), "--json")
+            self.assertEqual(res_syn.returncode, 1)
+            self.assertFalse(json.loads(res_syn.stdout)["config"]["ok"])
+
+    def test_install_force_config_backs_up_a_changed_vise_ini(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            win_zip = root / "win.zip"
+            self._create_windows_bundle_zip(win_zip)
+            target = root / "runner"
+            install = ("install", "--target", str(target), "--bundle", str(win_zip))
+            self.assertEqual(run_cli(*install).returncode, 0)
+            self.assertEqual(list(target.glob("vise.ini.bak-*")), [])
+
+            custom_ini = "[vise]\ntick_hz = 120\nenable_overlay = false\n"
+            (target / "vise.ini").write_text(custom_ini, encoding="utf-8")
+
+            # Dry run reports the backup without writing it.
+            res_dry = run_cli(*install, "--force-config", "--dry-run", "--json")
+            self.assertEqual(res_dry.returncode, 0, res_dry.stderr)
+            self.assertIn("backup", [a["action"] for a in json.loads(res_dry.stdout)["actions"]])
+            self.assertEqual(list(target.glob("vise.ini.bak-*")), [])
+
+            res = run_cli(*install, "--force-config")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            backups = list(target.glob("vise.ini.bak-*"))
+            self.assertEqual(len(backups), 1)
+            self.assertRegex(backups[0].name, r"^vise\.ini\.bak-\d{8}-\d{6}$")
+            self.assertEqual(backups[0].read_text(encoding="utf-8"), custom_ini)
+            self.assertIn(f"Previous vise.ini saved to {backups[0]}", res.stdout)
+            self.assertNotEqual((target / "vise.ini").read_text(encoding="utf-8"), custom_ini)
+
+            # vise.ini now matches the bundle default: nothing to back up.
+            res_same = run_cli(*install, "--force-config", "--json")
+            self.assertEqual(res_same.returncode, 0, res_same.stderr)
+            self.assertIsNone(json.loads(res_same.stdout)["vise_ini_backup"])
+            self.assertEqual(len(list(target.glob("vise.ini.bak-*"))), 1)
+
+            # Each later change gets its own backup (a -N suffix within the same second).
+            (target / "vise.ini").write_text(custom_ini, encoding="utf-8")
+            self.assertEqual(run_cli(*install, "--force-config").returncode, 0)
+            (target / "vise.ini").write_text(custom_ini, encoding="utf-8")
+            self.assertEqual(run_cli(*install, "--force-config").returncode, 0)
+            self.assertEqual(len(list(target.glob("vise.ini.bak-*"))), 3)
+
+    def test_install_force_config_refuses_symlinked_vise_ini_before_any_backup(self) -> None:
+        if not hasattr(os, "symlink"):
+            self.skipTest("os.symlink not supported on this platform")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            win_zip = root / "win.zip"
+            self._create_windows_bundle_zip(win_zip)
+            target = root / "runner"
+            target.mkdir()
+            outside_ini = root / "outside_ini.txt"
+            outside_ini.write_text("[vise]\ntick_hz = 120\n", encoding="utf-8")
+            try:
+                os.symlink(str(outside_ini), target / "vise.ini")
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks unavailable without elevated privileges on this platform")
+
+            before = sorted(p.name for p in root.iterdir())
+            install = ("install", "--target", str(target), "--bundle", str(win_zip), "--force-config")
+            for extra in (("--dry-run", "--json"), ("--json",)):
+                res = run_cli(*install, *extra)
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn("symlink", json.loads(res.stdout)["error"].lower())
+                self.assertEqual(list(target.glob("vise.ini.bak-*")), [])
+                self.assertEqual(sorted(p.name for p in root.iterdir()), before)
+                self.assertEqual(outside_ini.read_text(encoding="utf-8"), "[vise]\ntick_hz = 120\n")
+
+    def test_vise_ini_backup_never_replaces_a_backup_made_first(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("vise_manage_mod", str(CLI_PATH))
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["vise_manage_mod"] = mod
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            stamp = mod.time.strftime("%Y%m%d-%H%M%S")
+            orig_strftime = mod.time.strftime
+            mod.time.strftime = lambda _fmt: stamp
+            try:
+                base = target / f"vise.ini.bak-{stamp}"
+                base.write_bytes(b"FIRST")
+
+                # Without data: only the next free name, nothing written.
+                self.assertEqual(mod._vise_ini_backup(target), target / f"{base.name}-2")
+                self.assertFalse((target / f"{base.name}-2").exists())
+
+                # Another install creates -2 between the free-name check and the write: the
+                # exclusive create fails and the backup moves on to -3.
+                real_open = open
+
+                def racing_open(path, mode="r", *args, **kwargs):
+                    if mode == "xb" and Path(path).name == f"{base.name}-2":
+                        Path(path).write_bytes(b"RACED")
+                    return real_open(path, mode, *args, **kwargs)
+
+                mod.open = racing_open
+                try:
+                    made = mod._vise_ini_backup(target, b"MINE")
+                finally:
+                    del mod.open
+                self.assertEqual(made, target / f"{base.name}-3")
+                self.assertEqual(made.read_bytes(), b"MINE")
+                self.assertEqual(base.read_bytes(), b"FIRST")
+                self.assertEqual((target / f"{base.name}-2").read_bytes(), b"RACED")
+            finally:
+                mod.time.strftime = orig_strftime
+
+    def test_lookup_suggests_close_native_names_when_nothing_matches(self) -> None:
+        res = run_cli("lookup", "PLAYER_PED_IDD", "--json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["total_matches"], 0)
+        self.assertEqual(data["suggestions"][0], "PLAYER::PLAYER_PED_ID")
+
+        res_ns = run_cli("lookup", "PLAYER::PLAYER_PED_IDD", "--json")
+        self.assertEqual(json.loads(res_ns.stdout)["suggestions"][0], "PLAYER::PLAYER_PED_ID")
+
+        res_tbl = run_cli("lookup", "PLAYER_PED_IDD")
+        self.assertEqual(res_tbl.returncode, 0, res_tbl.stderr)
+        self.assertIn("No matches found. Did you mean: PLAYER::PLAYER_PED_ID", res_tbl.stdout)
+
+        # Matches and unrelated queries carry no suggestions.
+        self.assertEqual(json.loads(run_cli("lookup", "PLAYER_PED_ID", "--json").stdout)["suggestions"], [])
+        res_none = run_cli("lookup", "zzzzqqqq", "--json")
+        self.assertEqual(json.loads(res_none.stdout)["suggestions"], [])
+        self.assertNotIn("Did you mean", run_cli("lookup", "zzzzqqqq").stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

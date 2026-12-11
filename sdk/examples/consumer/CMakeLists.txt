@@ -7,7 +7,7 @@ if(NOT TARGET vise::luau_host_api)
 endif()
 
 add_library(sdk_c MODULE plugin.c)
-target_link_libraries(sdk_c PRIVATE vise::sdk)
+target_link_libraries(sdk_c PRIVATE vise::sdk vise::luau_host_api)
 target_compile_features(sdk_c PRIVATE c_std_11)
 
 add_library(sdk_cpp MODULE plugin.cpp)

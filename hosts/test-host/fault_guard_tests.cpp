@@ -10,10 +10,13 @@
 
 #if defined(_MSC_VER)
 #  define VISE_TEST_NOINLINE __declspec(noinline)
+#  define VISE_TEST_NO_UBSAN
 #elif defined(__GNUC__) && !defined(__clang__)
 #  define VISE_TEST_NOINLINE __attribute__((noinline, noipa))
+#  define VISE_TEST_NO_UBSAN __attribute__((no_sanitize("undefined")))
 #else
 #  define VISE_TEST_NOINLINE __attribute__((noinline))
+#  define VISE_TEST_NO_UBSAN __attribute__((no_sanitize("undefined")))
 #endif
 
 namespace {
@@ -171,7 +174,7 @@ struct BadReadArgs {
     volatile int sink = 0;
 };
 
-VISE_TEST_NOINLINE void trigger_bad_pointer_read(void* user)
+VISE_TEST_NOINLINE VISE_TEST_NO_UBSAN void trigger_bad_pointer_read(void* user)
 {
     auto* args = static_cast<BadReadArgs*>(user);
     const volatile std::uintptr_t addr = args ? args->target_addr : 0u;
@@ -186,7 +189,7 @@ struct BadWriteArgs {
     int value = 0x5A5A;
 };
 
-VISE_TEST_NOINLINE void trigger_bad_pointer_write(void* user)
+VISE_TEST_NOINLINE VISE_TEST_NO_UBSAN void trigger_bad_pointer_write(void* user)
 {
     auto* args = static_cast<BadWriteArgs*>(user);
     const volatile std::uintptr_t addr = args ? args->target_addr : 0u;
@@ -200,7 +203,7 @@ struct DivideArgs {
     volatile int result = 0;
 };
 
-VISE_TEST_NOINLINE void trigger_int_divide_by_zero(void* user)
+VISE_TEST_NOINLINE VISE_TEST_NO_UBSAN void trigger_int_divide_by_zero(void* user)
 {
     auto* args = static_cast<DivideArgs*>(user);
     const int lhs = args->numerator;

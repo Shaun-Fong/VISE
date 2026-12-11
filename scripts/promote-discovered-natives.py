@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
@@ -48,14 +50,36 @@ CRASH_HAZARD_CATEGORIES = {
 
 
 def norm_hex(val: str) -> str:
+    if not isinstance(val, str):
+        raise ValueError(f"Expected hex string, got {type(val).__name__}")
     s = val.strip()
-    if s.lower().startswith("0x"):
-        return "0x" + s[2:].upper()
-    return s.upper()
+    has_prefix = s.lower().startswith("0x")
+    digits = s[2:] if has_prefix else s
+    if not digits or any(ch not in "0123456789abcdefABCDEF" for ch in digits):
+        raise ValueError(f"Invalid hex value: {val!r}")
+    return ("0x" + digits.upper()) if has_prefix else digits.upper()
 
 
-def esc_md(text: str) -> str:
-    return text.replace("|", "\\|").replace("\n", " ").replace("\r", "")
+def esc_md(text: Any) -> str:
+    if text is None:
+        return ""
+    return str(text).replace("|", "\\|").replace("\n", " ").replace("\r", "")
+
+
+def _write_text_atomic(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def classify_tier(entry: dict[str, Any]) -> str:
@@ -104,11 +128,15 @@ def build_promotion_bundle(
     alias_by_hash: dict[str, list[str]] = {}
     for group in patches_doc.get("impl_aliases", []):
         members = group.get("natives", [])
-        full_names = [f"{m['namespace']}::{m['name']}" for m in members]
-        for m in members:
-            h = norm_hex(m["hash"])
-            own = f"{m['namespace']}::{m['name']}"
-            alias_by_hash[h] = [nm for nm in full_names if nm != own]
+        norm_members = [
+            (norm_hex(m["hash"]), f"{m['namespace']}::{m['name']}")
+            for m in members
+        ]
+        for h, _own in norm_members:
+            peers = alias_by_hash.setdefault(h, [])
+            for other_h, other_name in norm_members:
+                if other_h != h and other_name not in peers:
+                    peers.append(other_name)
 
     seen_hashes: dict[str, int] = {}
     candidates: list[dict[str, Any]] = []
@@ -277,6 +305,11 @@ def build_promotion_bundle(
             "by_confidence": {
                 "HIGH": conf_counts["HIGH"],
                 "MEDIUM": conf_counts["MEDIUM"],
+                **{
+                    k: conf_counts[k]
+                    for k in sorted(conf_counts)
+                    if k not in ("HIGH", "MEDIUM")
+                },
             },
             "ragetools_abi_patched_overlap": abi_patched_count,
             "ragetools_crash_hazard_overlap": crash_hazard_count,
@@ -405,23 +438,36 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Verify that docs/re-deep/promotion-candidates-v0.3.{json,md} match deterministic output without writing.",
     )
+    parser.add_argument("--pass1", type=Path, default=PASS1_PATH, help="Path to Pass 1 discoveries JSON")
+    parser.add_argument("--pass2", type=Path, default=PASS2_PATH, help="Path to Pass 2 discoveries JSON")
+    parser.add_argument("--pass3", type=Path, default=PASS3_PATH, help="Path to Pass 3 discoveries JSON")
+    parser.add_argument("--profiles", type=Path, default=PROFILES_PATH, help="Path to 1.0.2.1 natives profile JSON")
+    parser.add_argument("--patches", type=Path, default=PATCHES_PATH, help="Path to ragetools ABI patches JSON")
+    parser.add_argument("--out-json", type=Path, default=OUT_JSON_PATH, help="Output promotion bundle JSON path")
+    parser.add_argument("--out-md", type=Path, default=OUT_MD_PATH, help="Output promotion bundle Markdown path")
     args = parser.parse_args(argv)
 
-    payload, md_text = build_promotion_bundle()
+    payload, md_text = build_promotion_bundle(
+        pass1_path=args.pass1,
+        pass2_path=args.pass2,
+        pass3_path=args.pass3,
+        profiles_path=args.profiles,
+        patches_path=args.patches,
+    )
     json_text = json.dumps(payload, indent=2) + "\n"
     s = payload["summary"]
 
     if args.check:
         errors: list[str] = []
-        if not OUT_JSON_PATH.is_file():
-            errors.append(f"Missing {OUT_JSON_PATH}")
-        elif OUT_JSON_PATH.read_text(encoding="utf-8") != json_text:
-            errors.append(f"Drift detected in {OUT_JSON_PATH} — run `python scripts/promote-discovered-natives.py`")
+        if not args.out_json.is_file():
+            errors.append(f"Missing {args.out_json}")
+        elif args.out_json.read_text(encoding="utf-8") != json_text:
+            errors.append(f"Drift detected in {args.out_json} — run `python scripts/promote-discovered-natives.py`")
 
-        if not OUT_MD_PATH.is_file():
-            errors.append(f"Missing {OUT_MD_PATH}")
-        elif OUT_MD_PATH.read_text(encoding="utf-8") != md_text:
-            errors.append(f"Drift detected in {OUT_MD_PATH} — run `python scripts/promote-discovered-natives.py`")
+        if not args.out_md.is_file():
+            errors.append(f"Missing {args.out_md}")
+        elif args.out_md.read_text(encoding="utf-8") != md_text:
+            errors.append(f"Drift detected in {args.out_md} — run `python scripts/promote-discovered-natives.py`")
 
         if errors:
             for err in errors:
@@ -437,12 +483,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    OUT_JSON_PATH.parent.mkdir(parents=True, exist_ok=True)
-    OUT_JSON_PATH.write_text(json_text, encoding="utf-8", newline="\n")
-    OUT_MD_PATH.write_text(md_text, encoding="utf-8", newline="\n")
+    _write_text_atomic(args.out_json, json_text)
+    _write_text_atomic(args.out_md, md_text)
     print(
-        f"Wrote {OUT_JSON_PATH} ({OUT_JSON_PATH.stat().st_size:,} B) and "
-        f"{OUT_MD_PATH} ({OUT_MD_PATH.stat().st_size:,} B) — "
+        f"Wrote {args.out_json} ({args.out_json.stat().st_size:,} B) and "
+        f"{args.out_md} ({args.out_md.stat().st_size:,} B) — "
         f"{s['total_candidates']} unique candidates across {s['namespaces_covered']} namespaces "
         f"(P1={s['by_pass']['pass1']}, P2={s['by_pass']['pass2']}, P3={s['by_pass']['pass3']})."
     )

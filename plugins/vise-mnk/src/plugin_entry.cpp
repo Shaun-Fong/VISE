@@ -44,15 +44,9 @@ constexpr const char* kMenuPageId = "vise_mnk";
 #ifdef _WIN32
 constexpr wchar_t kRawInputWndClass[] = L"ViseMnkRawInputMsgWnd";
 
-struct RawMouseAccumulator {
-    long dx = 0;
-    long dy = 0;
-    int wheel = 0;
-};
-
 LRESULT CALLBACK raw_input_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) noexcept {
     if (msg == WM_INPUT) {
-        auto* acc = reinterpret_cast<RawMouseAccumulator*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        auto* acc = reinterpret_cast<vise_mnk::RawMouseAccumulator*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (acc != nullptr) {
             alignas(8) std::uint8_t buf[128]{};
             UINT size = sizeof(buf);
@@ -67,12 +61,11 @@ LRESULT CALLBACK raw_input_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 const auto* raw = reinterpret_cast<const RAWINPUT*>(buf);
                 if (raw->header.dwType == RIM_TYPEMOUSE) {
                     if ((raw->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0u) {
-                        acc->dx += raw->data.mouse.lLastX;
-                        acc->dy += raw->data.mouse.lLastY;
+                        acc->add_delta(raw->data.mouse.lLastX, raw->data.mouse.lLastY);
                     }
                     if ((raw->data.mouse.usButtonFlags & RI_MOUSE_WHEEL) != 0u) {
                         const auto delta = static_cast<SHORT>(raw->data.mouse.usButtonData);
-                        acc->wheel += static_cast<int>(delta);
+                        acc->add_wheel(static_cast<std::int64_t>(delta));
                     }
                 }
             }
@@ -163,11 +156,32 @@ struct MnkRuntime {
     // Optional vise-menu extension handles (mutated strictly on the VISE host thread).
     // menu_query is any compatible table, kept even when the submenu could not be
     // registered; menu_ext is set once the submenu is registered.
+#ifdef _WIN32
+    HMODULE menu_module = nullptr;
+#endif
     const vise_menu_ext_v1* menu_query = nullptr;
     const vise_menu_ext_v1* menu_ext = nullptr;
     vise_menu_ext_handle_t submenu_handle = 0u;
     std::vector<vise_menu_ext_handle_t> menu_item_handles{};
     std::string last_menu_status_label{};
+
+    ~MnkRuntime() noexcept {
+        shutting_down.store(true, std::memory_order_release);
+#ifdef _WIN32
+        if (poll_running.exchange(false, std::memory_order_acq_rel)) {
+            if (stop_event != nullptr) {
+                SetEvent(stop_event);
+            }
+            if (poll_thread.joinable()) {
+                poll_thread.join();
+            }
+        }
+        if (stop_event != nullptr) {
+            CloseHandle(stop_event);
+            stop_event = nullptr;
+        }
+#endif
+    }
 };
 
 std::unique_ptr<MnkRuntime> g_rt;
@@ -296,13 +310,13 @@ void poll_thread_main(MnkRuntime* rt) {
     wc.lpfnWndProc = &raw_input_wnd_proc;
     wc.hInstance = hinst;
     wc.lpszClassName = kRawInputWndClass;
-    const bool registered_class = (RegisterClassExW(&wc) != 0u) ||
-                                  (GetLastError() == ERROR_CLASS_ALREADY_EXISTS);
+    const bool owns_class = (RegisterClassExW(&wc) != 0u);
+    const bool class_available = owns_class || (GetLastError() == ERROR_CLASS_ALREADY_EXISTS);
 
-    RawMouseAccumulator raw_acc{};
+    vise_mnk::RawMouseAccumulator raw_acc{};
     HWND msg_hwnd = nullptr;
     bool raw_mouse_registered = false;
-    if (registered_class) {
+    if (class_available) {
         msg_hwnd = CreateWindowExW(
             0u,
             kRawInputWndClass,
@@ -344,9 +358,7 @@ void poll_thread_main(MnkRuntime* rt) {
             rid.hwndTarget = nullptr;
             (void)RegisterRawInputDevices(&rid, 1u, sizeof(rid));
             raw_mouse_registered = false;
-            raw_acc.dx = 0;
-            raw_acc.dy = 0;
-            raw_acc.wheel = 0;
+            raw_acc.clear();
         }
     };
 
@@ -400,12 +412,10 @@ void poll_thread_main(MnkRuntime* rt) {
         next_step = step_now + kStepInterval;
 
         // Consume raw mouse deltas collected during this 8 ms window.
-        const long sample_dx = raw_acc.dx;
-        const long sample_dy = raw_acc.dy;
-        const int sample_wheel = (raw_acc.wheel > 0) ? 1 : ((raw_acc.wheel < 0) ? -1 : 0);
-        raw_acc.dx = 0;
-        raw_acc.dy = 0;
-        raw_acc.wheel = 0;
+        float sample_dx = 0.0f;
+        float sample_dy = 0.0f;
+        int sample_wheel = 0;
+        raw_acc.consume(sample_dx, sample_dy, sample_wheel);
 
         // Lazily attach to SDL3.dll once the runner initializes SDL_INIT_GAMEPAD.
         if (!rt->sdl_bridge.available()) {
@@ -448,9 +458,10 @@ void poll_thread_main(MnkRuntime* rt) {
         }
         const bool focused = (fg != nullptr && fg_pid == self_pid);
 
-        // Auto-release mouse lock on Alt-Tab or physical controller plug-in so the cursor
-        // is never trapped outside active MnK gameplay.
-        if ((!focused || physical_pad) && rt->mouse_look_desired.load(std::memory_order_acquire)) {
+        // Auto-release mouse lock on disable, Alt-Tab, or physical controller plug-in so the
+        // cursor is never trapped or left stale outside active MnK gameplay.
+        if ((!cfg.enabled || !focused || physical_pad) &&
+            rt->mouse_look_desired.load(std::memory_order_acquire)) {
             rt->mouse_look_desired.store(false, std::memory_order_release);
             rt->menu_refresh_needed.store(true, std::memory_order_release);
         }
@@ -477,20 +488,27 @@ void poll_thread_main(MnkRuntime* rt) {
         // release IMMEDIATELY on Alt-Tab, vise-menu open, F2 unlock, disable, or physical pad.
         bool skip_mouse_delta_this_tick = false;
         if (mouse_look_active && has_client_rect) {
-            const int cx = (client_rect.left + client_rect.right) / 2;
-            const int cy = (client_rect.top + client_rect.bottom) / 2;
-            ClipCursor(&client_rect);
-            if (!cursor_clipped) {
-                SetCursorPos(cx, cy);
-                cursor_clipped = true;
-                skip_mouse_delta_this_tick = true;
-            } else {
-                POINT pt{};
-                if (GetCursorPos(&pt)) {
-                    const int dist_x = std::abs(pt.x - cx);
-                    const int dist_y = std::abs(pt.y - cy);
-                    if (dist_x > 24 || dist_y > 24) {
-                        SetCursorPos(cx, cy);
+            const std::int64_t cx64 = static_cast<std::int64_t>(client_rect.left) +
+                                      (static_cast<std::int64_t>(client_rect.right) -
+                                       static_cast<std::int64_t>(client_rect.left)) / 2;
+            const std::int64_t cy64 = static_cast<std::int64_t>(client_rect.top) +
+                                      (static_cast<std::int64_t>(client_rect.bottom) -
+                                       static_cast<std::int64_t>(client_rect.top)) / 2;
+            const int cx = static_cast<int>(cx64);
+            const int cy = static_cast<int>(cy64);
+            if (ClipCursor(&client_rect) != FALSE) {
+                if (!cursor_clipped) {
+                    SetCursorPos(cx, cy);
+                    cursor_clipped = true;
+                    skip_mouse_delta_this_tick = true;
+                } else {
+                    POINT pt{};
+                    if (GetCursorPos(&pt)) {
+                        const std::int64_t dx64 = static_cast<std::int64_t>(pt.x) - cx64;
+                        const std::int64_t dy64 = static_cast<std::int64_t>(pt.y) - cy64;
+                        if (dx64 > 24 || dx64 < -24 || dy64 > 24 || dy64 < -24) {
+                            SetCursorPos(cx, cy);
+                        }
                     }
                 }
             }
@@ -549,8 +567,8 @@ void poll_thread_main(MnkRuntime* rt) {
             snap.mouse_rmb = key_down(VK_RBUTTON);
             snap.mouse_mmb = key_down(VK_MBUTTON);
             if (mouse_look_active && !skip_mouse_delta_this_tick) {
-                snap.mouse_dx = static_cast<float>(sample_dx);
-                snap.mouse_dy = static_cast<float>(sample_dy);
+                snap.mouse_dx = sample_dx;
+                snap.mouse_dy = sample_dy;
             }
             snap.mouse_wheel = sample_wheel;
 
@@ -604,18 +622,12 @@ void poll_thread_main(MnkRuntime* rt) {
     rt->sdl_physical_pad_detected.store(false, std::memory_order_release);
     rt->xinput_physical_pad_detected.store(false, std::memory_order_release);
 
-    if (raw_mouse_registered) {
-        RAWINPUTDEVICE rid{};
-        rid.usUsagePage = 0x01u;
-        rid.usUsage = 0x02u;
-        rid.dwFlags = RIDEV_REMOVE;
-        rid.hwndTarget = nullptr;
-        (void)RegisterRawInputDevices(&rid, 1u, sizeof(rid));
-    }
+    set_raw_mouse_capture(false);
     if (msg_hwnd != nullptr) {
+        SetWindowLongPtrW(msg_hwnd, GWLP_USERDATA, 0);
         DestroyWindow(msg_hwnd);
     }
-    if (registered_class) {
+    if (owns_class) {
         UnregisterClassW(kRawInputWndClass, hinst);
     }
 }
@@ -680,6 +692,9 @@ void VISE_CALL menu_on_toggle_enabled(void* user, int32_t enabled) {
         rt->config.enabled = (enabled != 0);
         now_enabled = rt->config.enabled;
     }
+    if (!now_enabled) {
+        rt->mouse_look_desired.store(false, std::memory_order_release);
+    }
     persist_config(*rt);
     rt->menu_refresh_needed.store(true, std::memory_order_release);
     log_msg(rt->host, VISE_LOG_INFO,
@@ -691,7 +706,8 @@ void VISE_CALL menu_on_toggle_mouse_look(void* user, int32_t enabled) {
     if (rt == nullptr || rt->shutting_down.load(std::memory_order_acquire)) {
         return;
     }
-    const bool on = (enabled != 0);
+    const bool cfg_enabled = snapshot_config(*rt).enabled;
+    const bool on = cfg_enabled && (enabled != 0);
     rt->mouse_look_desired.store(on, std::memory_order_release);
     rt->menu_refresh_needed.store(true, std::memory_order_release);
     log_msg(rt->host, VISE_LOG_INFO,
@@ -850,8 +866,33 @@ void VISE_CALL menu_on_reset_defaults(void* user) {
     log_msg(rt->host, VISE_LOG_INFO, "[vise-mnk] reset all MnK settings to defaults and saved vise-mnk.ini");
 }
 
+bool is_menu_ext_alive(const MnkRuntime& rt) noexcept {
+    if (rt.menu_ext == nullptr) {
+        return false;
+    }
+#ifdef _WIN32
+    return rt.menu_module != nullptr && GetModuleHandleW(L"vise-menu.asi") == rt.menu_module;
+#else
+    return true;
+#endif
+}
+
+void clear_vise_menu_handles(MnkRuntime& rt) noexcept {
+    rt.menu_item_handles.clear();
+    rt.last_menu_status_label.clear();
+    rt.submenu_handle = 0u;
+    rt.menu_ext = nullptr;
+#ifdef _WIN32
+    rt.menu_module = nullptr;
+#endif
+}
+
 void rebuild_vise_menu_items(MnkRuntime& rt) {
     if (rt.menu_ext == nullptr || rt.submenu_handle == 0u) {
+        return;
+    }
+    if (!is_menu_ext_alive(rt)) {
+        clear_vise_menu_handles(rt);
         return;
     }
 
@@ -967,9 +1008,16 @@ void try_attach_vise_menu(MnkRuntime& rt) {
         return;
     }
 #ifdef _WIN32
+    HMODULE menu_mod = rt.menu_module;
+    if (menu_mod != nullptr && GetModuleHandleW(L"vise-menu.asi") != menu_mod) {
+        clear_vise_menu_handles(rt);
+        rt.menu_query = nullptr;
+        rt.menu_reported_open.store(false, std::memory_order_release);
+        menu_mod = nullptr;
+    }
     const vise_menu_ext_v1* ext = rt.menu_query;
     if (ext == nullptr) {
-        HMODULE menu_mod = GetModuleHandleW(L"vise-menu.asi");
+        menu_mod = GetModuleHandleW(L"vise-menu.asi");
         if (menu_mod == nullptr) {
             return;
         }
@@ -983,13 +1031,17 @@ void try_attach_vise_menu(MnkRuntime& rt) {
 
     // Keeps the table for the open-state query even if the submenu can't be
     // registered yet; the tick retries the registration.
-    if (!vise_mnk::attach_menu_ext(
-            ext,
-            rt.menu_query,
-            kMenuPageId,
-            "PC 鼠标键盘（vise-mnk）",
-            "通用 PC 键鼠 → 虚拟 SDL3/XInput 手柄（X=Xbox X 键 QTE 修复，F2=鼠标视角，右键=开镜倍率）。",
-            rt.submenu_handle)) {
+    const bool attached = vise_mnk::attach_menu_ext(
+        ext,
+        rt.menu_query,
+        kMenuPageId,
+        "PC 鼠标键盘（vise-mnk）",
+        "通用 PC 键鼠 → 虚拟 SDL3/XInput 手柄（X=Xbox X 键 QTE 修复，F2=鼠标视角，右键=开镜倍率）。",
+        rt.submenu_handle);
+    if (rt.menu_query != nullptr) {
+        rt.menu_module = menu_mod;
+    }
+    if (!attached) {
         return;
     }
 
@@ -1007,21 +1059,20 @@ void detach_vise_menu(MnkRuntime& rt) noexcept {
     if (rt.menu_ext == nullptr) {
         return;
     }
-    try {
-        for (const auto h : rt.menu_item_handles) {
-            if (h != 0u) {
-                (void)rt.menu_ext->unregister_item(h);
+    if (is_menu_ext_alive(rt)) {
+        try {
+            for (const auto h : rt.menu_item_handles) {
+                if (h != 0u) {
+                    (void)rt.menu_ext->unregister_item(h);
+                }
             }
+            if (rt.submenu_handle != 0u) {
+                (void)rt.menu_ext->unregister_submenu(rt.submenu_handle);
+            }
+        } catch (...) {
         }
-        if (rt.submenu_handle != 0u) {
-            (void)rt.menu_ext->unregister_submenu(rt.submenu_handle);
-        }
-    } catch (...) {
     }
-    rt.menu_item_handles.clear();
-    rt.last_menu_status_label.clear();
-    rt.submenu_handle = 0u;
-    rt.menu_ext = nullptr;
+    clear_vise_menu_handles(rt);
 }
 
 void VISE_CALL on_tick(void* user, double /*dt_seconds*/) {
@@ -1060,6 +1111,13 @@ void VISE_CALL on_tick(void* user, double /*dt_seconds*/) {
     if (rt->menu_ext == nullptr && probe_slot) {
         try_attach_vise_menu(*rt);
     }
+#ifdef _WIN32
+    if (rt->menu_query != nullptr &&
+        (rt->menu_module == nullptr || GetModuleHandleW(L"vise-menu.asi") != rt->menu_module)) {
+        clear_vise_menu_handles(*rt);
+        rt->menu_query = nullptr;
+    }
+#endif
     rt->menu_reported_open.store(vise_mnk::menu_ext_reports_open(rt->menu_query),
                                  std::memory_order_release);
 
@@ -1095,6 +1153,22 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             return st;
         }
 
+        if (g_rt) {
+            auto prev = std::move(g_rt);
+            prev->shutting_down.store(true, std::memory_order_release);
+            if (prev->host != nullptr && vise_handle_valid(prev->tick_handle)) {
+                vise::Host(prev->host).unregister_tick(prev->tick_handle);
+                prev->tick_handle = {};
+            }
+            detach_vise_menu(*prev);
+#ifdef _WIN32
+            stop_poll_thread(*prev);
+            ClipCursor(nullptr);
+#endif
+            prev->sdl_bridge.detach();
+            prev->bridge.detach();
+        }
+
         auto rt = std::make_unique<MnkRuntime>();
         rt->host = host;
 #ifdef _WIN32
@@ -1128,15 +1202,18 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             const DWORD exe_len = GetModuleFileNameW(nullptr, exe_buf, static_cast<DWORD>(std::size(exe_buf)));
             if (exe_len > 0u && exe_len < std::size(exe_buf)) {
                 const std::filesystem::path exe_path(exe_buf);
-                host_exe_name = exe_path.filename().string();
-                std::error_code ec;
+                host_exe_name = vise_mnk::utf8_filename(exe_path);
                 const auto exe_dir = exe_path.parent_path();
-                auto has_controls_in = [&](const std::filesystem::path& dir) noexcept {
+                auto has_controls_in = [](const std::filesystem::path& dir) {
                     if (dir.empty()) {
                         return false;
                     }
-                    return (std::filesystem::is_regular_file(dir / "controls.ini", ec) && !ec) ||
-                           (std::filesystem::is_regular_file(dir / "controls.example.ini", ec) && !ec);
+                    std::error_code ec1;
+                    if (std::filesystem::is_regular_file(dir / "controls.ini", ec1) && !ec1) {
+                        return true;
+                    }
+                    std::error_code ec2;
+                    return std::filesystem::is_regular_file(dir / "controls.example.ini", ec2) && !ec2;
                 };
                 has_controls_ini = has_controls_in(exe_dir) || has_controls_in(exe_dir.parent_path());
             }

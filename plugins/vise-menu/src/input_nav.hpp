@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 
 namespace vise_menu {
 
@@ -60,13 +61,20 @@ struct RepeatButtonState {
             was_down = false;
             return false;
         }
+        auto sat_add = [](std::int64_t base, std::int64_t delta) noexcept -> std::int64_t {
+            constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+            if (delta > 0 && base > kMax - delta) {
+                return kMax;
+            }
+            return base + delta;
+        };
         if (!was_down) {
             was_down = true;
-            next_repeat_ms = now_ms + kInitialDelayMs;
+            next_repeat_ms = sat_add(now_ms, kInitialDelayMs);
             return true;
         }
         if (allow_repeat && now_ms >= next_repeat_ms) {
-            next_repeat_ms = now_ms + kRepeatIntervalMs;
+            next_repeat_ms = sat_add(now_ms, kRepeatIntervalMs);
             return true;
         }
         return false;

@@ -1,5 +1,6 @@
 #include <vise/outfit_collections.hpp>
 
+#include <limits>
 #include <string_view>
 #include <utility>
 
@@ -26,11 +27,16 @@ void request_thunk(void* user)
 bool resolve_outfit_collections(const OutfitCollectionsHook& hook, uint64_t image_base,
                                 uint32_t image_size, OutfitCollectionsGame& out) noexcept
 {
-    if (hook.request == 0u || hook.request >= image_size)
+    if (image_base == 0u || hook.request == 0u || hook.request >= image_size)
+        return false;
+    if (hook.request > std::numeric_limits<uint64_t>::max() - image_base)
+        return false;
+    const uint64_t address = image_base + hook.request;
+    if (address > std::numeric_limits<uintptr_t>::max())
         return false;
     OutfitCollectionsGame game{};
     game.request = reinterpret_cast<bool (*)(uint32_t, uint8_t, const void*, const void*)>(
-        static_cast<uintptr_t>(image_base + hook.request));
+        static_cast<uintptr_t>(address));
     out = game;
     return true;
 }

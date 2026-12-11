@@ -153,7 +153,7 @@ local function show_toast(msg: string, duration_ms: number?)
 end
 
 -- Periodic 500 ms timer flag so clock natives are polled at 2 Hz instead of every tick.
-vise.timer.every(500, function()
+local clock_poll_timer_id: number? = vise.timer.every(500, function()
     poll_clock_due = true
 end)
 
@@ -325,22 +325,39 @@ local function apply_preset_now(idx: number)
     })
 end
 
-local function restore_everything(reason: string)
+local function cancel_timers()
+    if toast_timer_id ~= nil then
+        pcall(vise.timer.cancel, toast_timer_id)
+        toast_timer_id = nil
+    end
+    toast_text = nil
+    if clock_poll_timer_id ~= nil then
+        pcall(vise.timer.cancel, clock_poll_timer_id)
+        clock_poll_timer_id = nil
+    end
+end
+
+local function restore_everything(reason: string, is_unload: boolean?)
     freeze_time = false
     hide_game_hud = false
     slowmo_index = 1
     active_time_scale = 1.0
     active_preset_name = "Live"
 
-    vise.storage.set("freeze_time", false)
-    vise.storage.set("hide_game_hud", false)
-    vise.storage.set("slowmo_index", 1)
+    if not is_unload then
+        vise.storage.set("freeze_time", false)
+        vise.storage.set("hide_game_hud", false)
+        vise.storage.set("slowmo_index", 1)
+    else
+        cancel_timers()
+    end
 
     pending_preset_idx = nil
     pending_slowmo_idx = nil
     pending_freeze_sync = false
     pending_hud_sync = false
     pending_camera_reset = false
+    pending_restore_reason = nil
 
     if vise.native.available() then
         apply_camera_reset()
@@ -353,10 +370,22 @@ local function restore_everything(reason: string)
     end
 
     sync_menu_state()
-    bridge:sync(true)
-    show_toast("Camera, HUD & World Restored", 2000)
+    if not is_unload then
+        bridge:sync(true)
+        show_toast("Camera, HUD & World Restored", 2000)
+    elseif reason ~= "reload" then
+        pcall(function()
+            bridge:sync(true)
+        end)
+    end
     vise.log("photo_mode_director: clean restore complete (" .. reason .. ")")
-    vise.events.emit("photo_mode:restored", { reason = reason })
+    pcall(vise.events.emit, "photo_mode:restored", { reason = reason })
+end
+
+if type(vise.on_unload) == "function" then
+    pcall(vise.on_unload, function(reason: string?)
+        restore_everything(reason or "unload", true)
+    end)
 end
 
 if not vise.native.available() then

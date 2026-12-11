@@ -107,7 +107,11 @@ bool verify_mapped_code_region(std::uintptr_t image_base, const Profile& profile
     if (image_base > std::numeric_limits<std::uintptr_t>::max() - hook.rva)
         return false;
 
-    const auto target_addr = reinterpret_cast<LPCVOID>(image_base + hook.rva);
+    const std::uintptr_t target_uptr = image_base + hook.rva;
+    if (hook.prologue.size() > std::numeric_limits<std::uintptr_t>::max() - target_uptr)
+        return false;
+
+    const auto target_addr = reinterpret_cast<LPCVOID>(target_uptr);
     MEMORY_BASIC_INFORMATION code_mbi{};
     if (VirtualQuery(target_addr, &code_mbi, sizeof(code_mbi)) != sizeof(code_mbi))
         return false;

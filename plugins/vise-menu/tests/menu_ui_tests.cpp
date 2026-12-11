@@ -5282,17 +5282,13 @@ void test_plugin_menu_registry_and_json_bridge() {
     global_plugin_menu_registry().set_menu_open(false);
     CHECK(ext->is_menu_open() == 0);
 
-    // 2. Register, duplicate rejection, invoke action/toggle, re-entrant callback, unregister.
+    // 2. Register, invoke action/toggle, re-entrant callback, unregister.
     PluginMenuRegistry reg{};
     vise_menu_ext_handle_t sub_h = 0u;
     CHECK(reg.register_submenu("", "Invalid", "desc", &sub_h) == VISE_ERR_INVALID_ARG);
     CHECK(reg.register_submenu("drift_mod", "", "desc", &sub_h) == VISE_ERR_INVALID_ARG);
     CHECK(reg.register_submenu("drift_mod", "Drift Physics", "Custom drift tuning", &sub_h) == VISE_OK);
     CHECK(sub_h != 0u);
-
-    vise_menu_ext_handle_t dup_h = 0u;
-    CHECK(reg.register_submenu("drift_mod", "Duplicate", "", &dup_h) == VISE_ERR_ALREADY_REGISTERED);
-    CHECK(dup_h == 0u);
 
     int action_count = 0;
     bool toggle_seen = false;
@@ -5427,10 +5423,30 @@ void test_plugin_menu_registry_and_json_bridge() {
     CHECK(luau_items_after.size() == 2u && luau_items_after[1].toggle_state == false);
     CHECK(reg.find_submenu("drift_mod").has_value());
 
-    // Unregistering submenu removes its items cleanly.
+    // A replacement invalidates cached handles and starts with an empty page.
+    vise_menu_ext_handle_t replacement = 0u;
+    CHECK(reg.register_submenu("drift_mod", "Drift Reloaded", "New description", &replacement) == VISE_OK);
+    CHECK(replacement != 0u && replacement != sub_h);
+    CHECK(reg.unregister_submenu(sub_h) == VISE_ERR_NOT_FOUND);
+    CHECK(reg.snapshot_items("drift_mod").empty());
+    CHECK(!reg.invoke_action(act_h));
+    CHECK(!reg.invoke_toggle(tog_h, true));
+    CHECK(reg.snapshot_items("").size() == 1u);
+    CHECK(reg.snapshot_items("luau_chaos").size() == 2u);
+    const auto reloaded = reg.find_submenu("drift_mod");
+    CHECK(reloaded.has_value() && reloaded->title == "Drift Reloaded" &&
+          reloaded->description == "New description");
+    vise_menu_ext_handle_t new_action = 0u;
+    CHECK(reg.register_action("drift_mod", "New Drift Action", "", [&]() { action_count += 100; },
+                              &new_action) == VISE_OK);
+    CHECK(reg.snapshot_items("drift_mod").size() == 1u);
+    const auto before_reload_action = action_count;
+    CHECK(reg.invoke_action(new_action));
+    CHECK(action_count == before_reload_action + 100);
+
     CHECK(reg.unregister_item(root_act_h) == VISE_OK);
     CHECK(reg.unregister_item(root_act_h) == VISE_ERR_NOT_FOUND);
-    CHECK(reg.unregister_submenu(sub_h) == VISE_OK);
+    CHECK(reg.unregister_submenu(replacement) == VISE_OK);
     CHECK(!reg.find_submenu("drift_mod").has_value());
     CHECK(reg.snapshot_items("drift_mod").empty());
 
@@ -5466,6 +5482,71 @@ void test_plugin_menu_registry_and_json_bridge() {
     CHECK(total_invocations.load(std::memory_order_relaxed) == 80);
     CHECK(stress_reg.submenu_count() == 0u);
     CHECK(stress_reg.item_count() == 0u);
+}
+
+void test_font_scale_setting() {
+    using namespace vise_menu;
+
+    // 1. Sanitization & preset index mapping.
+    CHECK(approx_eq(sanitize_font_scale(std::numeric_limits<float>::quiet_NaN()), 1.0f));
+    CHECK(approx_eq(sanitize_font_scale(0.10f), kFontScaleMin));
+    CHECK(approx_eq(sanitize_font_scale(4.00f), kFontScaleMax));
+    CHECK(font_scale_to_preset_index(1.00f) == 1);
+    CHECK(font_scale_to_preset_index(1.30f) == 3);
+    CHECK(approx_eq(MenuSettings{}.font_scale, 1.0f));
+
+    // 2. JSON round-trip; a file without the key keeps the default; out-of-range clamps.
+    MenuSettingsStore store{};
+    MenuProfileData prof{};
+    prof.ui.font_scale = 1.15f;
+    store.set_data(prof);
+    const std::string json = store.serialize_json();
+    CHECK(json.find("\"font_scale\": 1.15") != std::string::npos);
+    MenuProfileData parsed{};
+    CHECK(MenuSettingsStore::parse_json(json, parsed));
+    CHECK(approx_eq(parsed.ui.font_scale, 1.15f));
+
+    MenuProfileData legacy{};
+    CHECK(MenuSettingsStore::parse_json("{\"ui\":{\"ui_scale\":1.30}}", legacy));
+    CHECK(approx_eq(legacy.ui.font_scale, 1.0f));
+
+    MenuProfileData clamped_hi{};
+    CHECK(MenuSettingsStore::parse_json("{\"ui\":{\"font_scale\":9.0}}", clamped_hi));
+    CHECK(approx_eq(clamped_hi.ui.font_scale, kFontScaleMax));
+
+    // 3. Font size grows text only: panel geometry stays put.
+    MenuSettings cfg{};
+    cfg.ui_scale = 1.0f; // Pin the historical 1.0x baseline; the product default is 2.0x.
+    const MenuLayout base = compute_menu_layout(cfg, 1920.0f, 1080.0f, true);
+    cfg.font_scale = 1.30f;
+    const MenuLayout big = compute_menu_layout(cfg, 1920.0f, 1080.0f, true);
+    CHECK(approx_eq(big.text_scale, 1.30f));
+    CHECK(approx_eq(big.body_size, base.body_size * 1.30f, 0.01f));
+    CHECK(approx_eq(big.row_h, base.row_h));
+    CHECK(approx_eq(big.menu_w, base.menu_w));
+    CHECK(approx_eq(big.header_h, base.header_h));
+    CHECK(big.body_size < big.row_h); // Largest preset still fits a row.
+
+    // 4. Settings page lists Font Size right below UI Scale and applies presets.
+    Trainer trainer{};
+    const MenuPage page = trainer.build_page("settings");
+    std::size_t ui_idx = page.rows.size();
+    std::size_t font_idx = page.rows.size();
+    for (std::size_t i = 0; i < page.rows.size(); ++i) {
+        if (page.rows[i].label == "UI Scale") ui_idx = i;
+        if (page.rows[i].label == "Font Size") font_idx = i;
+    }
+    CHECK(font_idx < page.rows.size() && font_idx == ui_idx + 1);
+    if (font_idx < page.rows.size()) {
+        const MenuRow& row = page.rows[font_idx];
+        CHECK(row.kind == RowKind::Choice);
+        CHECK(row.choices.size() == kFontScalePresets.size());
+        CHECK(row.choice_index == 1);
+        if (row.on_choice) {
+            row.on_choice(3);
+        }
+        CHECK(approx_eq(trainer.menu_settings().font_scale, 1.30f));
+    }
 }
 
 void test_ui_scale_persistence_clamping_and_rendering() {
@@ -11230,6 +11311,59 @@ void test_world_poi_and_scenario_catalogs() {
     CHECK(sit_scens.rows.size() == scen_counts["scen_cat_sit"] + 1u);
 }
 
+void test_menu_layout_scales_with_ui_scale_and_resolution() {
+    using vise_menu::compute_menu_layout;
+    vise_menu::MenuSettings s{};
+    s.ui_scale = 1.0f; // This test pins the layout formulas; the product default is 2.0x.
+
+    // 1080p at 1.0x: identical to the pre-layout formulas.
+    const auto l1080 = compute_menu_layout(s, 1920.0f, 1080.0f, false);
+    CHECK(approx_eq(l1080.scale, 1.0f));
+    CHECK(approx_eq(l1080.row_h, 38.0f));
+    CHECK(approx_eq(l1080.header_h, 103.0f));
+    CHECK(approx_eq(l1080.body_size, 19.0f));
+    CHECK(approx_eq(l1080.menu_w, 432.0f));
+
+    // 4K: the whole panel doubles, so text keeps its share of the screen.
+    const auto l4k = compute_menu_layout(s, 3840.0f, 2160.0f, false);
+    CHECK(approx_eq(l4k.scale, 2.0f));
+    CHECK(approx_eq(l4k.header_h, l1080.header_h * 2.0f, 1.0f));
+    CHECK(approx_eq(l4k.row_h, l1080.row_h * 2.0f, 1.0f));
+    CHECK(approx_eq(l4k.body_size, l1080.body_size * 2.0f, 1.0f));
+    CHECK(approx_eq(l4k.menu_w, l1080.menu_w * 2.0f, 1.0f));
+
+    // ui_scale 1.5 at 1080p scales text and rows, not just the panel width.
+    s.ui_scale = 1.5f;
+    const auto l15 = compute_menu_layout(s, 1920.0f, 1080.0f, false);
+    CHECK(approx_eq(l15.scale, 1.5f));
+    CHECK(approx_eq(l15.body_size, 28.5f));
+    CHECK(approx_eq(l15.row_h, l1080.row_h * 1.5f, 1.0f));
+    s.ui_scale = 1.0f;
+
+    // 720p keeps the old small-screen behaviour.
+    const auto l720 = compute_menu_layout(s, 1280.0f, 720.0f, false);
+    CHECK(approx_eq(l720.scale, 1.0f));
+    CHECK(approx_eq(l720.body_size, 16.2f));
+    CHECK(approx_eq(l720.row_h, 27.0f));
+
+    // The estimated panel at 4K stays on screen.
+    vise_menu::MenuUi ui{};
+    ui.set_open(true);
+    ui.set_page_builder([](const std::string& id) {
+        vise_menu::MenuPage p{};
+        p.id = id;
+        p.subtitle = "Main";
+        for (int i = 0; i < 20; ++i) {
+            p.rows.push_back(make_action("Row " + std::to_string(i)));
+        }
+        return p;
+    });
+    const auto b4k = ui.menu_panel_bounds(3840.0f, 2160.0f);
+    CHECK(b4k.x >= 8.0f && b4k.y >= 8.0f);
+    CHECK(b4k.x + b4k.width <= 3840.0f);
+    CHECK(b4k.y + b4k.height <= 2160.0f);
+}
+
 int main() {
     test_open_close_and_settings();
     test_navigation_wraparound_and_section_headers();
@@ -11257,6 +11391,7 @@ int main() {
     test_round2_zones_vehicle_bodyguards_and_luau();
     test_plugin_menu_registry_and_json_bridge();
     test_ui_scale_persistence_clamping_and_rendering();
+    test_font_scale_setting();
     test_wave4_freecam_favorites_reset_and_timescale();
     test_wave5_kits_atmosphere_compass_and_opacity();
     test_wave6_bookmarks_fun_and_input_suppression();
@@ -11271,6 +11406,7 @@ int main() {
     test_vehicle_cannon_spawn_and_abi();
     test_fast_run_scripted_multiplier();
     test_world_poi_and_scenario_catalogs();
+    test_menu_layout_scales_with_ui_scale_and_resolution();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

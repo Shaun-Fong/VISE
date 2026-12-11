@@ -166,6 +166,7 @@ public:
     void apply_event(std::uint16_t type, std::uint16_t code, std::int32_t value) noexcept;
     void apply_key_bitmap(const std::uint8_t* bits, std::size_t byte_len) noexcept;
     void set_key_bitmap(const std::uint8_t* bits, std::size_t byte_len) noexcept;
+    void merge_from(const EvdevKeyState& other) noexcept;
 
     bool is_evdev_key_down(std::uint16_t code) const noexcept;
     bool is_vk_down(int vk) const noexcept;
@@ -188,6 +189,7 @@ private:
 class LinuxEvdevBackend {
 public:
     static constexpr std::size_t kMaxDevices = 16u;
+    static constexpr std::size_t kPendingBufferBytes = 32u;
 
     LinuxEvdevBackend() = default;
     ~LinuxEvdevBackend();
@@ -209,16 +211,23 @@ public:
     std::size_t open_device_count() const noexcept;
 
 private:
+    struct DeviceSlot {
+        int fd = -1;
+        std::uint64_t dev_id = 0u;
+        std::uint64_t ino_id = 0u;
+        EvdevKeyState state{};
+        std::array<std::uint8_t, kPendingBufferBytes> pending{};
+        std::size_t pending_len = 0u;
+    };
+
     void ensure_initialized_locked() noexcept;
     void poll_locked() noexcept;
     void close_all_locked() noexcept;
+    void rebuild_aggregate_state_locked() noexcept;
 
     mutable std::mutex mutex_{};
     EvdevKeyState state_{};
-    std::array<int, kMaxDevices> fds_{
-        -1, -1, -1, -1, -1, -1, -1, -1,
-        -1, -1, -1, -1, -1, -1, -1, -1
-    };
+    std::array<DeviceSlot, kMaxDevices> slots_{};
     std::size_t fd_count_ = 0u;
     bool initialized_ = false;
 };

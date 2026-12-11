@@ -64,8 +64,8 @@ end)
 -- when the script is reloaded or removed, not when VISE shuts down. Another
 -- script that gives the same label its words is cleared too: the label has
 -- one set of words, whoever set them.
-vise.on_unload(function(_reason: string)
-    if labelled then
+vise.on_unload(function(reason: string)
+    if reason ~= "shutdown" and labelled then
         pcall(vise.native.call, "VISE::_CLEAR_TEXT_LABEL", "u32->b", MESSAGE)
     end
 end)

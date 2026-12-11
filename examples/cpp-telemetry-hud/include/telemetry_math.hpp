@@ -78,6 +78,25 @@ struct TelemetrySnapshot {
     bool valid = false;
 };
 
+[[nodiscard]] inline float sanitize_finite(float value, float fallback = 0.0f) noexcept
+{
+    return std::isfinite(value) ? value : fallback;
+}
+
+[[nodiscard]] inline float sanitize_non_negative_speed(float mps) noexcept
+{
+    return (std::isfinite(mps) && mps > 0.0f) ? mps : 0.0f;
+}
+
+[[nodiscard]] constexpr int32_t clamp_clock_value(int32_t value, int32_t max_value) noexcept
+{
+    if (value < 0)
+        return 0;
+    if (value > max_value)
+        return max_value;
+    return value;
+}
+
 /*
  * Converts a GTA VI 1.0.2.1 heading angle in radians (as returned by
  * ENTITY::GET_ENTITY_HEADING, 0x91D0AAF83DCF226A) into normalized degrees
@@ -245,14 +264,19 @@ struct TelemetrySnapshot {
 {
     const std::string_view protagonist = protagonist_name_from_hash(snap.protagonist_hash);
     const std::string_view region = classify_leonida_region(snap.pos_x, snap.pos_y);
+    const float pos_x = sanitize_finite(snap.pos_x);
+    const float pos_y = sanitize_finite(snap.pos_y);
+    const float pos_z = sanitize_finite(snap.pos_z);
     const float hdg_deg = radians_to_degrees_360(snap.heading_rad);
     const std::string_view compass = compass_label_from_degrees(hdg_deg);
 
     const float speed_mps = snap.in_vehicle
-                                ? snap.vehicle_speed_mps
+                                ? sanitize_non_negative_speed(snap.vehicle_speed_mps)
                                 : velocity_magnitude_3d(snap.vel_x, snap.vel_y, snap.vel_z);
     const float mph = speed_mps_to_mph(speed_mps);
     const float kph = speed_mps_to_kph(speed_mps);
+    const int32_t hours = clamp_clock_value(snap.clock_hours, 23);
+    const int32_t minutes = clamp_clock_value(snap.clock_minutes, 59);
 
     std::array<char, 256> buf{};
     const int written = std::snprintf(
@@ -261,15 +285,15 @@ struct TelemetrySnapshot {
         "%.1f MPH (%.1f KPH) [%s] | HP %d/%d | W%d | %02d:%02d",
         static_cast<int>(protagonist.size()), protagonist.data(),
         static_cast<int>(region.size()), region.data(),
-        static_cast<double>(snap.pos_x), static_cast<double>(snap.pos_y),
-        static_cast<double>(snap.pos_z),
+        static_cast<double>(pos_x), static_cast<double>(pos_y),
+        static_cast<double>(pos_z),
         static_cast<double>(hdg_deg),
         static_cast<int>(compass.size()), compass.data(),
         static_cast<double>(mph), static_cast<double>(kph),
         snap.in_vehicle ? "VEH" : "FOOT",
         snap.health, snap.max_health,
         snap.wanted_level,
-        snap.clock_hours, snap.clock_minutes);
+        hours, minutes);
 
     if (written <= 0)
         return {};
@@ -286,14 +310,21 @@ struct TelemetrySnapshot {
 {
     const std::string_view protagonist = protagonist_name_from_hash(snap.protagonist_hash);
     const std::string_view region = classify_leonida_region(snap.pos_x, snap.pos_y);
-    const float hdg_deg = radians_to_degrees_360(snap.heading_rad);
-    const float bearing_deg = heading_rad_to_compass_bearing_deg(snap.heading_rad);
+    const float pos_x = sanitize_finite(snap.pos_x);
+    const float pos_y = sanitize_finite(snap.pos_y);
+    const float pos_z = sanitize_finite(snap.pos_z);
+    const float heading_rad = sanitize_finite(snap.heading_rad);
+    const float hdg_deg = radians_to_degrees_360(heading_rad);
+    const float bearing_deg = heading_rad_to_compass_bearing_deg(heading_rad);
     const std::string_view compass = compass_label_from_degrees(hdg_deg);
 
     const float vel_mag_mps = velocity_magnitude_3d(snap.vel_x, snap.vel_y, snap.vel_z);
-    const float primary_mps = snap.in_vehicle ? snap.vehicle_speed_mps : vel_mag_mps;
+    const float primary_mps =
+        snap.in_vehicle ? sanitize_non_negative_speed(snap.vehicle_speed_mps) : vel_mag_mps;
     const float mph = speed_mps_to_mph(primary_mps);
     const float kph = speed_mps_to_kph(primary_mps);
+    const int32_t hours = clamp_clock_value(snap.clock_hours, 23);
+    const int32_t minutes = clamp_clock_value(snap.clock_minutes, 59);
 
     std::array<char, 512> buf{};
     const int written = std::snprintf(
@@ -308,18 +339,18 @@ struct TelemetrySnapshot {
         static_cast<int>(protagonist.size()), protagonist.data(),
         snap.protagonist_hash,
         static_cast<int>(region.size()), region.data(),
-        static_cast<double>(snap.pos_x), static_cast<double>(snap.pos_y),
-        static_cast<double>(snap.pos_z),
+        static_cast<double>(pos_x), static_cast<double>(pos_y),
+        static_cast<double>(pos_z),
         static_cast<double>(hdg_deg),
         static_cast<int>(compass.size()), compass.data(),
         static_cast<double>(bearing_deg),
-        static_cast<double>(snap.heading_rad),
+        static_cast<double>(heading_rad),
         static_cast<double>(mph), static_cast<double>(kph),
         snap.in_vehicle ? "Vehicle" : "On Foot",
         static_cast<double>(vel_mag_mps),
         snap.health, snap.max_health,
         snap.wanted_level,
-        snap.clock_hours, snap.clock_minutes);
+        hours, minutes);
 
     if (written <= 0)
         return {};

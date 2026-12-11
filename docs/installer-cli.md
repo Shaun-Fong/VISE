@@ -57,7 +57,7 @@ vise-manage install --target <runner_dir> [--bundle <dir_or_zip_or_tar.gz>] [--p
 - `--bundle`: Accepts a release `.zip`, Linux `.tar.gz`, or extracted bundle directory (automatically strips single top-level archive directories). If omitted, auto-discovers a local build or bundle under `build*/dist/`.
 - `--platform`: Defaults to `auto` (inferred from target runner files, bundle contents, then host OS).
 - `--dry-run`: Prints planned actions (`CREATE`, `UPDATE`, `KEEP`, `UNCHANGED`) without writing to disk.
-- `--force-config`: Overwrites an existing `vise.ini` while keeping `enable_overlay = false`.
+- `--force-config`: Overwrites an existing `vise.ini` while keeping `enable_overlay = false`. A `vise.ini` that differs from the new one is first copied to `vise.ini.bak-<YYYYmmdd-HHMMSS>`, and the install summary prints its path (`vise_ini_backup` in `--json`).
 - On Windows, if an unknown pre-existing `xinput1_4.dll` is detected on a fresh install, it is safely backed up to `xinput1_4.dll.pre-vise.bak`.
 
 ### 2. `doctor` — Comprehensive Runner Diagnostics
@@ -183,8 +183,8 @@ JSON schemas emitted:
 - `vise.doctor.v1` — overall `status` (`healthy` | `warnings` | `unhealthy`), `summary`, `runtime_binaries`, `config`, `profiles`, `plugins`, `scripts`, `log`, and `checks`.
 - `vise.plugins.v1` — plugin inventory with `state`, `format`, `valid_binary`, and `exports_vise_plugin_init`.
 - `vise.scripts.v1` — script inventory with `state`, `size_bytes`, and `over_size_limit`.
-- `vise.install.v1` — planned or applied install actions and `dry_run` flag.
-- `vise.lookup.v1` — offline dataset search matches (`results`, `total_matches`, `returned`, `datasets_loaded`).
+- `vise.install.v1` — planned or applied install actions, `dry_run` flag and `vise_ini_backup` (path or `null`).
+- `vise.lookup.v1` — offline dataset search matches (`results`, `total_matches`, `returned`, `datasets_loaded`) and, when nothing matched, close native names in `suggestions`.
 - `vise.luau-validator.v1` — Luau static validation `passed`, `summary`, `files`, and `diagnostics`.
 
 ---

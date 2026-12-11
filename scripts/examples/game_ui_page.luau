@@ -70,3 +70,9 @@ vise.on_tick(function(dt)
         close_page()
     end
 end)
+
+vise.on_unload(function(reason: string)
+    if reason ~= "shutdown" then
+        close_page()
+    end
+end)

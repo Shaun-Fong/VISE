@@ -20,6 +20,7 @@ an unregistered object and no draw.
 | `phone.feed_post` | NOT_SUPPORTED | social app `0x09D28E26` / post `0x94B462FC` list |
 | `phone.wallpaper_set` | implemented | Home object `+0x50` write and field notify; repeated at each open. |
 | `phone.picture_set` | NOT_SUPPORTED | the same app-object picture fields |
+| `phone.is_open` / `screen_rect` / `set_screen_rect` | implemented | Lock-free phone open state and normalized (`0..1`) phone screen rect calibration for custom apps and live canvases. |
 
 Icons and wallpaper pictures are ready on the native side once the object layer exists: `picture_load`
 returns an asset id and the asset override/gate above answers it. The Lua names, argument checks and
@@ -132,3 +133,23 @@ the phone's own fill window**.
   object rather than fault, so the class and bounds checks above are the real safety line. The home
   object is old and stable across openings per the handbook, but a collection could move the list
   storage; that is why every step re-reads it. Do not hold a pointer from one tick to the next.
+
+### Custom Phone App UI & Live RGBA8 Canvas API
+
+Mods can render either native-styled phone app pages or full-rate custom pixel framebuffers (60-144 FPS) directly inside GTA VI's phone screen region using the overlay bridge and `scripts/lib/phone_app.luau`:
+
+- **Phone geometry & open state (`vise.gameui.phone`):**
+  - `vise.gameui.phone.is_open()` returns `true` while the phone home object is registered (lock-free, safe from both `vise.on_tick` and `vise.ui.on_hud`).
+  - `vise.gameui.phone.screen_rect()` returns the normalized `(x, y, w, h)` phone screen rectangle in `0..1` coordinates (defaults to `0.775, 0.445, 0.175, 0.485` for 16:9).
+  - `vise.gameui.phone.set_screen_rect(x, y, w, h)` recalibrates the phone rect for ultrawide or custom aspect ratios.
+- **Overlay primitives & live streaming textures (`vise.ui` and `vise_core_get_ui_bridge`):**
+  - `vise.ui.viewport_size()` returns the active swap-chain dimensions `(w, h)` in pixels.
+  - `vise.ui.push_clip_rect(x, y, w, h)` / `vise.ui.pop_clip_rect()` clip app widgets cleanly to the phone screen bezel (auto-balanced on callback exit or error).
+  - `vise.ui.draw_rect_outline(x, y, w, h, r, g, b, a, rounding?, thickness?)` draws crisp borders and selection rings.
+  - `vise.ui.canvas_create(width, height)` allocates a live RGBA8 streaming texture (1..1024 per axis, up to 16 active canvases; auto-destroyed on script reload/unload).
+  - `vise.ui.canvas_update(id, buf, stride?)` copies RGBA8 pixels from a Luau `buffer` into the canvas staging buffer; the DX12 overlay flushes dirty canvases via persistently-mapped per-frame-slot `UPLOAD` ring buffers with zero per-frame allocations or GPU stalls.
+  - `vise.ui.canvas_draw(id, x, y, w, h, r?, g?, b?, a?)` renders the live texture inside an active UI callback; `vise.ui.canvas_destroy(id)` frees it immediately.
+  - Native C++ `.asi` plugins can access the exact same bridge via `vise_core_get_ui_bridge(&bridge, sizeof(bridge))` (defined in `core/include/vise/core_runtime.h`).
+- **Luau Toolkit & Example:**
+  - `local PhoneApp = require("phone_app")` (`scripts/lib/phone_app.luau`) provides `PhoneApp.screen_pixels()`, `PhoneApp.create_app(...)` (status bar, header, scrollable action/toggle/choice/uninstall rows, keyboard & gamepad navigation), and `PhoneApp.create_canvas(w, h)`.
+  - See `scripts/examples/phone_app_arcade.luau` for a complete showcase combining a native-styled phone app launcher, in-app uninstall toggle, and a live 128x192 RGBA8 canvas mini-game clipped to the phone screen.

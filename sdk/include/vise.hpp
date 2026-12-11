@@ -6,6 +6,7 @@
 #include "vise.h"
 
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
@@ -16,7 +17,8 @@ struct NativeHandle {
     uint64_t lo = 0;
     uint64_t hi = 0;
 
-    bool valid() const noexcept { return lo != 0 || hi != 0; }
+    [[nodiscard]] constexpr bool valid() const noexcept { return lo != 0 || hi != 0; }
+    [[nodiscard]] constexpr bool operator==(const NativeHandle &) const noexcept = default;
 };
 
 struct Vec3 {
@@ -26,14 +28,17 @@ struct Vec3 {
 };
 
 struct NativeCall {
+    static_assert(VISE_NATIVE_MAX_ARGS >= 2u, "VISE_NATIVE_MAX_ARGS must fit 2-slot values");
+    static_assert(VISE_NATIVE_MAX_RETURNS >= 2u, "VISE_NATIVE_MAX_RETURNS must fit 2-slot values");
+
     vise_native_ctx_v1 ctx{sizeof(vise_native_ctx_v1), 0u, 0u, 0u, {}, {}};
 
-    void reset() noexcept
+    constexpr void reset() noexcept
     {
         ctx = vise_native_ctx_v1{sizeof(vise_native_ctx_v1), 0u, 0u, 0u, {}, {}};
     }
 
-    bool push_u64(uint64_t value) noexcept
+    constexpr bool push_u64(uint64_t value) noexcept
     {
         if (ctx.arg_count >= VISE_NATIVE_MAX_ARGS)
             return false;
@@ -41,78 +46,98 @@ struct NativeCall {
         return true;
     }
 
-    bool push_i64(int64_t value) noexcept { return push_u64(static_cast<uint64_t>(value)); }
+    constexpr bool push_i64(int64_t value) noexcept
+    {
+        return push_u64(static_cast<uint64_t>(value));
+    }
 
-    bool push_u32(uint32_t value) noexcept { return push_u64(static_cast<uint64_t>(value)); }
+    constexpr bool push_u32(uint32_t value) noexcept
+    {
+        return push_u64(static_cast<uint64_t>(value));
+    }
 
-    bool push_i32(int32_t value) noexcept
+    constexpr bool push_i32(int32_t value) noexcept
     {
         return push_u64(static_cast<uint64_t>(static_cast<uint32_t>(value)));
     }
 
-    bool push_bool(bool value) noexcept { return push_u64(value ? 1u : 0u); }
+    constexpr bool push_bool(bool value) noexcept { return push_u64(value ? 1u : 0u); }
 
-    bool push_f32(float value) noexcept
+    constexpr bool push_f32(float value) noexcept
     {
         return push_u64(static_cast<uint64_t>(std::bit_cast<uint32_t>(value)));
     }
 
-    bool push_handle(NativeHandle handle) noexcept
+    constexpr bool push_handle(NativeHandle handle) noexcept
     {
-        if (ctx.arg_count + 2u > VISE_NATIVE_MAX_ARGS)
+        if (ctx.arg_count > VISE_NATIVE_MAX_ARGS - 2u)
             return false;
         ctx.args[ctx.arg_count++] = handle.lo;
         ctx.args[ctx.arg_count++] = handle.hi;
         return true;
     }
 
-    bool push_vec3(Vec3 v) noexcept
+    constexpr bool push_vec3(Vec3 v) noexcept
     {
-        if (ctx.arg_count + 2u > VISE_NATIVE_MAX_ARGS)
+        if (ctx.arg_count > VISE_NATIVE_MAX_ARGS - 2u)
             return false;
-        uint64_t lo = 0u;
-        uint64_t hi = 0u;
         const uint32_t bx = std::bit_cast<uint32_t>(v.x);
         const uint32_t by = std::bit_cast<uint32_t>(v.y);
         const uint32_t bz = std::bit_cast<uint32_t>(v.z);
-        lo = static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u);
-        hi = static_cast<uint64_t>(bz);
+        const uint64_t lo = static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u);
+        const uint64_t hi = static_cast<uint64_t>(bz);
         ctx.args[ctx.arg_count++] = lo;
         ctx.args[ctx.arg_count++] = hi;
         return true;
     }
 
-    uint64_t return_u64(uint32_t index = 0u) const noexcept
+    [[nodiscard]] constexpr uint64_t return_u64(uint32_t index = 0u) const noexcept
     {
         return (index < ctx.return_count && index < VISE_NATIVE_MAX_RETURNS) ? ctx.returns[index]
                                                                               : 0u;
     }
 
-    int32_t return_i32(uint32_t index = 0u) const noexcept
+    [[nodiscard]] constexpr int64_t return_i64(uint32_t index = 0u) const noexcept
     {
-        return static_cast<int32_t>(static_cast<uint32_t>(return_u64(index)));
+        return static_cast<int64_t>(return_u64(index));
     }
 
-    bool return_bool(uint32_t index = 0u) const noexcept
+    [[nodiscard]] constexpr uint32_t return_u32(uint32_t index = 0u) const noexcept
     {
-        return static_cast<uint32_t>(return_u64(index)) != 0u;
+        return static_cast<uint32_t>(return_u64(index));
     }
 
-    float return_f32(uint32_t index = 0u) const noexcept
+    [[nodiscard]] constexpr int32_t return_i32(uint32_t index = 0u) const noexcept
     {
-        return std::bit_cast<float>(static_cast<uint32_t>(return_u64(index)));
+        return static_cast<int32_t>(return_u32(index));
     }
 
-    NativeHandle return_handle(uint32_t index = 0u) const noexcept
+    [[nodiscard]] constexpr bool return_bool(uint32_t index = 0u) const noexcept
     {
-        if (index + 1u >= ctx.return_count || index + 1u >= VISE_NATIVE_MAX_RETURNS)
+        return return_u32(index) != 0u;
+    }
+
+    [[nodiscard]] constexpr float return_f32(uint32_t index = 0u) const noexcept
+    {
+        return std::bit_cast<float>(return_u32(index));
+    }
+
+    [[nodiscard]] constexpr NativeHandle return_handle(uint32_t index = 0u) const noexcept
+    {
+        const uint32_t limit = (ctx.return_count < VISE_NATIVE_MAX_RETURNS)
+                                   ? ctx.return_count
+                                   : VISE_NATIVE_MAX_RETURNS;
+        if (limit < 2u || index > limit - 2u)
             return {};
         return {ctx.returns[index], ctx.returns[index + 1u]};
     }
 
-    Vec3 return_vec3(uint32_t index = 0u) const noexcept
+    [[nodiscard]] constexpr Vec3 return_vec3(uint32_t index = 0u) const noexcept
     {
-        if (index + 1u >= ctx.return_count || index + 1u >= VISE_NATIVE_MAX_RETURNS)
+        const uint32_t limit = (ctx.return_count < VISE_NATIVE_MAX_RETURNS)
+                                   ? ctx.return_count
+                                   : VISE_NATIVE_MAX_RETURNS;
+        if (limit < 2u || index > limit - 2u)
             return {};
         const uint64_t lo = ctx.returns[index];
         const uint64_t hi = ctx.returns[index + 1u];
@@ -124,20 +149,20 @@ struct NativeCall {
     }
 };
 
-inline vise_str_view_t view(std::string_view s) noexcept
+[[nodiscard]] inline constexpr vise_str_view_t view(std::string_view s) noexcept
 {
     return {s.data(), s.size()};
 }
 
-inline std::string_view view(vise_str_view_t s) noexcept
+[[nodiscard]] inline constexpr std::string_view view(vise_str_view_t s) noexcept
 {
-    return {s.data, s.len};
+    return s.data != nullptr ? std::string_view{s.data, s.len} : std::string_view{};
 }
 
-inline vise_status_t fill_info(vise_plugin_info_v1 *info,
-                               std::string_view name,
-                               std::string_view version,
-                               std::string_view author) noexcept
+inline constexpr vise_status_t fill_info(vise_plugin_info_v1 *info,
+                                         std::string_view name,
+                                         std::string_view version,
+                                         std::string_view author) noexcept
 {
     if (!info)
         return VISE_ERR_INVALID_ARG;
@@ -153,15 +178,16 @@ inline vise_status_t fill_info(vise_plugin_info_v1 *info,
 
 class Host {
 public:
-    explicit Host(const vise_host_api_v1 *api) noexcept : api_(api) {}
+    constexpr Host() noexcept = default;
+    explicit constexpr Host(const vise_host_api_v1 *api) noexcept : api_(api) {}
 
-    explicit operator bool() const noexcept { return api_ != nullptr; }
+    [[nodiscard]] explicit constexpr operator bool() const noexcept { return api_ != nullptr; }
 
-    const vise_host_api_v1 *get() const noexcept { return api_; }
+    [[nodiscard]] constexpr const vise_host_api_v1 *get() const noexcept { return api_; }
 
     /* Major must match, host minor must be >= this header, size must cover
      * the vtable this plugin was compiled against. */
-    vise_status_t check() const noexcept
+    [[nodiscard]] vise_status_t check() const noexcept
     {
         if (!api_)
             return VISE_ERR_INVALID_ARG;
@@ -170,7 +196,7 @@ public:
 
     void log(vise_log_level_t level, std::string_view message) const noexcept
     {
-        if (!api_ || !api_->log)
+        if (!has_slot(offsetof(vise_host_api_v1, log), sizeof(api_->log)) || !api_->log)
             return;
         api_->log(api_->ctx, level, view(message));
     }
@@ -178,26 +204,32 @@ public:
     vise_status_t register_tick(vise_tick_fn fn, void *user,
                                 vise_handle_t *out_handle) const noexcept
     {
-        if (!api_ || !api_->register_tick)
+        if (!has_slot(offsetof(vise_host_api_v1, register_tick), sizeof(api_->register_tick)) ||
+            !api_->register_tick)
             return VISE_ERR_NOT_SUPPORTED;
         return api_->register_tick(api_->ctx, fn, user, out_handle);
     }
 
     vise_status_t unregister_tick(vise_handle_t handle) const noexcept
     {
-        if (!api_ || !api_->unregister_tick)
+        if (!has_slot(offsetof(vise_host_api_v1, unregister_tick), sizeof(api_->unregister_tick)) ||
+            !api_->unregister_tick)
             return VISE_ERR_NOT_SUPPORTED;
         return api_->unregister_tick(api_->ctx, handle);
     }
 
     vise_status_t query_capability(std::string_view name, int32_t *out_present) const noexcept
     {
-        if (!api_ || !api_->query_capability)
+        if (!has_slot(offsetof(vise_host_api_v1, query_capability),
+                      sizeof(api_->query_capability)) ||
+            !api_->query_capability)
             return VISE_ERR_NOT_SUPPORTED;
+        if (!out_present)
+            return VISE_ERR_INVALID_ARG;
         return api_->query_capability(api_->ctx, view(name), out_present);
     }
 
-    bool has_capability(std::string_view name) const noexcept
+    [[nodiscard]] bool has_capability(std::string_view name) const noexcept
     {
         int32_t present = 0;
         return query_capability(name, &present) == VISE_OK && present != 0;
@@ -206,24 +238,29 @@ public:
     vise_status_t register_ui(std::string_view tab_name, vise_ui_fn fn, void *user,
                               vise_handle_t *out_handle) const noexcept
     {
-        if (!api_ || !api_->register_ui)
+        if (!has_slot(offsetof(vise_host_api_v1, register_ui), sizeof(api_->register_ui)) ||
+            !api_->register_ui)
             return VISE_ERR_NOT_SUPPORTED;
         return api_->register_ui(api_->ctx, view(tab_name), fn, user, out_handle);
     }
 
     vise_status_t unregister_ui(vise_handle_t handle) const noexcept
     {
-        if (!api_ || !api_->unregister_ui)
+        if (!has_slot(offsetof(vise_host_api_v1, unregister_ui), sizeof(api_->unregister_ui)) ||
+            !api_->unregister_ui)
             return VISE_ERR_NOT_SUPPORTED;
         return api_->unregister_ui(api_->ctx, handle);
     }
 
-    bool has_natives() const noexcept { return has_capability("natives"); }
+    [[nodiscard]] bool has_natives() const noexcept { return has_capability("natives"); }
 
     vise_status_t invoke_native(uint64_t native_hash, vise_native_ctx_v1 *call_ctx) const noexcept
     {
-        if (!api_ || !api_->invoke_native)
+        if (!has_slot(offsetof(vise_host_api_v1, invoke_native), sizeof(api_->invoke_native)) ||
+            !api_->invoke_native)
             return VISE_ERR_NOT_SUPPORTED;
+        if (!call_ctx)
+            return VISE_ERR_INVALID_ARG;
         return api_->invoke_native(api_->ctx, native_hash, call_ctx);
     }
 
@@ -235,8 +272,12 @@ public:
     vise_status_t invoke_interface(uint32_t type_id, uint32_t method_slot,
                                    vise_native_ctx_v1 *call_ctx) const noexcept
     {
-        if (!api_ || !api_->invoke_interface)
+        if (!has_slot(offsetof(vise_host_api_v1, invoke_interface),
+                      sizeof(api_->invoke_interface)) ||
+            !api_->invoke_interface)
             return VISE_ERR_NOT_SUPPORTED;
+        if (!call_ctx)
+            return VISE_ERR_INVALID_ARG;
         return api_->invoke_interface(api_->ctx, type_id, method_slot, call_ctx);
     }
 
@@ -248,13 +289,22 @@ public:
 
     vise_status_t resolve_native_name(std::string_view name, uint64_t *out_hash) const noexcept
     {
-        if (!api_ || !api_->resolve_native_name)
+        if (!has_slot(offsetof(vise_host_api_v1, resolve_native_name),
+                      sizeof(api_->resolve_native_name)) ||
+            !api_->resolve_native_name)
             return VISE_ERR_NOT_SUPPORTED;
+        if (!out_hash)
+            return VISE_ERR_INVALID_ARG;
         return api_->resolve_native_name(api_->ctx, view(name), out_hash);
     }
 
 private:
-    const vise_host_api_v1 *api_;
+    [[nodiscard]] bool has_slot(std::size_t offset, std::size_t slot_size) const noexcept
+    {
+        return api_ != nullptr && api_->size >= offset + slot_size;
+    }
+
+    const vise_host_api_v1 *api_ = nullptr;
 };
 
 } /* namespace vise */

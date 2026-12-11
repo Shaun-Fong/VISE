@@ -13,6 +13,7 @@ namespace vise::offline {
 
 enum class PluginLoadError {
     none,
+    source_busy,
     module_load_failed,
     missing_required_export,
     incompatible_abi,
@@ -28,6 +29,7 @@ struct PluginLoadDiagnostic {
     unsigned long os_error = 0;
     Core::StartDiagnostic start{};
     std::string message;
+    bool plain = false;
 };
 
 inline std::string plugin_display_name(const std::filesystem::path& path)
@@ -98,12 +100,13 @@ inline std::string format_start_diagnostic(std::string_view plugin_name,
            vise_status_name(diagnostic.status) + ")";
 }
 
-inline PluginLoadDiagnostic make_load_error(const OfflineModule& module)
+inline PluginLoadDiagnostic make_load_error(const OfflineModule& module,
+                                             const std::filesystem::path& source = {})
 {
     PluginLoadDiagnostic result{};
     result.error = PluginLoadError::module_load_failed;
     result.status = VISE_ERR_UNAVAILABLE;
-    result.plugin_name = plugin_display_name(module.path());
+    result.plugin_name = plugin_display_name(source.empty() ? module.path() : source);
     result.os_error = module.load_error_code();
 #ifdef _WIN32
     result.message = "failed to load plugin module '" + result.plugin_name +
@@ -124,12 +127,13 @@ inline PluginLoadDiagnostic make_load_error(const OfflineModule& module)
 }
 
 inline PluginLoadDiagnostic make_missing_export_error(const OfflineModule& module,
-                                                      std::string_view export_name)
+                                                      std::string_view export_name,
+                                                      const std::filesystem::path& source = {})
 {
     PluginLoadDiagnostic result{};
     result.error = PluginLoadError::missing_required_export;
     result.status = VISE_ERR_NOT_FOUND;
-    result.plugin_name = plugin_display_name(module.path());
+    result.plugin_name = plugin_display_name(source.empty() ? module.path() : source);
     result.missing_export = std::string(export_name);
     if (export_name == "vise_plugin_init") {
         result.message = "plugin '" + result.plugin_name +
@@ -142,11 +146,12 @@ inline PluginLoadDiagnostic make_missing_export_error(const OfflineModule& modul
 }
 
 inline PluginLoadDiagnostic make_start_error(const OfflineModule& module,
-                                             const Core::StartDiagnostic& diagnostic)
+                                             const Core::StartDiagnostic& diagnostic,
+                                             const std::filesystem::path& source = {})
 {
     PluginLoadDiagnostic result{};
     result.status = diagnostic.status;
-    result.plugin_name = plugin_display_name(module.path());
+    result.plugin_name = plugin_display_name(source.empty() ? module.path() : source);
     result.start = diagnostic;
 
     switch (diagnostic.failure) {
@@ -176,21 +181,22 @@ inline PluginLoadDiagnostic make_start_error(const OfflineModule& module,
     return result;
 }
 
-inline PluginLoadDiagnostic start_offline_plugin(const OfflineModule& module, Core::Plugin& session)
+inline PluginLoadDiagnostic start_offline_plugin(const OfflineModule& module, Core::Plugin& session,
+                                                  const std::filesystem::path& source = {})
 {
     if (!module.loaded())
-        return make_load_error(module);
+        return make_load_error(module, source);
 
     const auto init = module.symbol<vise_plugin_entry_fn>("vise_plugin_init");
     if (!init)
-        return make_missing_export_error(module, "vise_plugin_init");
+        return make_missing_export_error(module, "vise_plugin_init", source);
 
     const auto shutdown = module.symbol<vise_plugin_shutdown_fn>("vise_plugin_shutdown");
     if (session.start(init, shutdown) != VISE_OK)
-        return make_start_error(module, session.start_diagnostic());
+        return make_start_error(module, session.start_diagnostic(), source);
 
     PluginLoadDiagnostic result{};
-    result.plugin_name = plugin_display_name(module.path());
+    result.plugin_name = plugin_display_name(source.empty() ? module.path() : source);
     result.start = session.start_diagnostic();
     return result;
 }

@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   windows-x64:
     runs-on: windows-2022
@@ -17,13 +21,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Configure
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_ADAPTERS=ON -DVISE_BUILD_LUAU_TESTS=ON -DVISE_BUILD_LUAU_PLUGIN=ON -DVISE_BUILD_MENU_PLUGIN=ON -DVISE_BUILD_VFS_PLUGIN=ON -DVISE_BUILD_MNK_PLUGIN=ON
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_ADAPTERS=ON -DVISE_BUILD_LUAU_TESTS=ON -DVISE_BUILD_LUAU_PLUGIN=ON -DVISE_BUILD_MENU_PLUGIN=ON -DVISE_BUILD_VFS_PLUGIN=ON -DVISE_BUILD_MNK_PLUGIN=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build
         run: cmake --build build --config Release --parallel 4
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
       - name: Package and verify Windows release archives
+        shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $tag = $env:GITHUB_REF_NAME
           $version = if ($tag -match '^v(.+)$') { $Matches[1] } else { $tag }
 
@@ -122,24 +128,35 @@ jobs:
         with:
           persist-credentials: false
       - name: Configure
+        shell: bash
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_ADAPTERS=ON -DVISE_BUILD_LUAU_PLUGIN=ON -DVISE_BUILD_LUAU_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build
+        shell: bash
         run: cmake --build build --parallel 4
       - name: Verify ELF64 shared objects
+        shell: bash
         run: |
           set -euo pipefail
           test -f build/adapters/linux_preload/libvise_core.so
           file build/adapters/linux_preload/libvise_core.so | grep -q "ELF 64-bit LSB shared object, x86-64"
           nm -D --defined-only build/adapters/linux_preload/libvise_core.so | grep -qw vise_core_bootstrap_utf8
+          nm -D --defined-only build/adapters/linux_preload/libvise_core.so | grep -qw vise_core_bootstrap
           nm -D --defined-only build/adapters/linux_preload/libvise_core.so | grep -qw vise_core_shutdown
+          nm -D --defined-only build/adapters/linux_preload/libvise_core.so | grep -qw vise_core_get_status
 
           test -f build/plugins/luau/libvise-luau.so
           file build/plugins/luau/libvise-luau.so | grep -q "ELF 64-bit LSB shared object, x86-64"
           nm -D --defined-only build/plugins/luau/libvise-luau.so | grep -qw vise_plugin_init
+          nm -D --defined-only build/plugins/luau/libvise-luau.so | grep -qw vise_plugin_shutdown
+          nm -D --defined-only build/plugins/luau/libvise-luau.so | grep -qw vise_luau_queue_source
           nm -D --defined-only build/plugins/luau/libvise-luau.so | grep -qw vise_luau_watch_directory
+          nm -D --defined-only build/plugins/luau/libvise-luau.so | grep -qw vise_luau_set_ui_bridge
+          nm -D --defined-only build/plugins/luau/libvise-luau.so | grep -qw vise_luau_dispatch_ui
       - name: Test
+        shell: bash
         run: ctest --test-dir build --output-on-failure --no-tests=error
       - name: Verify Python tooling and Luau scripts
+        shell: bash
         run: |
           set -euo pipefail
           python3 scripts/sync-vi-natives.py --check
@@ -147,9 +164,22 @@ jobs:
           python3 scripts/test-vise-manage.py
           python3 scripts/test-validate-luau.py
           python3 scripts/validate-luau-scripts.py scripts/ --strict --check
+          python3 scripts/check-repo-integrity.py
+          python3 scripts/test-repo-integrity.py
+          python3 scripts/generate-ragetools-prs.py --check
+          python3 scripts/test-generate-ragetools-prs.py
+          python3 scripts/promote-discovered-natives.py --check
+          python3 scripts/test-profile-diff.py
+          python3 scripts/test-luau-stubs.py
+          python3 scripts/sync-luau-stubs.py --check
+          python3 scripts/build-docs-site.py --check
+          node --check site/app.js
+          bash -n scripts/package-linux-bundle.sh scripts/create-vise-mod.sh scripts/vise-manage.sh
       - name: Package and verify Linux runner bundle
+        shell: bash
         run: |
           set -euo pipefail
+          shopt -s nullglob
           version="${GITHUB_REF_NAME#v}"
           ./scripts/package-linux-bundle.sh --build-dir build --out-dir build/release-assets --version "$version"
           archive="build/release-assets/VISE-Linux-Runner-Bundle-${version}-linux-x64.tar.gz"
@@ -165,10 +195,16 @@ jobs:
           test -f "$bundle_root/plugins/.disabled/hello.so"
           test -f "$bundle_root/profiles/1.0.2.1.json"
           test -f "$bundle_root/profiles/natives.1.0.2.1.json"
+          test -f "$bundle_root/scripts/lib/vise_helpers.luau"
+          test -f "$bundle_root/vise.ini"
           test -f "$bundle_root/tools/vise-manage.py"
           test -f "$bundle_root/tools/vise-manage.sh"
           test -f "$bundle_root/tools/vise-manage.ps1"
+          test -f "$bundle_root/README.md"
+          test -f "$bundle_root/LICENSE"
           test -f "$bundle_root/SHA256SUMS.txt"
+          example_scripts=("$bundle_root/scripts/examples/"*.luau)
+          test "${#example_scripts[@]}" -gt 0
           (cd "$bundle_root" && sha256sum -c SHA256SUMS.txt)
       - name: Upload Linux release assets
         uses: actions/upload-artifact@v4
@@ -198,6 +234,7 @@ jobs:
           name: linux-x64-release-assets
           path: dist
       - name: Generate combined SHA256SUMS.txt
+        shell: bash
         run: |
           set -euo pipefail
           (
@@ -212,6 +249,7 @@ jobs:
           )
           cat dist/SHA256SUMS.txt
       - name: Publish GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}

@@ -893,6 +893,38 @@ void draw_toast(ImDrawList* dl, float screen_w, float screen_h,
 
 } // namespace
 
+MenuLayout compute_menu_layout(const MenuSettings& settings, float screen_w, float screen_h,
+                               bool show_filter) noexcept {
+    constexpr float kReferenceHeight = 1080.0f;
+    const float ref_h = std::min(screen_h, kReferenceHeight);
+    const float ui_scale = sanitize_ui_scale(settings.ui_scale);
+    const float s = ui_scale * std::max(1.0f, screen_h / kReferenceHeight);
+
+    const float safe_width = std::isfinite(settings.width) ? settings.width : 0.225f;
+    const float safe_pos_x = std::isfinite(settings.pos_x) ? settings.pos_x : 0.024f;
+    const float safe_pos_y = std::isfinite(settings.pos_y) ? settings.pos_y : 0.036f;
+
+    MenuLayout l{};
+    l.scale = s;
+    l.text_scale = s * sanitize_font_scale(settings.font_scale);
+    l.menu_w = snap_px(std::clamp(safe_width * screen_w * ui_scale,
+                                  280.0f * s,
+                                  std::max(280.0f * s, std::min(480.0f * s, screen_w - 16.0f))));
+    l.menu_x = snap_px(std::clamp(safe_pos_x * screen_w, 8.0f,
+                                  std::max(8.0f, screen_w - l.menu_w - 8.0f)));
+    l.menu_y = snap_px(std::clamp(safe_pos_y * screen_h, 8.0f,
+                                  std::max(8.0f, screen_h - 220.0f)));
+    l.pad_x = snap_px(12.0f * s);
+    l.header_h = snap_px(std::clamp(0.095f * ref_h, 72.0f, 108.0f) * s);
+    l.sub_h = snap_px(std::clamp(0.034f * ref_h, 26.0f, 38.0f) * s);
+    l.filter_h = show_filter ? snap_px(std::clamp(0.030f * ref_h, 24.0f, 34.0f) * s) : 0.0f;
+    l.row_h = snap_px(std::clamp(0.035f * ref_h, 27.0f, 40.0f) * s);
+    l.footer_h = snap_px(std::clamp(0.030f * ref_h, 22.0f, 34.0f) * s);
+    l.body_ref = std::clamp(0.0225f * ref_h, 15.0f, 19.0f);
+    l.body_size = l.body_ref * l.text_scale;
+    return l;
+}
+
 MenuUi::MenuUi() = default;
 
 void MenuUi::set_feedback_callback(std::function<void(MenuSoundEvent)> cb) {
@@ -976,27 +1008,19 @@ MenuPanelBounds MenuUi::menu_panel_bounds(float screen_w, float screen_h) const 
         return last_menu_bounds_;
     }
 
-    const float safe_width = std::isfinite(settings_.width) ? settings_.width : 0.225f;
-    const float safe_pos_x = std::isfinite(settings_.pos_x) ? settings_.pos_x : 0.024f;
-    const float safe_pos_y = std::isfinite(settings_.pos_y) ? settings_.pos_y : 0.036f;
-    const float ui_scale = sanitize_ui_scale(settings_.ui_scale);
-
-    const float menu_w = snap_px(std::clamp(safe_width * screen_w * ui_scale,
-                                            280.0f * ui_scale,
-                                            std::max(280.0f * ui_scale, std::min(480.0f * ui_scale, screen_w - 16.0f))));
-    const float menu_x = snap_px(std::clamp(safe_pos_x * screen_w, 8.0f,
-                                            std::max(8.0f, screen_w - menu_w - 8.0f)));
-    const float menu_y = snap_px(std::clamp(safe_pos_y * screen_h, 8.0f,
-                                            std::max(8.0f, screen_h - 220.0f)));
-
-    const float header_h = snap_px(std::clamp(0.095f * screen_h, 72.0f, 108.0f) * ui_scale);
-    const float sub_h = snap_px(std::clamp(0.034f * screen_h, 26.0f, 38.0f) * ui_scale);
     const bool show_filter = text_input_active_ || is_page_searchable() || filter_active_ || !filter_text_.empty();
-    const float filter_h = show_filter ? snap_px(std::clamp(0.030f * screen_h, 24.0f, 34.0f) * ui_scale) : 0.0f;
-    const float row_h = snap_px(std::clamp(0.035f * screen_h, 27.0f, 40.0f) * ui_scale);
-    const float footer_h = snap_px(std::clamp(0.030f * screen_h, 22.0f, 34.0f) * ui_scale);
+    const MenuLayout layout = compute_menu_layout(settings_, screen_w, screen_h, show_filter);
+    const float ui_scale = layout.scale;
+    const float menu_w = layout.menu_w;
+    const float menu_x = layout.menu_x;
+    const float menu_y = layout.menu_y;
+    const float header_h = layout.header_h;
+    const float sub_h = layout.sub_h;
+    const float filter_h = layout.filter_h;
+    const float row_h = layout.row_h;
+    const float footer_h = layout.footer_h;
 
-    const float est_desc_h = snap_px(std::clamp(0.085f * screen_h, 58.0f, 96.0f) * ui_scale);
+    const float est_desc_h = snap_px(std::clamp(0.085f * std::min(screen_h, 1080.0f), 58.0f, 96.0f) * ui_scale);
     const float chrome_h = header_h + sub_h + filter_h + footer_h + snap_px(5.0f * ui_scale) + est_desc_h;
     // Never let the panel grow past the bottom of the screen: shrink the list viewport first,
     // so a large ui_scale still leaves the footer and description panel reachable.
@@ -1584,10 +1608,14 @@ void MenuUi::step_row_horizontal(int delta) {
             break;
         }
         case RowKind::FloatSlider: {
-            const float step = row.float_step > 0.0f ? row.float_step : 0.1f;
-            const float lo = std::min(row.float_min, row.float_max);
-            const float hi = std::max(row.float_min, row.float_max);
-            float next = std::clamp(row.float_val + static_cast<float>(delta) * step, lo, hi);
+            const float step = (std::isfinite(row.float_step) && row.float_step > 0.0f) ? row.float_step : 0.1f;
+            const float raw_min = std::isfinite(row.float_min) ? row.float_min : 0.0f;
+            const float raw_max = std::isfinite(row.float_max) ? row.float_max : 1.0f;
+            const float lo = std::min(raw_min, raw_max);
+            const float hi = std::max(raw_min, raw_max);
+            const float base_val = std::isfinite(row.float_val) ? row.float_val : lo;
+            const float candidate = base_val + static_cast<float>(delta) * step;
+            float next = std::isfinite(candidate) ? std::clamp(candidate, lo, hi) : lo;
             if (std::fabs(next) < 1e-6f) {
                 next = 0.0f;
             }
@@ -1809,25 +1837,17 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         }
     }
 
-    const float safe_width = std::isfinite(settings_.width) ? settings_.width : 0.225f;
-    const float safe_pos_x = std::isfinite(settings_.pos_x) ? settings_.pos_x : 0.024f;
-    const float safe_pos_y = std::isfinite(settings_.pos_y) ? settings_.pos_y : 0.036f;
-    const float ui_scale = sanitize_ui_scale(settings_.ui_scale);
+    // The HUD and toast size themselves from the surface; they take the user's scale as is.
+    const float hud_scale = sanitize_ui_scale(settings_.ui_scale);
     const float bg_opacity = sanitize_menu_opacity(settings_.menu_opacity);
 
-    const float menu_w = snap_px(std::clamp(safe_width * screen_w * ui_scale,
-                                            280.0f * ui_scale,
-                                            std::max(280.0f * ui_scale, std::min(480.0f * ui_scale, screen_w - 16.0f))));
-    const float menu_x = snap_px(std::clamp(safe_pos_x * screen_w, 8.0f,
-                                            std::max(8.0f, screen_w - menu_w - 8.0f)));
-    const float menu_y = snap_px(std::clamp(safe_pos_y * screen_h, 8.0f,
-                                            std::max(8.0f, screen_h - 220.0f)));
-
     // Speedometer & Telemetry HUD render independently of menu open state.
-    draw_speedometer(dl, screen_w, screen_h, f_bold, hud, pal, ui_scale, bg_opacity);
+    // The filter row does not move the panel, so the HUD can place itself before the page loads.
+    draw_speedometer(dl, screen_w, screen_h, f_bold, hud, pal, hud_scale, bg_opacity);
     if (settings_.show_telemetry_hud) {
+        const MenuLayout panel = compute_menu_layout(settings_, screen_w, screen_h, false);
         draw_telemetry_hud(dl, screen_w, screen_h, f_body, f_bold, hud, smoothed_fps_,
-                           open_, menu_x, menu_y, menu_w, pal, ui_scale, bg_opacity);
+                           open_, panel.menu_x, panel.menu_y, panel.menu_w, pal, hud_scale, bg_opacity);
     }
 
     if (open_) {
@@ -1842,14 +1862,19 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
             filter_blink_sec_ = 0.0f;
         }
 
-        const float pad_x = snap_px(12.0f * ui_scale);
-
-        const float header_h = snap_px(std::clamp(0.095f * screen_h, 72.0f, 108.0f) * ui_scale);
-        const float sub_h = snap_px(std::clamp(0.034f * screen_h, 26.0f, 38.0f) * ui_scale);
+        // After ensure_page_loaded(): the loaded page decides whether the filter row shows.
         const bool show_filter_bar = text_input_active_ || is_page_searchable() || filter_active_ || !filter_text_.empty();
-        const float filter_h = show_filter_bar ? snap_px(std::clamp(0.030f * screen_h, 24.0f, 34.0f) * ui_scale) : 0.0f;
-        const float row_h = snap_px(std::clamp(0.035f * screen_h, 27.0f, 40.0f) * ui_scale);
-        const float footer_h = snap_px(std::clamp(0.030f * screen_h, 22.0f, 34.0f) * ui_scale);
+        const MenuLayout layout = compute_menu_layout(settings_, screen_w, screen_h, show_filter_bar);
+        const float ui_scale = layout.scale;
+        const float menu_w = layout.menu_w;
+        const float menu_x = layout.menu_x;
+        const float menu_y = layout.menu_y;
+        const float pad_x = layout.pad_x;
+        const float header_h = layout.header_h;
+        const float sub_h = layout.sub_h;
+        const float filter_h = layout.filter_h;
+        const float row_h = layout.row_h;
+        const float footer_h = layout.footer_h;
 
         const float est_desc_h = snap_px(std::clamp(0.085f * screen_h, 58.0f, 96.0f) * ui_scale);
         const float chrome_h = header_h + sub_h + filter_h + footer_h + snap_px(5.0f * ui_scale) + est_desc_h;
@@ -1873,9 +1898,11 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         char counter_buf[32]{};
         std::snprintf(counter_buf, sizeof(counter_buf), "%d / %d", selectable_pos, selectable_total);
 
-        const float body_size = std::clamp(0.0225f * screen_h, 15.0f, 19.0f) * ui_scale;
-        const float sub_size = std::clamp(body_size * 0.84f, 11.0f, 25.0f);
-        const float title_size = std::clamp(header_h * 0.44f, 24.0f, 66.0f);
+        const float text_scale = layout.text_scale;
+        const float body_ref = layout.body_ref;
+        const float body_size = layout.body_size;
+        const float sub_size = std::clamp(body_ref * 0.84f, 11.0f, 25.0f) * text_scale;
+        const float title_size = header_h * 0.44f * (text_scale / ui_scale);
 
         const float sub_y = menu_y + header_h;
         const float filter_y = sub_y + sub_h;
@@ -1974,7 +2001,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
             const float sub_text_y = snap_px(sub_y + (sub_h - sub_sz.y) * 0.5f);
             dl->AddText(f_bold, sub_size, ImVec2(menu_x + pad_x, sub_text_y), pal.accent, subtitle.c_str());
         } else {
-            const float crumb_size = std::clamp(sub_size * 0.92f, 11.5f, 15.0f);
+            const float crumb_size = std::clamp(body_ref * 0.84f * 0.92f, 11.5f, 15.0f) * text_scale;
             std::string leaf_scratch;
             const std::string leaf_en = compact_crumb_label(current_menu_id_, active_page_.subtitle);
             const char* leaf_zh = zh::localize(leaf_en, leaf_scratch);
@@ -2057,7 +2084,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                     IM_COL32(255, 255, 255, 20), 1.0f);
             }
 
-            const float f_font_sz = std::clamp(body_size * 0.82f, 12.5f, 15.5f);
+            const float f_font_sz = std::clamp(body_ref * 0.82f, 12.5f, 15.5f) * text_scale;
             std::string badge_scratch;
             const char* badge_en = text_input_active_
                 ? "ENTER / ESC"
@@ -2189,7 +2216,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                         const char* hit = zh::localize(row.label, scratch);
                         return (hit != nullptr) ? std::string(hit) : to_upper_ascii(row.label);
                     }();
-                    const float hdr_size = std::clamp(body_size * 0.78f, 11.5f, 14.5f);
+                    const float hdr_size = std::clamp(body_ref * 0.78f, 11.5f, 14.5f) * text_scale;
                     const ImVec2 hsz = f_bold->CalcTextSizeA(hdr_size, FLT_MAX, 0.0f, hdr.c_str());
                     const float hy = snap_px(rcy - hsz.y * 0.5f);
                     dl->AddText(f_bold, hdr_size, ImVec2(menu_x + pad_x, hy), pal.accent, hdr.c_str());
@@ -2210,28 +2237,28 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                 if (row_right == nullptr) {
                     row_right = row.right_text.c_str();
                 }
-                float right_reserve = 12.0f + scroll_reserve;
+                float right_reserve = 12.0f * ui_scale + scroll_reserve;
                 std::string value_str;
                 switch (row.kind) {
                     case RowKind::Submenu:
-                        right_reserve = 28.0f + scroll_reserve;
+                        right_reserve = 28.0f * ui_scale + scroll_reserve;
                         if (!row.right_text.empty()) {
-                            right_reserve += f_body->CalcTextSizeA(body_size * 0.86f, FLT_MAX, 0.0f, row_right).x + 10.0f;
+                            right_reserve += f_body->CalcTextSizeA(body_size * 0.86f, FLT_MAX, 0.0f, row_right).x + 10.0f * ui_scale;
                         }
                         break;
                     case RowKind::Toggle:
-                        right_reserve = 52.0f + scroll_reserve;
+                        right_reserve = 52.0f * text_scale + scroll_reserve;
                         if (!row.right_text.empty()) {
-                            right_reserve += f_body->CalcTextSizeA(body_size * 0.86f, FLT_MAX, 0.0f, row_right).x + 10.0f;
+                            right_reserve += f_body->CalcTextSizeA(body_size * 0.86f, FLT_MAX, 0.0f, row_right).x + 10.0f * ui_scale;
                         }
                         break;
                     case RowKind::IntSlider:
                         value_str = row.right_text.empty() ? std::to_string(row.int_val) : std::string(row_right);
-                        right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, value_str.c_str()).x + 36.0f + scroll_reserve;
+                        right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, value_str.c_str()).x + 36.0f * ui_scale + scroll_reserve;
                         break;
                     case RowKind::FloatSlider:
                         value_str = format_float_value(row);
-                        right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, value_str.c_str()).x + 36.0f + scroll_reserve;
+                        right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, value_str.c_str()).x + 36.0f * ui_scale + scroll_reserve;
                         break;
                     case RowKind::Choice: {
                         if (!row.choices.empty()) {
@@ -2240,13 +2267,13 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                         } else {
                             value_str = std::string(row_right);
                         }
-                        right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, value_str.c_str()).x + 36.0f + scroll_reserve;
+                        right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, value_str.c_str()).x + 36.0f * ui_scale + scroll_reserve;
                         break;
                     }
                     case RowKind::Action:
                     case RowKind::SearchTrigger:
                         if (!row.right_text.empty()) {
-                            right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, row_right).x + 18.0f + scroll_reserve;
+                            right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, row_right).x + 18.0f * ui_scale + scroll_reserve;
                         }
                         break;
                     case RowKind::TextInput: {
@@ -2256,7 +2283,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                         if (hint == nullptr) {
                             hint = hint_en;
                         }
-                        right_reserve = f_bold->CalcTextSizeA(body_size * 0.86f, FLT_MAX, 0.0f, hint).x + 18.0f + scroll_reserve;
+                        right_reserve = f_bold->CalcTextSizeA(body_size * 0.86f, FLT_MAX, 0.0f, hint).x + 18.0f * ui_scale + scroll_reserve;
                         break;
                     }
                     case RowKind::SectionHeader:
@@ -2274,7 +2301,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                 const ImVec2 lsz = row_font->CalcTextSizeA(body_size, FLT_MAX, 0.0f, row_label_cstr);
                 float lx = menu_x + pad_x + (is_sel ? 2.0f : 0.0f);
                 if (row.starred) {
-                    const float star_r = std::clamp(body_size * 0.34f, 4.5f, 6.4f);
+                    const float star_r = std::clamp(body_ref * 0.34f, 4.5f, 6.4f) * text_scale;
                     const ImU32 star_col = is_sel ? IM_COL32(204, 138, 0, 255) : IM_COL32(255, 206, 68, 255);
                     draw_filled_star(dl, lx + star_r, rcy, star_r, star_col);
                     lx += star_r * 2.0f + 6.0f;
@@ -2308,13 +2335,13 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                             const float rsz_font = body_size * 0.86f;
                             const ImVec2 rsz = f_body->CalcTextSizeA(rsz_font, FLT_MAX, 0.0f, row_right);
                             const ImU32 rcol = is_sel ? IM_COL32(42, 52, 68, 225) : IM_COL32(158, 174, 198, 215);
-                            const float pill_w_est = std::clamp(body_size * 2.55f, 38.0f * ui_scale, 48.0f * ui_scale);
+                            const float pill_w_est = std::clamp(body_size * 2.55f, 38.0f * text_scale, 48.0f * text_scale);
                             dl->AddText(f_body, rsz_font,
                                         ImVec2(snap_px(right_edge - pill_w_est - 8.0f * ui_scale - rsz.x),
                                                snap_px(rcy - rsz.y * 0.5f)),
                                         rcol, row_right);
                         }
-                        draw_toggle_pill(dl, f_bold, body_size, right_edge, rcy, row.bool_val, is_sel, pal, ui_scale);
+                        draw_toggle_pill(dl, f_bold, body_size, right_edge, rcy, row.bool_val, is_sel, pal, text_scale);
                         break;
                     case RowKind::IntSlider:
                     case RowKind::FloatSlider:
@@ -2409,7 +2436,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         draw_up_down_chevrons(dl, snap_px(menu_x + menu_w * 0.5f), snap_px(footer_y + footer_h * 0.5f),
                               up_col, dn_col);
 
-        const float foot_size = std::clamp(body_size * 0.78f, 11.5f, 14.5f);
+        const float foot_size = std::clamp(body_ref * 0.78f, 11.5f, 14.5f) * text_scale;
         const ImVec2 fcnt_sz = f_bold->CalcTextSizeA(foot_size, FLT_MAX, 0.0f, counter_buf);
         dl->AddText(f_bold, foot_size,
                     ImVec2(snap_px(menu_x + menu_w - pad_x - fcnt_sz.x),
@@ -2467,8 +2494,8 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
 
         const float desc_y = footer_y + footer_h + snap_px(5.0f * ui_scale);
         const float wrap_w = std::max(60.0f, menu_w - pad_x * 2.0f);
-        const float desc_font_size = std::clamp(body_size * 0.88f, 11.0f, 25.0f);
-        const float hint_font_size = std::clamp(body_size * 0.72f, 9.5f, 20.5f);
+        const float desc_font_size = std::clamp(body_ref * 0.88f, 11.0f, 25.0f) * text_scale;
+        const float hint_font_size = std::clamp(body_ref * 0.72f, 9.5f, 20.5f) * text_scale;
 
         const ImVec2 desc_sz = desc_text.empty()
             ? ImVec2(0.0f, 0.0f)
@@ -2505,7 +2532,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                 ImVec2(menu_x + pad_x, snap_px(cur_y)),
                 ImVec2(menu_x + menu_w - pad_x, snap_px(cur_y)),
                 IM_COL32(255, 255, 255, 20), 1.0f);
-            cur_y += 6.0f;
+            cur_y += snap_px(6.0f * ui_scale);
         }
 
         dl->AddText(f_body, hint_font_size, ImVec2(menu_x + pad_x, snap_px(cur_y)),
@@ -2523,7 +2550,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
     }
 
     // Live toast notification pill (bottom-center, smooth fade-out).
-    draw_toast(dl, screen_w, screen_h, f_body, toast_copy, toast_rem, pal, ui_scale);
+    draw_toast(dl, screen_w, screen_h, f_body, toast_copy, toast_rem, pal, hud_scale);
 }
 
 } // namespace vise_menu

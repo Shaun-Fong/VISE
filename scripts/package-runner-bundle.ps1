@@ -204,7 +204,8 @@ if ($includeLuauBool) {
 
     $libDir = Join-Path $RepoRoot 'scripts/lib'
     $libFiles = if (Test-Path -LiteralPath $libDir -PathType Container) {
-        @(Get-ChildItem -LiteralPath $libDir -Filter '*.luau' -File | Sort-Object -Property Name)
+        # make-ui-kit-atlas.py --swf output is made from the player's own game: never shipped.
+        @(Get-ChildItem -LiteralPath $libDir -Filter '*.luau' -File | Where-Object { $_.Name -ne 'ui_kit_font_game.luau' } | Sort-Object -Property Name)
     } else {
         @()
     }
@@ -215,6 +216,15 @@ if ($includeLuauBool) {
         $items.Add([PSCustomObject]@{
             RelPath    = "scripts/lib/$($libFile.Name)"
             SourcePath = $libFile.FullName
+            Bytes      = $null
+            IsPeX64    = $false
+        })
+    }
+    # Pictures a shared module draws with (the UI kit's own atlas).
+    foreach ($libPicture in @(Get-ChildItem -LiteralPath $libDir -Filter '*.png' -File | Where-Object { $_.Name -ne 'ui_kit_atlas_game.png' } | Sort-Object -Property Name)) {
+        $items.Add([PSCustomObject]@{
+            RelPath    = "scripts/lib/$($libPicture.Name)"
+            SourcePath = $libPicture.FullName
             Bytes      = $null
             IsPeX64    = $false
         })
@@ -236,6 +246,18 @@ if ($includeLuauBool) {
             Bytes      = $null
             IsPeX64    = $false
         })
+    }
+    # Pictures the UI kit examples show; they sit beside the examples, as the examples expect.
+    $examplePicturesDir = Join-Path $examplesDir 'ui_kit_examples'
+    if (Test-Path -LiteralPath $examplePicturesDir -PathType Container) {
+        foreach ($examplePicture in @(Get-ChildItem -LiteralPath $examplePicturesDir -Filter '*.png' -File | Sort-Object -Property Name)) {
+            $items.Add([PSCustomObject]@{
+                RelPath    = "scripts/examples/ui_kit_examples/$($examplePicture.Name)"
+                SourcePath = $examplePicture.FullName
+                Bytes      = $null
+                IsPeX64    = $false
+            })
+        }
     }
 }
 $vscodeDir = Join-Path $RepoRoot 'sdk/vscode'

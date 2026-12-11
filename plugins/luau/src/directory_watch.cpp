@@ -6,6 +6,13 @@
 #include <utility>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace vise::luau {
 
 namespace {
@@ -42,21 +49,32 @@ const DirectoryWatch::Names& DirectoryWatch::oversized() const noexcept
     return observed_ ? observed_->oversized : none;
 }
 
-std::optional<DirectoryWatch::Snapshot> DirectoryWatch::read_snapshot() const
+std::size_t DirectoryWatch::entry_limit() const noexcept
 {
+    return std::max(min_directory_limit, max_scripts_ * 4u);
+}
+
+std::optional<DirectoryWatch::Snapshot> DirectoryWatch::read_snapshot()
+{
+    unavailable_ = Unavailable::unreadable;
     std::error_code error;
     if (!std::filesystem::is_directory(std::filesystem::symlink_status(directory_, error)) || error)
         return std::nullopt;
 
     std::filesystem::directory_iterator it(directory_, error), end;
+    if (error)
+        return std::nullopt;
     Snapshot snapshot;
     Sources& sources = snapshot.sources;
     std::size_t scanned = 0;
-    const std::size_t directory_limit = std::max(min_directory_limit, max_scripts_ * 4u);
+    std::size_t loadable = 0;
+    const std::size_t directory_limit = entry_limit();
     std::vector<char> contents(max_source_bytes_ + 1u);
     for (; !error && it != end; it.increment(error)) {
-        if (++scanned > directory_limit)
+        if (++scanned > directory_limit) {
+            unavailable_ = Unavailable::too_many_entries;
             return std::nullopt;
+        }
         const auto& path = it->path();
         if (path.extension() != ".luau")
             continue;
@@ -66,6 +84,51 @@ std::optional<DirectoryWatch::Snapshot> DirectoryWatch::read_snapshot() const
             return std::nullopt;
         if (!std::filesystem::is_regular_file(status))
             continue;
+#if !defined(_WIN32)
+        const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) {
+            if (errno == ELOOP)
+                continue;
+            return std::nullopt;
+        }
+        struct stat st{};
+        if (::fstat(fd, &st) != 0) {
+            ::close(fd);
+            return std::nullopt;
+        }
+        if (!S_ISREG(st.st_mode)) {
+            ::close(fd);
+            continue;
+        }
+        std::size_t total_read = 0u;
+        bool read_ok = true;
+        while (total_read < contents.size()) {
+            const ssize_t n =
+                ::read(fd, contents.data() + total_read, contents.size() - total_read);
+            if (n > 0) {
+                total_read += static_cast<std::size_t>(n);
+            } else if (n == 0) {
+                break;
+            } else if (errno == EINTR) {
+                continue;
+            } else {
+                read_ok = false;
+                break;
+            }
+        }
+        ::close(fd);
+        if (!read_ok)
+            return std::nullopt;
+        if (total_read > max_source_bytes_) {
+            snapshot.oversized.insert(path.filename().u8string());
+            continue;
+        }
+        // Keep counting past the limit so the log can say how many scripts the folder has.
+        if (++loadable > max_scripts_)
+            continue;
+
+        sources.emplace(path.filename().u8string(), std::string(contents.data(), total_read));
+#else
         std::ifstream file(path, std::ios::binary);
         if (!file.is_open())
             return std::nullopt;
@@ -76,14 +139,22 @@ std::optional<DirectoryWatch::Snapshot> DirectoryWatch::read_snapshot() const
             snapshot.oversized.insert(path.filename().u8string());
             continue;
         }
-        if (sources.size() == max_scripts_)
-            return std::nullopt;
+        // Keep counting past the limit so the log can say how many scripts the folder has.
+        if (++loadable > max_scripts_)
+            continue;
 
         sources.emplace(path.filename().u8string(),
                         std::string(contents.data(), static_cast<std::size_t>(file.gcount())));
+#endif
     }
     if (error)
         return std::nullopt;
+    if (loadable > max_scripts_) {
+        unavailable_ = Unavailable::too_many_scripts;
+        scripts_found_ = loadable;
+        return std::nullopt;
+    }
+    unavailable_ = Unavailable::no;
     return snapshot;
 }
 
@@ -96,7 +167,6 @@ const DirectoryWatch::Sources* DirectoryWatch::poll(double seconds)
     until_poll_ = poll_seconds;
 
     auto next = read_snapshot();
-    unavailable_ = !next;
     if (!next) {
         observed_.reset();
         pending_ = false;

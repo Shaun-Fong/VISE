@@ -15,6 +15,8 @@ class DirectoryWatch {
 public:
     using Sources = std::map<std::u8string, std::string>;
     using Names = std::set<std::u8string>;
+    // Why the last poll() could not use the folder.
+    enum class Unavailable { no, unreadable, too_many_scripts, too_many_entries };
 
     explicit DirectoryWatch(std::filesystem::path directory,
                             std::size_t max_scripts = default_max_scripts,
@@ -27,7 +29,12 @@ public:
     // They are not in its Sources; a change to this set alone also makes a new snapshot.
     const Names& oversized() const noexcept;
     void accept() noexcept { pending_ = false; }
-    bool unavailable() const noexcept { return unavailable_; }
+    bool unavailable() const noexcept { return unavailable_ != Unavailable::no; }
+    Unavailable unavailable_reason() const noexcept { return unavailable_; }
+    // The loadable `.luau` files the last poll() found when it reported too_many_scripts.
+    std::size_t scripts_found() const noexcept { return scripts_found_; }
+    // Directory entries (of any kind) scanned before the folder counts as too_many_entries.
+    std::size_t entry_limit() const noexcept;
 
 private:
     struct Snapshot {
@@ -37,7 +44,7 @@ private:
         bool operator==(const Snapshot&) const = default;
     };
 
-    std::optional<Snapshot> read_snapshot() const;
+    std::optional<Snapshot> read_snapshot();
 
     std::filesystem::path directory_;
     std::size_t max_scripts_ = default_max_scripts;
@@ -45,7 +52,8 @@ private:
     std::optional<Snapshot> observed_;
     double until_poll_ = 0;
     bool pending_ = false;
-    bool unavailable_ = false;
+    Unavailable unavailable_ = Unavailable::no;
+    std::size_t scripts_found_ = 0;
 };
 
 } // namespace vise::luau

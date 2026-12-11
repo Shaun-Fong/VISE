@@ -1,5 +1,6 @@
 #include <vise/text_messages.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <limits>
@@ -315,7 +316,8 @@ void class_thunk(void* user)
 // nowhere is simply not that class.
 bool class_is(uint64_t class_record, uint64_t type_id) noexcept
 {
-    if (class_record == 0u || (class_record & 7u) != 0u)
+    if (class_record == 0u || (class_record & 7u) != 0u ||
+        class_record > std::numeric_limits<uint64_t>::max() - sh::class_type_id - sizeof(uint64_t))
         return false;
     ClassRead read{class_record, 0u};
     return !invoke_guarded(class_thunk, &read).faulted && read.type_id == type_id;
@@ -356,10 +358,10 @@ int32_t owner_of(const TextMessagesGame& game, const Heap& heap, uint64_t object
     // Too big for a block: the 8 bytes before it say where its header starts,
     // and the header has its size and its heap's large-object space. Nothing
     // in a block looks like that by chance.
-    if (heap.holds(object - sh::large_back, sh::large_back)) {
+    if (object >= sh::large_back && heap.holds(object - sh::large_back, sh::large_back)) {
         const uint64_t back = load<uint64_t>(object - sh::large_back);
         if (back >= sh::large_header && back <= sh::large_header_max && (back & 7u) == 0u &&
-            heap.holds(object - back, back) &&
+            object >= back && heap.holds(object - back, back) &&
             load<uint64_t>(object - back + sh::large_distance) == back &&
             (load<uint64_t>(object - back + sh::large_size) & ~uint64_t{7u}) ==
                 ((bytes + 7u) & ~uint64_t{7u})) {
@@ -612,7 +614,8 @@ Lookup locate(TextMessagesNative& native, const Thread& thread, Located& out) no
     if (scan.heap.base == 0u ||
         scan.heap.base > std::numeric_limits<uint64_t>::max() - sh::span)
         return Lookup::none;
-    scan.heap.end = scan.heap.base + native.readable_from(scan.heap.base, sh::span);
+    const std::size_t readable = native.readable_from(scan.heap.base, sh::span);
+    scan.heap.end = scan.heap.base + std::min<uint64_t>(readable, sh::span);
     if (!scan.heap.holds(scan.heap.base, sh::array_elements))
         return Lookup::none;
 
@@ -1365,6 +1368,8 @@ void link_thunk(void* user)
 {
     auto& link = *static_cast<Link*>(user);
     const TextMessagesGame& game = *link.game;
+    if (*game.card_table == nullptr)
+        return;
     const Heap& heap = link.heap;
     const StartFound& found = link.found;
     const uint64_t array_type = address_of(game.array_type);
@@ -1450,6 +1455,10 @@ void link_thunk(void* user)
                         found.hash_items_class) ||
             phone.size >= link.length)
             return;
+        for (uint32_t i = 0; i < found.phone_count; ++i) {
+            if (found.phones[i].items == made)
+                return;
+        }
         // The same conversations with more room: nothing the phone shows
         // changes until the thread is put in front of them.
         for (uint32_t i = 0; i < phone.size; ++i) {
@@ -1478,8 +1487,8 @@ void count_entry(const Dictionary& dictionary, uint32_t key)
     store<uint32_t>(entry + sh::entry_key + 4u, 0u);
     store<int32_t>(bucket, dictionary.count);
     store<int32_t>(dictionary.object + sh::dictionary_count, dictionary.count + 1);
-    store<int32_t>(dictionary.object + sh::dictionary_version,
-                   load<int32_t>(dictionary.object + sh::dictionary_version) + 1);
+    store<uint32_t>(dictionary.object + sh::dictionary_version,
+                    load<uint32_t>(dictionary.object + sh::dictionary_version) + 1u);
 }
 
 struct Publish {

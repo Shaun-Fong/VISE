@@ -1,6 +1,13 @@
 # Linux & SteamOS Compatibility Runner Guide (`LD_PRELOAD`)
 
-This guide explains how to build, install, diagnose, and run VISE's native Linux `LD_PRELOAD` runtime adapter (`libvise_core.so`) with Linux/SteamOS x86_64 Xbox Series compatibility runners such as `xmem` or Linux Vesper.
+This guide explains how to build, install, diagnose, and run VISE's native Linux `LD_PRELOAD` runtime adapter (`libvise_core.so`) with Linux/SteamOS x86_64 Xbox Series compatibility runners such as native Linux `xmem` or Linux Vesper.
+
+> **Running a Windows runner under Wine or Proton (e.g., Larp-City, Windows `xmem`, `run.sh` / `wine.sh`)?**
+> Do **not** use `LD_PRELOAD=./libvise_core.so` with Wine/Proton. Instead, extract the **Windows VISE bundle** into the runner's `bin/` folder (next to `larp.exe` / `xmem.exe`) and launch with:
+> ```bash
+> WINEDLLOVERRIDES="xinput1_4=n,b" ./run.sh
+> ```
+> Under Wine/Proton, `vise-menu.asi` automatically switches to its DX12 overlay backend and opens in-game with **`F4`** (or **`Insert`**).
 
 VISE is MIT-licensed and never patches or redistributes runner binaries or title assets. `libvise_core.so` attaches cleanly at process startup via the dynamic linker, discovers the mapped PE64 title image through `/proc/self/maps`, enumerates embedded `.pdata` native handlers, isolates plugin faults with POSIX signal telemetry, and hosts native ABI 1.1 plugins (`plugins/*.so`) alongside hot-reloadable Luau mods (`scripts/*.luau`).
 

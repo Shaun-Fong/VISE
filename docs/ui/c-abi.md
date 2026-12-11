@@ -58,6 +58,10 @@ typedef struct vise_gameui_api_v1 {
 Every function takes `ctx` first. `size` and `version` are checked before use. Text is
 NUL-terminated UTF-8, at most 255 bytes, no control characters.
 
+The struct only grows at its end. The newest entries, after `picture_bind`, are `game_atlas`
+(the UI kit's atlas of the game's own font and button icons) and `texture_set_request` /
+`texture_set_release` (the game's own texture sets); [pictures.md](pictures.md) describes them.
+
 Notice kinds: `VISE_GAMEUI_NOTICE_TIP/TOAST/BANNER/BIG/CARD/CHOICE`. `picture_key` is an asset key
 already present in the title's picture store (0 = none); only banner and card use it. `seconds <= 0`
 takes the kind default (tip 7.5, toast 5, banner 4, big 4, card 5, choice 8); the maximum is 60.

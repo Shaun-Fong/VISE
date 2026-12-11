@@ -21,6 +21,11 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace vise::luau {
@@ -560,6 +565,180 @@ std::filesystem::path normalize_dir_path(const std::filesystem::path& dir)
     return normalized;
 }
 
+uint64_t current_process_id() noexcept
+{
+#ifdef _WIN32
+    return static_cast<uint64_t>(::GetCurrentProcessId());
+#else
+    return static_cast<uint64_t>(::getpid());
+#endif
+}
+
+bool read_bounded_regular_file(const std::filesystem::path& path, std::size_t max_bytes,
+                               std::string& out, bool& not_found) noexcept
+{
+    not_found = false;
+    out.clear();
+    try {
+#if !defined(_WIN32)
+        const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) {
+            if (errno == ENOENT)
+                not_found = true;
+            return false;
+        }
+        struct FdGuard {
+            int fd;
+            ~FdGuard()
+            {
+                if (fd >= 0)
+                    ::close(fd);
+            }
+        } guard{fd};
+
+        struct stat st{};
+        if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+            return false;
+        if (st.st_size < 0 || static_cast<uint64_t>(st.st_size) > static_cast<uint64_t>(max_bytes))
+            return false;
+
+        out.reserve(static_cast<std::size_t>(st.st_size));
+        char buf[4096];
+        while (true) {
+            const std::size_t remaining = (max_bytes + 1u) - out.size();
+            const std::size_t want = std::min(sizeof(buf), remaining);
+            const ssize_t n = ::read(fd, buf, want);
+            if (n > 0) {
+                out.append(buf, static_cast<std::size_t>(n));
+                if (out.size() > max_bytes) {
+                    out.clear();
+                    return false;
+                }
+            } else if (n == 0) {
+                return true;
+            } else if (errno == EINTR) {
+                continue;
+            } else {
+                out.clear();
+                return false;
+            }
+        }
+#else
+        std::error_code ec;
+        const auto status = std::filesystem::symlink_status(path, ec);
+        if (status.type() == std::filesystem::file_type::not_found) {
+            not_found = true;
+            return false;
+        }
+        if (ec || std::filesystem::is_symlink(status) || !std::filesystem::is_regular_file(status))
+            return false;
+
+        const auto file_size = std::filesystem::file_size(path, ec);
+        if (ec || file_size > max_bytes)
+            return false;
+
+        std::ifstream stream(path, std::ios::binary);
+        if (!stream)
+            return false;
+        std::string contents(max_bytes + 1u, '\0');
+        stream.read(contents.data(), static_cast<std::streamsize>(contents.size()));
+        if (stream.bad())
+            return false;
+        const auto got = stream.gcount();
+        if (!stream.eof() || got < 0 || static_cast<std::size_t>(got) > max_bytes)
+            return false;
+        contents.resize(static_cast<std::size_t>(got));
+        out = std::move(contents);
+        return true;
+#endif
+    } catch (...) {
+        out.clear();
+        return false;
+    }
+}
+
+bool write_temp_file_exclusive(const std::filesystem::path& dir, const std::string& base_name,
+                               std::string_view data, std::filesystem::path& tmp_path_out) noexcept
+{
+    try {
+        const uint64_t pid = current_process_id();
+        for (int attempt = 0; attempt < 16; ++attempt) {
+            const uint64_t seq = tmp_counter.fetch_add(1u, std::memory_order_relaxed);
+            const std::filesystem::path candidate =
+                dir / (base_name + ".tmp." + std::to_string(pid) + "." + std::to_string(seq));
+#if !defined(_WIN32)
+            const int fd =
+                ::open(candidate.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                       0600);
+            if (fd < 0) {
+                if (errno == EEXIST)
+                    continue;
+                return false;
+            }
+
+            bool ok = true;
+            std::size_t written_total = 0u;
+            while (written_total < data.size()) {
+                const ssize_t n =
+                    ::write(fd, data.data() + written_total, data.size() - written_total);
+                if (n > 0) {
+                    written_total += static_cast<std::size_t>(n);
+                } else if (n < 0 && errno == EINTR) {
+                    continue;
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            int close_rc = 0;
+            do {
+                close_rc = ::close(fd);
+            } while (close_rc < 0 && errno == EINTR);
+            if (!ok || close_rc != 0) {
+                ::unlink(candidate.c_str());
+                return false;
+            }
+            tmp_path_out = candidate;
+            return true;
+#else
+            const HANDLE handle = ::CreateFileW(candidate.c_str(), GENERIC_WRITE, 0, nullptr,
+                                                CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (handle == INVALID_HANDLE_VALUE) {
+                if (::GetLastError() == ERROR_FILE_EXISTS)
+                    continue;
+                return false;
+            }
+
+            bool ok = true;
+            std::size_t written_total = 0u;
+            while (written_total < data.size()) {
+                const std::size_t chunk =
+                    std::min<std::size_t>(data.size() - written_total, 1024u * 1024u);
+                DWORD written = 0u;
+                if (!::WriteFile(handle, data.data() + written_total, static_cast<DWORD>(chunk),
+                                 &written, nullptr) ||
+                    written == 0u) {
+                    ok = false;
+                    break;
+                }
+                written_total += static_cast<std::size_t>(written);
+            }
+            const BOOL closed = ::CloseHandle(handle);
+            if (!ok || !closed) {
+                std::error_code rm_ec;
+                std::filesystem::remove(candidate, rm_ec);
+                return false;
+            }
+            tmp_path_out = candidate;
+            return true;
+#endif
+        }
+        return false;
+    } catch (...) {
+        return false;
+    }
+}
+
 bool atomic_replace_file(const std::filesystem::path& tmp_path,
                          const std::filesystem::path& target_path) noexcept
 {
@@ -578,7 +757,11 @@ bool atomic_replace_file(const std::filesystem::path& tmp_path,
 bool serialize_json(const DataValue& root, std::string& out, std::size_t max_bytes) noexcept
 {
     out.clear();
-    return serialize_value(root, out, max_bytes, 0u);
+    if (!serialize_value(root, out, max_bytes, 0u)) {
+        out.clear();
+        return false;
+    }
+    return true;
 }
 
 bool parse_json(std::string_view json, DataValue& out, std::size_t max_bytes,
@@ -627,9 +810,10 @@ std::optional<std::filesystem::path> resolve_storage_path(
         }
 
         const std::filesystem::path data_dir = normalized_dir / ".data";
+        ec.clear();
         const auto data_status = std::filesystem::symlink_status(data_dir, ec);
-        if (!ec) {
-            if (std::filesystem::is_symlink(data_status) ||
+        if (data_status.type() != std::filesystem::file_type::not_found) {
+            if (ec || std::filesystem::is_symlink(data_status) ||
                 !std::filesystem::is_directory(data_status)) {
                 return std::nullopt;
             }
@@ -641,9 +825,10 @@ std::optional<std::filesystem::path> resolve_storage_path(
         if (target.lexically_normal().parent_path() != data_dir.lexically_normal())
             return std::nullopt;
 
+        ec.clear();
         const auto target_status = std::filesystem::symlink_status(target, ec);
-        if (!ec) {
-            if (std::filesystem::is_symlink(target_status) ||
+        if (target_status.type() != std::filesystem::file_type::not_found) {
+            if (ec || std::filesystem::is_symlink(target_status) ||
                 !std::filesystem::is_regular_file(target_status)) {
                 return std::nullopt;
             }
@@ -673,26 +858,12 @@ bool ScriptStorage::load() noexcept
         return true;
 
     try {
-        std::error_code ec;
-        const auto status = std::filesystem::symlink_status(file_path_, ec);
-        if (status.type() == std::filesystem::file_type::not_found)
-            return true; // File does not exist yet.
-        if (ec || std::filesystem::is_symlink(status) || !std::filesystem::is_regular_file(status))
-            return false;
-
-        const auto file_size = std::filesystem::file_size(file_path_, ec);
-        if (ec || file_size > max_bytes_)
-            return false;
-        if (file_size == 0u)
+        std::string contents;
+        bool not_found = false;
+        if (!read_bounded_regular_file(file_path_, max_bytes_, contents, not_found))
+            return not_found;
+        if (contents.empty())
             return true;
-
-        std::ifstream stream(file_path_, std::ios::binary);
-        if (!stream)
-            return false;
-        std::string contents(static_cast<std::size_t>(file_size), '\0');
-        stream.read(contents.data(), static_cast<std::streamsize>(contents.size()));
-        if (!stream || stream.gcount() != static_cast<std::streamsize>(contents.size()))
-            return false;
 
         DataValue parsed;
         if (!parse_json(contents, parsed, max_bytes_))
@@ -743,35 +914,34 @@ bool ScriptStorage::persist_locked(const DataObject& candidate) noexcept
         std::error_code ec;
         const std::filesystem::path data_dir = file_path_.parent_path();
         const auto dir_status = std::filesystem::symlink_status(data_dir, ec);
-        if (ec) {
+        if (dir_status.type() == std::filesystem::file_type::not_found) {
+            ec.clear();
             if (!std::filesystem::create_directory(data_dir, ec) && ec)
                 return false;
-        } else if (std::filesystem::is_symlink(dir_status) ||
+            ec.clear();
+            const auto created_status = std::filesystem::symlink_status(data_dir, ec);
+            if (ec || std::filesystem::is_symlink(created_status) ||
+                !std::filesystem::is_directory(created_status)) {
+                return false;
+            }
+        } else if (ec || std::filesystem::is_symlink(dir_status) ||
                    !std::filesystem::is_directory(dir_status)) {
             return false;
         }
 
+        ec.clear();
         const auto target_status = std::filesystem::symlink_status(file_path_, ec);
-        if (!ec && (std::filesystem::is_symlink(target_status) ||
-                    !std::filesystem::is_regular_file(target_status))) {
-            return false;
-        }
-
-        const uint64_t seq = tmp_counter.fetch_add(1u, std::memory_order_relaxed);
-        const std::filesystem::path tmp_path =
-            data_dir / (file_path_.filename().string() + ".tmp." + std::to_string(seq));
-
-        {
-            std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
-            if (!out)
-                return false;
-            out.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
-            out.flush();
-            if (!out) {
-                out.close();
-                std::filesystem::remove(tmp_path, ec);
+        if (target_status.type() != std::filesystem::file_type::not_found) {
+            if (ec || std::filesystem::is_symlink(target_status) ||
+                !std::filesystem::is_regular_file(target_status)) {
                 return false;
             }
+        }
+
+        std::filesystem::path tmp_path;
+        if (!write_temp_file_exclusive(data_dir, file_path_.filename().string(), serialized,
+                                       tmp_path)) {
+            return false;
         }
 
         if (!atomic_replace_file(tmp_path, file_path_)) {
@@ -834,7 +1004,12 @@ bool ScriptStorage::clear() noexcept
         DataObject empty;
         if (!file_path_.empty()) {
             std::error_code ec;
-            if (std::filesystem::exists(file_path_, ec)) {
+            const auto status = std::filesystem::symlink_status(file_path_, ec);
+            if (status.type() != std::filesystem::file_type::not_found) {
+                if (ec || std::filesystem::is_symlink(status) ||
+                    !std::filesystem::is_regular_file(status)) {
+                    return false;
+                }
                 if (!persist_locked(empty))
                     return false;
             }
@@ -913,10 +1088,17 @@ bool write_menu_bridge_json(std::string_view json_text,
 
         std::error_code ec;
         const auto dir_status = std::filesystem::symlink_status(dir, ec);
-        if (ec) {
+        if (dir_status.type() == std::filesystem::file_type::not_found) {
+            ec.clear();
             if (!std::filesystem::create_directories(dir, ec) && ec)
                 return false;
-        } else if (std::filesystem::is_symlink(dir_status) ||
+            ec.clear();
+            const auto created_status = std::filesystem::symlink_status(dir, ec);
+            if (ec || std::filesystem::is_symlink(created_status) ||
+                !std::filesystem::is_directory(created_status)) {
+                return false;
+            }
+        } else if (ec || std::filesystem::is_symlink(dir_status) ||
                    !std::filesystem::is_directory(dir_status)) {
             return false;
         }
@@ -925,28 +1107,18 @@ bool write_menu_bridge_json(std::string_view json_text,
         if (target.lexically_normal().parent_path() != dir.lexically_normal())
             return false;
 
+        ec.clear();
         const auto target_status = std::filesystem::symlink_status(target, ec);
-        if (!ec && (std::filesystem::is_symlink(target_status) ||
-                    !std::filesystem::is_regular_file(target_status))) {
-            return false;
-        }
-
-        const uint64_t seq = tmp_counter.fetch_add(1u, std::memory_order_relaxed);
-        const std::filesystem::path tmp_path =
-            dir / ("custom_menu.json.tmp." + std::to_string(seq));
-
-        {
-            std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
-            if (!out)
-                return false;
-            out.write(json_text.data(), static_cast<std::streamsize>(json_text.size()));
-            out.flush();
-            if (!out) {
-                out.close();
-                std::filesystem::remove(tmp_path, ec);
+        if (target_status.type() != std::filesystem::file_type::not_found) {
+            if (ec || std::filesystem::is_symlink(target_status) ||
+                !std::filesystem::is_regular_file(target_status)) {
                 return false;
             }
         }
+
+        std::filesystem::path tmp_path;
+        if (!write_temp_file_exclusive(dir, "custom_menu.json", json_text, tmp_path))
+            return false;
 
         if (!atomic_replace_file(tmp_path, target)) {
             std::filesystem::remove(tmp_path, ec);
@@ -985,23 +1157,12 @@ std::optional<std::string> read_menu_bridge_cmd_json(
         if (target.lexically_normal().parent_path() != dir.lexically_normal())
             return std::nullopt;
 
-        const auto target_status = std::filesystem::symlink_status(target, ec);
-        if (ec || std::filesystem::is_symlink(target_status) ||
-            !std::filesystem::is_regular_file(target_status)) {
+        std::string contents;
+        bool not_found = false;
+        if (!read_bounded_regular_file(target, max_menu_bridge_bytes, contents, not_found) ||
+            contents.empty()) {
             return std::nullopt;
         }
-
-        const auto file_size = std::filesystem::file_size(target, ec);
-        if (ec || file_size == 0u || file_size > max_menu_bridge_bytes)
-            return std::nullopt;
-
-        std::ifstream stream(target, std::ios::binary);
-        if (!stream)
-            return std::nullopt;
-        std::string contents(static_cast<std::size_t>(file_size), '\0');
-        stream.read(contents.data(), static_cast<std::streamsize>(contents.size()));
-        if (!stream || stream.gcount() != static_cast<std::streamsize>(contents.size()))
-            return std::nullopt;
 
         return contents;
     } catch (...) {

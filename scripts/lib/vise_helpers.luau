@@ -39,6 +39,28 @@
 
 local ViseHelpers = {}
 
+local unload_registered = false
+local owned_cams: { [number]: boolean } = {}
+local dirty: { [string]: boolean } = {}
+local dirty_exp: { [number]: boolean } = {}
+local dirty_fire: { [number]: boolean } = {}
+
+local function ensure_unload()
+    if unload_registered or type(vise) ~= "table" or type(vise.on_unload) ~= "function" then
+        return
+    end
+    if pcall(vise.on_unload, function() ViseHelpers.cleanup() end) then
+        unload_registered = true
+    end
+end
+
+local function mark(key: string, active: boolean)
+    dirty[key] = if active then true else nil
+    if active then
+        ensure_unload()
+    end
+end
+
 -- Verified GTA VI 1.0.2.1 64-bit model hashes (MurmurHash3_x64_128, seed 0, low 64 bits).
 ViseHelpers.KNOWN_MODEL_HASHES = {
     -- Vehicles
@@ -349,6 +371,7 @@ function ViseHelpers.set_weather(weather_name: string?, transition_sec: number?)
         return false
     end
     if weather_name == nil or weather_name == "" then
+        dirty.weather = nil
         local ok1 = pcall(vise.native.call, "MISC::CLEAR_OVERRIDE_WEATHER", "->")
         local ok2 = pcall(vise.native.call, "MISC::CLEAR_WEATHER_TYPE_PERSIST", "->")
         local ok3 = pcall(vise.native.call, "MISC::_SET_WEATHER_TYPE_FROZEN", "b->", false)
@@ -368,6 +391,7 @@ function ViseHelpers.set_weather(weather_name: string?, transition_sec: number?)
         false,
         false
     )
+    if ok then mark("weather", true) end
     return ok
 end
 
@@ -559,6 +583,7 @@ function ViseHelpers.set_time_scale(scale: number): boolean
     end
     local safe_scale = ViseHelpers.clamp(scale, 0.01, 1.0)
     local ok = pcall(vise.native.call, "MISC::SET_TIME_SCALE", "f32->", safe_scale)
+    if ok then mark("time_scale", safe_scale ~= 1.0) end
     return ok
 end
 
@@ -591,6 +616,8 @@ function ViseHelpers.create_camera(cam_hash: number?, active: boolean?): number?
     if not ok or cam == 0 then
         return nil
     end
+    owned_cams[cam] = true
+    ensure_unload()
     return cam
 end
 
@@ -675,6 +702,7 @@ function ViseHelpers.render_script_cams(
         use_blend_out_struct == true,
         math.floor(rendering_options or 0)
     )
+    if ok then mark("script_cams", render == true) end
     return ok
 end
 
@@ -683,6 +711,7 @@ function ViseHelpers.destroy_cam(cam: number, destroy_all_threads: boolean?): bo
     if not vise.native.available() or cam == 0 then
         return false
     end
+    owned_cams[cam] = nil
     local ok = pcall(vise.native.call, "CAMERA::DESTROY_CAM", "i32,b->", cam, destroy_all_threads == true)
     return ok
 end
@@ -737,6 +766,7 @@ function ViseHelpers.set_show_minimap_override(show: boolean): boolean
         return false
     end
     local ok = pcall(vise.native.call, "MAP::_SET_SHOW_MINIMAP_OVERRIDE", "b->", show)
+    if ok then mark("minimap", show == false) end
     return ok
 end
 
@@ -765,7 +795,11 @@ function ViseHelpers.load_scene_start_sphere(
         r,
         math.floor(flags or 0)
     )
-    return ok and started == true
+    if ok and started == true then
+        mark("load_scene", true)
+        return true
+    end
+    return false
 end
 
 -- Returns true if a world load scene is currently active.
@@ -791,6 +825,7 @@ function ViseHelpers.load_scene_stop(): boolean
     if not vise.native.available() then
         return false
     end
+    dirty.load_scene = nil
     local ok = pcall(vise.native.call, "STREAMING::LOAD_SCENE_STOP", "->")
     return ok
 end
@@ -1134,6 +1169,10 @@ function ViseHelpers.set_explosive_ammo_cheat(enabled: boolean, player_idx: numb
     end
     local idx = math.floor(ViseHelpers.clamp(player_idx or 0, 0, 255))
     local ok = pcall(vise.native.call, "PLAYER::_SET_EXPLOSIVE_AMMO_CHEAT", "u32,b->", idx, enabled)
+    if ok then
+        dirty_exp[idx] = if enabled then true else nil
+        if enabled then ensure_unload() end
+    end
     return ok
 end
 
@@ -1145,6 +1184,10 @@ function ViseHelpers.set_fire_ammo_cheat(enabled: boolean, player_idx: number?):
     end
     local idx = math.floor(ViseHelpers.clamp(player_idx or 0, 0, 255))
     local ok = pcall(vise.native.call, "PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG", "u32,b->", idx, enabled)
+    if ok then
+        dirty_fire[idx] = if enabled then true else nil
+        if enabled then ensure_unload() end
+    end
     return ok
 end
 
@@ -1243,6 +1286,7 @@ function ViseHelpers.set_curr_weather_state(
         t,
         frozen
     )
+    if ok then mark("weather", true) end
     return ok
 end
 
@@ -1252,6 +1296,7 @@ function ViseHelpers.set_wind_speed(speed_mps: number): boolean
         return false
     end
     local ok = pcall(vise.native.call, "MISC::SET_WIND_SPEED", "f32->", speed_mps)
+    if ok then mark("wind", speed_mps >= 0.0) end
     return ok
 end
 
@@ -1261,10 +1306,12 @@ function ViseHelpers.set_puddle_level_override(level: number): boolean
         return false
     end
     if level < 0.0 then
+        dirty.puddle = nil
         local ok = pcall(vise.native.call, "MISC::_CLEAR_PUDDLE_LEVEL_OVERRIDE", "->")
         return ok
     end
     local ok = pcall(vise.native.call, "MISC::_SET_PUDDLE_LEVEL_OVERRIDE", "f32->", level)
+    if ok then mark("puddle", true) end
     return ok
 end
 
@@ -1290,6 +1337,7 @@ function ViseHelpers.override_ocean_beaufort_scale(scale: number, immediate: boo
         clamped,
         immediate == true
     )
+    if ok then mark("beaufort", clamped >= 0) end
     return ok
 end
 
@@ -1299,6 +1347,7 @@ function ViseHelpers.set_global_water_height_offset(offset_meters: number): bool
         return false
     end
     local ok = pcall(vise.native.call, "WATER::_SET_GLOBAL_WATER_HEIGHT_OFFSET", "f32->", offset_meters)
+    if ok then mark("water_offset", offset_meters ~= 0.0) end
     return ok
 end
 
@@ -1308,6 +1357,7 @@ function ViseHelpers.set_calmed_wave_height_scaler(scaler: number): boolean
         return false
     end
     local ok = pcall(vise.native.call, "WATER::SET_CALMED_WAVE_HEIGHT_SCALER", "f32->", scaler)
+    if ok then mark("wave_scaler", scaler ~= 1.0) end
     return ok
 end
 
@@ -1441,6 +1491,7 @@ function ViseHelpers.set_vehicle_density_cap(cap: number): boolean
         return false
     end
     local ok = pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP", "f32->", cap)
+    if ok then mark("veh_density_cap", cap ~= 1.0) end
     return ok
 end
 
@@ -1660,6 +1711,40 @@ function ViseHelpers.get_ped_relationship_group_hash(ped: string): (boolean, num
         return false, 0
     end
     return true, group_hash
+end
+
+-- Idempotently cleans up cameras and persistent overrides created via this module instance.
+function ViseHelpers.cleanup(): boolean
+    local cams, exp_idxs, fire_idxs, snap = {}, {}, {}, {}
+    for cam in pairs(owned_cams) do table.insert(cams, cam) end
+    for idx in pairs(dirty_exp) do table.insert(exp_idxs, idx) end
+    for idx in pairs(dirty_fire) do table.insert(fire_idxs, idx) end
+    for k in pairs(dirty) do snap[k] = true end
+    table.clear(owned_cams)
+    table.clear(dirty_exp)
+    table.clear(dirty_fire)
+    table.clear(dirty)
+    if not vise.native.available() then return false end
+    if snap.script_cams or #cams > 0 then ViseHelpers.render_script_cams(false, false, 0, true, false, 0) end
+    for _, cam in ipairs(cams) do ViseHelpers.destroy_cam(cam, false) end
+    if snap.load_scene then ViseHelpers.load_scene_stop() end
+    if snap.weather then ViseHelpers.set_weather(nil) end
+    if snap.time_scale then ViseHelpers.set_time_scale(1.0) end
+    if snap.minimap then ViseHelpers.set_show_minimap_override(true) end
+    if snap.wind then ViseHelpers.set_wind_speed(-1.0) end
+    if snap.puddle then ViseHelpers.set_puddle_level_override(-1.0) end
+    if snap.beaufort then ViseHelpers.override_ocean_beaufort_scale(-1, false) end
+    if snap.water_offset then ViseHelpers.set_global_water_height_offset(0.0) end
+    if snap.wave_scaler then ViseHelpers.set_calmed_wave_height_scaler(1.0) end
+    if snap.veh_density_cap then ViseHelpers.set_vehicle_density_cap(1.0) end
+    for _, idx in ipairs(exp_idxs) do ViseHelpers.set_explosive_ammo_cheat(false, idx) end
+    for _, idx in ipairs(fire_idxs) do ViseHelpers.set_fire_ammo_cheat(false, idx) end
+    return true
+end
+
+function ViseHelpers.register_unload_cleanup(): boolean
+    ensure_unload()
+    return unload_registered
 end
 
 -- Lightweight init check when loaded standalone in offline demo/watch hosts.

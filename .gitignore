@@ -71,3 +71,8 @@ Thumbs.db
 plugins/vise-menu/tools/localization/records.json
 plugins/vise-menu/tools/localization/dynamic.json
 plugins/vise-menu/tools/localization/toasts.json
+
+# Test-oracle output of scripts/make-ui-kit-atlas.py --swf holds the game's
+# glyphs: never committed, wherever --out points.
+ui_kit_atlas_game.png
+ui_kit_font_game.luau

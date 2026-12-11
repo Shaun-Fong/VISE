@@ -195,6 +195,14 @@ vise.events.on("vise.mods.restore_all", function()
     pending_restore = true
 end)
 
+if type(vise.on_unload) == "function" then
+    pcall(vise.on_unload, function(reason: string?)
+        pending_restore = false
+        table.clear(key_down)
+        restore_all(reason or "unload")
+    end)
+end
+
 if not vise.native.available() then
     vise.log("world_director: loaded in offline mode (natives unavailable)")
 else

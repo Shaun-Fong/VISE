@@ -607,6 +607,74 @@ bool test_words_rejects_embedded_nul()
     return true;
 }
 
+bool test_unknown_and_odd_labels_preserve_word_store()
+{
+    reset_fake();
+    TextLabelsNative native;
+    make_native(native);
+    CHECK(shown(set_label(native, taunt, "Kept")));
+    const std::size_t used_before = native.words.used();
+
+    // Unknown label and non-plain entry type must not leak bytes in the 64 KiB word store.
+    CHECK(refused(set_label(native, 0xDEADBEEFu, "UniqueUnknown1")));
+    CHECK(native.words.used() == used_before);
+    CHECK(refused(set_label(native, odd_type, "UniqueOddType2")));
+    CHECK(native.words.used() == used_before);
+
+    // Reusing an already-kept word on an unknown label must leave it intact.
+    CHECK(refused(set_label(native, 0xDEADBEEFu, "Kept")));
+    CHECK(native.words.used() == used_before);
+    CHECK(words_of(taunt) == "Kept");
+    return true;
+}
+
+bool test_wide_hash_refused()
+{
+    reset_fake();
+    TextLabelsNative native;
+    make_native(native);
+    const uint64_t wide = (uint64_t{1u} << 32) | taunt;
+
+    NativeCallContext set_ctx;
+    set_ctx.push_u64(wide);
+    set_ctx.push_ptr("Hello");
+    CHECK(text_label_set_native(&native, set_ctx) == VISE_ERR_INVALID_ARG);
+    CHECK(g_fake.calls.empty());
+    CHECK(words_of(taunt) == "Taunt");
+
+    NativeCallContext clear_ctx;
+    clear_ctx.push_u64(wide);
+    CHECK(text_label_clear_native(&native, clear_ctx) == VISE_ERR_INVALID_ARG);
+    CHECK(g_fake.calls.empty());
+    return true;
+}
+
+bool test_invalid_utf8_refused()
+{
+    reset_fake();
+    TextLabelsNative native;
+    make_native(native);
+    const auto bad = [&](const char* words) {
+        g_fake.calls.clear();
+        return set_label(native, taunt, words).status == VISE_ERR_INVALID_ARG &&
+               g_fake.calls.empty() && words_of(taunt) == "Taunt";
+    };
+    CHECK(bad("\x80"));              // lone continuation
+    CHECK(bad("\xC0\xAF"));          // overlong '/'
+    CHECK(bad("\xC3"));              // truncated 2-byte
+    CHECK(bad("\xC2\x85"));          // C1 control U+0085
+    CHECK(bad("\xE0\x80\xAF"));      // overlong 3-byte
+    CHECK(bad("\xED\xA0\x80"));      // UTF-16 surrogate U+D800
+    CHECK(bad("\xF0\x80\x80\xAF"));  // overlong 4-byte
+    CHECK(bad("\xF4\x90\x80\x80"));  // > U+10FFFF
+    CHECK(bad("\xFF"));              // invalid lead byte
+
+    // Valid 2-, 3-, and 4-byte UTF-8 are accepted.
+    CHECK(shown(set_label(native, taunt, "CAF\xC3\x89 \xE2\x9C\x93 \xF0\x9F\x9A\x97")));
+    CHECK(words_of(taunt) == "CAF\xC3\x89 \xE2\x9C\x93 \xF0\x9F\x9A\x97");
+    return true;
+}
+
 bool test_full_override_slots_preserve_word_store()
 {
     reset_fake();
@@ -658,6 +726,10 @@ int main()
         {"arg_counts", test_arg_counts},
         {"resolve_and_located", test_resolve_and_located},
         {"words_rejects_embedded_nul", test_words_rejects_embedded_nul},
+        {"unknown_and_odd_labels_preserve_word_store",
+         test_unknown_and_odd_labels_preserve_word_store},
+        {"wide_hash_refused", test_wide_hash_refused},
+        {"invalid_utf8_refused", test_invalid_utf8_refused},
         {"full_override_slots_preserve_word_store", test_full_override_slots_preserve_word_store},
     };
     int failed = 0;

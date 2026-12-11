@@ -161,6 +161,43 @@ typedef struct vise_luau_ui_bridge_v1 {
         float b,
         float a,
         uint32_t font_id);
+
+    /* Appended for live streaming RGBA8 canvases and clipped phone/HUD layout.
+     * Check size >= offsetof(field) + sizeof(field) before calling. */
+    uint32_t (VISE_CALL *create_canvas)(void *ctx, uint32_t width, uint32_t height);
+    int (VISE_CALL *update_canvas)(
+        void *ctx,
+        uint32_t canvas_id,
+        const uint8_t *rgba,
+        size_t byte_len,
+        uint32_t stride_bytes);
+    int (VISE_CALL *draw_canvas)(
+        void *ctx,
+        uint32_t canvas_id,
+        float x,
+        float y,
+        float w,
+        float h,
+        float r,
+        float g,
+        float b,
+        float a);
+    void (VISE_CALL *destroy_canvas)(void *ctx, uint32_t canvas_id);
+    void (VISE_CALL *get_viewport_size)(void *ctx, float *out_w, float *out_h);
+    void (VISE_CALL *push_clip_rect)(void *ctx, float x, float y, float w, float h);
+    void (VISE_CALL *pop_clip_rect)(void *ctx);
+    void (VISE_CALL *draw_rect_outline)(
+        void *ctx,
+        float x,
+        float y,
+        float w,
+        float h,
+        float r,
+        float g,
+        float b,
+        float a,
+        float rounding,
+        float thickness);
 } vise_luau_ui_bridge_v1;
 
 /* Bind or clear the optional host UI bridge. Passing NULL clears the bridge.

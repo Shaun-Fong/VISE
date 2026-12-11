@@ -21,6 +21,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -47,6 +49,7 @@ static_assert(sizeof(vise_core_status_info_t) == 40u);
 constexpr std::string_view synthetic_build = "0.0.0-synthetic";
 constexpr std::string_view staged_config_ini =
     "[vise]\n"
+    "enable_plugin_watch = true\n"
     "tick_hz = 100\n"
     "poll_interval_ms = 10\n"
     "log_level = info\n"
@@ -521,7 +524,7 @@ int test_proxy_adapter_boot(const ScopedVirtualImage& image)
     if (!std::filesystem::create_directory(scripts_dir, ec) || ec)
         return fail("could not create scripts staging subdirectory");
 
-    const auto staged_luau = plugins_dir / "03-vise-luau.asi";
+    const auto staged_luau = plugins_dir / "vise-luau.asi";
     const auto staged_script = scripts_dir / "boot_tick.luau";
     if (!copy_staged_file(luau_fixture, staged_luau))
         return fail("could not copy staged vise-luau.asi into temporary directory");
@@ -646,7 +649,7 @@ int test_proxy_adapter_boot(const ScopedVirtualImage& image)
     if (legacy_status.size != VISE_CORE_STATUS_INFO_V1_SIZE ||
         legacy_status.state != VISE_CORE_ACTIVE ||
         legacy_status.loaded_plugins != expected_loaded_plugins ||
-        legacy_status.failed_plugins != 1u ||
+        legacy_status.failed_plugins != 0u ||
         legacy_status.matched_image_base != expected_base) {
         std::fprintf(
             stderr,
@@ -670,7 +673,7 @@ int test_proxy_adapter_boot(const ScopedVirtualImage& image)
 
     if (status.size != static_cast<uint32_t>(sizeof(status)) ||
         status.loaded_plugins != expected_loaded_plugins ||
-        status.failed_plugins != 1u ||
+        status.failed_plugins != 0u ||
         status.matched_image_base != expected_base ||
         status.tick_count < required_ticks ||
         status.luau_watch_active != expected_luau_watch_active) {
@@ -689,6 +692,36 @@ int test_proxy_adapter_boot(const ScopedVirtualImage& image)
             static_cast<unsigned>(status.luau_watch_active),
             static_cast<unsigned>(expected_luau_watch_active));
         return fail("vise_core.dll reported unexpected status counts, ticks, or matched image base");
+    }
+
+    using CountPlugins = uint32_t (VISE_CALL*)();
+    using ReloadPlugin = int (VISE_CALL*)(const char*);
+    const auto count_reloadable = reinterpret_cast<CountPlugins>(
+        reinterpret_cast<void*>(GetProcAddress(core_module, "vise_core_get_reloadable_plugin_count")));
+    const auto reload = reinterpret_cast<ReloadPlugin>(
+        reinterpret_cast<void*>(GetProcAddress(core_module, "vise_core_reload_plugin")));
+    if (!count_reloadable || !reload || count_reloadable() != 1u)
+        return fail("core reload exports did not report the one eligible startup plugin");
+
+    const auto watched = plugins_dir / "watched.asi";
+    if (!copy_staged_file(c_fixture, watched))
+        return fail("could not stage new watched plugin");
+    const auto wait_for = [](auto predicate) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+        while (std::chrono::steady_clock::now() < until) {
+            if (predicate())
+                return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        return false;
+    };
+    if (!wait_for([&] { return count_reloadable() == 2u; }))
+        return fail("runtime watcher did not load the new plugin");
+    if (reload("watched.asi") != 1 || !wait_for([&] {
+        std::string log;
+        return read_text_file(log_path, log) && contains(log, "C fixture shutdown");
+    })) {
+        return fail("runtime worker did not execute the queued reload");
     }
 
     // Shut down core outside the OS loader lock before FreeLibrary on the proxy DLL,
@@ -724,8 +757,7 @@ int test_proxy_adapter_boot(const ScopedVirtualImage& image)
     if (!contains(log_contents, synthetic_build) ||
         !contains(log_contents, "hello-asi loaded") ||
         !contains(log_contents, "hello-asi tick") ||
-        !contains(log_contents, "02-missing.asi") ||
-        !contains(log_contents, "vise_plugin_init")) {
+        !contains(log_contents, "loaded plain ASI '02-missing.asi'")) {
         std::fprintf(stderr, "vise.log contents:\n%s\n", log_contents.c_str());
         return fail("vise.log did not contain expected match, plugin load, tick, and diagnostic entries");
     }
@@ -875,6 +907,174 @@ int test_proxy_adapter_skips_utility_subcommands()
     return 0;
 }
 
+template <typename Condition>
+bool wait_until(Condition condition)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!condition()) {
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+// A host may unload the proxy while the core is still booting. The proxy has to
+// stay mapped until its boot thread is done, then unload without stopping a core
+// that is running.
+int test_proxy_unload_during_boot()
+{
+    ScopedTempDir temp_dir;
+    if (!temp_dir.create("vise-adapter-midboot"))
+        return fail("could not create temporary staging directory for mid-boot unload");
+
+    const auto staged_adapter = temp_dir.path() / "xinput1_4.dll";
+    const auto staged_core = temp_dir.path() / "vise_core.dll";
+    if (!copy_staged_file(adapter_xinput_path, staged_adapter) ||
+        !copy_staged_file(slow_boot_core_fixture, staged_core)) {
+        return fail("could not copy staged binaries for mid-boot unload");
+    }
+
+    const HMODULE proxy = LoadLibraryExW(
+        staged_adapter.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (proxy == nullptr)
+        return fail("could not load staged xinput1_4.dll for mid-boot unload");
+
+    HMODULE core = nullptr;
+    int(*is_booting)() = nullptr;
+    void(*release_boot)() = nullptr;
+    if (!wait_until([&] {
+            core = GetModuleHandleW(staged_core.c_str());
+            if (core == nullptr)
+                return false;
+            is_booting = reinterpret_cast<int(*)()>(
+                reinterpret_cast<void*>(GetProcAddress(core, "slow_boot_is_booting")));
+            release_boot = reinterpret_cast<void(*)()>(
+                reinterpret_cast<void*>(GetProcAddress(core, "slow_boot_release")));
+            return is_booting != nullptr && release_boot != nullptr && is_booting() != 0;
+        })) {
+        return fail("proxy never started booting the slow core");
+    }
+
+    if (!FreeLibrary(proxy))
+        return fail("FreeLibrary failed during boot");
+    if (GetModuleHandleW(staged_adapter.c_str()) == nullptr)
+        return fail("proxy unloaded while its boot thread was still running");
+
+    release_boot();
+    if (!wait_until([&] { return GetModuleHandleW(staged_adapter.c_str()) == nullptr; }))
+        return fail("proxy stayed loaded after its boot thread finished");
+    if (GetModuleHandleW(staged_core.c_str()) == nullptr)
+        return fail("proxy freed a core that was still running");
+
+    FreeLibrary(core);
+    return 0;
+}
+
+HANDLE g_game_thread_inside = nullptr;
+HANDLE g_game_thread_resume = nullptr;
+
+void fake_script_body(void*)
+{
+    SetEvent(g_game_thread_inside);
+    WaitForSingleObject(g_game_thread_resume, 5000);
+}
+
+// Shutting down while a game thread is inside the hooked script interpreter:
+// that thread still has to return through vise_core's detour afterwards.
+int test_shutdown_with_game_thread_in_hook(const ScopedVirtualImage& image)
+{
+    // A stand-in interpreter at rva 0x1000 of the synthetic image:
+    //   sub rsp, 28h / mov rax, fake_script_body / call rax / add rsp, 28h / ret
+    constexpr uint32_t interp_rva = 0x1000u;
+    uint8_t code[] = {0x48, 0x83, 0xEC, 0x28, 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,
+                      0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x28, 0xC3};
+    constexpr std::size_t patch_len = 14u;
+    const auto body = reinterpret_cast<uint64_t>(&fake_script_body);
+    std::memcpy(code + 6, &body, sizeof(body));
+
+    auto* interp = reinterpret_cast<uint8_t*>(image.address() + interp_rva);
+    DWORD old_protect = 0;
+    if (!VirtualProtect(interp, sizeof(code), PAGE_READWRITE, &old_protect))
+        return fail("could not make the stand-in interpreter writable");
+    std::memcpy(interp, code, sizeof(code));
+    if (!VirtualProtect(interp, sizeof(code), PAGE_EXECUTE_READ, &old_protect))
+        return fail("could not make the stand-in interpreter executable");
+
+    std::string prologue;
+    for (std::size_t i = 0; i < patch_len; ++i) {
+        char hex[4]{};
+        std::snprintf(hex, sizeof(hex), "%02X ", static_cast<unsigned>(code[i]));
+        prologue += hex;
+    }
+    prologue.pop_back();
+
+    std::string profile(synthetic_profile_json);
+    profile.insert(profile.rfind('}'),
+                   ",\"hooks\":{\"script_tick\":{\"rva\":4096,\"prologue\":\"" + prologue +
+                       "\",\"patch_len\":14}}\n");
+
+    ScopedTempDir temp_dir;
+    if (!temp_dir.create("vise-core-hooked"))
+        return fail("could not create temporary staging directory for the hooked core");
+    std::error_code ec;
+    const auto staged_core = temp_dir.path() / "vise_core.dll";
+    if (!std::filesystem::create_directory(temp_dir.path() / "profiles", ec) ||
+        !copy_staged_file(core_dll_path, staged_core) ||
+        !write_text_file(temp_dir.path() / "vise.ini", staged_config_ini) ||
+        !write_text_file(temp_dir.path() / "profiles" / "synthetic.json", profile)) {
+        return fail("could not stage the hooked core");
+    }
+
+    const HMODULE core = LoadLibraryExW(
+        staged_core.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (core == nullptr)
+        return fail("could not load the staged core");
+    const auto bootstrap = reinterpret_cast<int(VISE_CALL*)(const wchar_t*)>(
+        reinterpret_cast<void*>(GetProcAddress(core, "vise_core_bootstrap")));
+    const auto shutdown = reinterpret_cast<CoreShutdownFn>(
+        reinterpret_cast<void*>(GetProcAddress(core, "vise_core_shutdown")));
+    if (bootstrap == nullptr || shutdown == nullptr || bootstrap(temp_dir.path().c_str()) != 1)
+        return fail("could not bootstrap the staged core");
+
+    // The core logs this once install() has returned. The patched bytes show up
+    // earlier, while the rest of the jump may still be unwritten.
+    std::string log_contents;
+    if (!wait_until([&] {
+            return read_text_file(temp_dir.path() / "vise.log", log_contents) &&
+                   contains(log_contents, "script-thread inline hook installed");
+        }))
+        return fail("the core never hooked the stand-in interpreter");
+
+    g_game_thread_inside = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_game_thread_resume = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    const auto call_interp = reinterpret_cast<void (*)(void*)>(reinterpret_cast<void*>(interp));
+    std::thread game_thread([call_interp] { call_interp(nullptr); });
+    const bool inside = WaitForSingleObject(g_game_thread_inside, 5000) == WAIT_OBJECT_0;
+
+    shutdown();
+    FreeLibrary(core);
+    if (GetModuleHandleW(staged_core.c_str()) == nullptr) {
+        // Letting the thread go now would return into unmapped memory.
+        fail("vise_core unloaded while a game thread was still inside its hook");
+        std::fflush(stderr);
+        std::_Exit(1);
+    }
+
+    SetEvent(g_game_thread_resume);
+    game_thread.join();
+    CloseHandle(g_game_thread_inside);
+    CloseHandle(g_game_thread_resume);
+
+    if (!inside)
+        return fail("the game thread never reached the stand-in interpreter");
+    if (std::memcmp(interp, code, sizeof(code)) != 0)
+        return fail("shutdown did not restore the hooked bytes");
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -896,6 +1096,12 @@ int main(int argc, char** argv)
         return status;
 
     if (const int status = test_proxy_adapter_skips_utility_subcommands(); status != 0)
+        return status;
+
+    if (const int status = test_proxy_unload_during_boot(); status != 0)
+        return status;
+
+    if (const int status = test_shutdown_with_game_thread_in_hook(synthetic_image); status != 0)
         return status;
 
     return 0;

@@ -50,7 +50,11 @@ type ViseNativeSignature =
     | "h,buf,i32->b"
     | "str->"
     | "->str"
+    | "i32->b"
+    | "u32->b"
     | "u32,str->b"
+    | "u64,v3,f32->i32"
+    | "buf,i32->u32"
     | string
 
 -- Verified AICOVERPOINT natives (1 entries)
@@ -7117,9 +7121,23 @@ type ViseKnownNativeName =
     | ViseNative_WATER
     | ViseNative_WEAPON
 
--- Any canonical 'NAMESPACE::NAME' in profiles/natives.1.0.2.1.json or
--- 64-bit hex hash literal ('0x...').
-type ViseNativeTarget = ViseKnownNativeName | string
+-- VISE host-provided built-in natives (hud_hint, interaction_text, text_labels,
+-- text_messages, outfit_collections, vehicle_create, ped_create, objective_text).
+type ViseBuiltinNativeName =
+    | "VISE::_SHOW_HINT"
+    | "VISE::_SET_INTERACTION_PROMPT_TEXT"
+    | "VISE::_SET_TEXT_LABEL"
+    | "VISE::_CLEAR_TEXT_LABEL"
+    | "VISE::_ADD_TEXT_MESSAGE"
+    | "VISE::_LOAD_OUTFIT_COLLECTION"
+    | "VISE::_CREATE_VEHICLE"
+    | "VISE::_CREATE_PED"
+    | "VISE::_SHOW_OBJECTIVE"
+    | "VISE::_CLEAR_OBJECTIVE"
+
+-- Any canonical 'NAMESPACE::NAME' in profiles/natives.1.0.2.1.json,
+-- VISE built-in native ('VISE::...'), or 64-bit hex hash literal ('0x...').
+type ViseNativeTarget = ViseKnownNativeName | ViseBuiltinNativeName | string
 
 -- RGBA color table accepted by vise.ui.window({ bg = ... }).
 -- Accepts either array form { r, g, b, a? } or keyed form { r = ..., g = ..., b = ..., a = ... }.
@@ -7407,6 +7425,47 @@ type ViseUiApi = {
     pop_font: () -> (),
     -- Measures text in pixels. font_id nil or 0 uses the active font. 0, 0 when unavailable.
     measure_text: (text: string, font_id: number?) -> (number, number),
+    -- Creates a live streaming RGBA8 texture canvas (1..1024 per axis, up to 16 active).
+    -- Returns a positive integer handle, or nil when unavailable or over limit.
+    -- Safe at top level, on tick, and in UI callbacks; auto-destroyed on script reload/unload.
+    canvas_create: (width: number, height: number) -> number?,
+    -- Streams RGBA8 pixel bytes from a Luau buffer into a live canvas owned by this script.
+    -- Optional stride_bytes defaults to tightly packed width * 4. Safe from tick or UI callbacks.
+    canvas_update: (id: number, pixels: buffer, stride_bytes: number?) -> boolean,
+    -- Draws a live canvas owned by this script onto the HUD overlay (requires active UI callback).
+    -- Optional RGBA tint channels default to (1, 1, 1, 1).
+    canvas_draw: (
+        id: number,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        r: number?,
+        g: number?,
+        b: number?,
+        a: number?
+    ) -> boolean,
+    -- Destroys a live canvas owned by this script immediately.
+    canvas_destroy: (id: number) -> boolean,
+    -- Returns the current overlay viewport dimensions (width, height) in pixels, or (0, 0) offline.
+    viewport_size: () -> (number, number),
+    -- Pushes a scissor clip rectangle onto the active HUD draw list (auto-balanced on exit/error).
+    push_clip_rect: (x: number, y: number, w: number, h: number) -> (),
+    -- Pops one scissor clip rectangle pushed by this callback.
+    pop_clip_rect: () -> (),
+    -- Draws an outlined screen-space rectangle on the HUD overlay.
+    draw_rect_outline: (
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        r: number,
+        g: number,
+        b: number,
+        a: number,
+        rounding: number?,
+        thickness: number?
+    ) -> (),
 }
 
 type ViseVersionInfo = {
@@ -7427,6 +7486,113 @@ type ViseRuntimeStats = {
     storage_keys: number,
     last_tick_us: number,
     max_tick_us: number,
+}
+
+-- Named or numeric (0..5) notice kind for vise.gameui.notice.
+type ViseGameUiNoticeKind =
+    | "tip"
+    | "toast"
+    | "banner"
+    | "big"
+    | "card"
+    | "choice"
+    | number
+
+-- Picture key or page handle returned by vise.gameui (64-bit decimal/hex string or number).
+type ViseGameUiKey = string | number
+
+-- vise.gameui.game_atlas(): a rectangle is { x, y, w, h } in atlas pixels, at indices 1 to 4.
+type ViseGameUiAtlasRect = { number }
+
+type ViseGameUiAtlasFont = {
+    face: string,
+    size: number,
+    line: number,
+    ascent: number,
+    descent: number,
+    pad: number,
+    cap_top: number,
+    cap: number,
+    -- seven numbers a glyph: code, x, y, w, h, xoff, advance
+    glyphs: { number },
+}
+
+type ViseGameUiAtlas = {
+    key: string,
+    name: string,
+    hash: number,
+    width: number,
+    height: number,
+    fonts: { ViseGameUiAtlasFont },
+    shapes: { [string]: ViseGameUiAtlasRect },
+    icons: { [string]: ViseGameUiAtlasRect },
+}
+
+type ViseGameUiPhoneApi = {
+    app_add: (id: string, label: string?, icon_key: ViseGameUiKey?) -> (number | boolean, string?),
+    app_remove: (id: number) -> (boolean, string?),
+    reminder_add: (title: string, body: string?) -> (number | boolean, string?),
+    message_send: (thread: string, body: string) -> (number | boolean, string?),
+    feed_post: (author: string, body: string?, picture_key: ViseGameUiKey?) -> (number | boolean, string?),
+    wallpaper_set: (picture_key: ViseGameUiKey) -> (boolean, string?),
+    picture_set: (picture_key: ViseGameUiKey) -> (boolean, string?),
+    -- Returns true while the in-game phone home screen is currently open (safe on UI & tick threads).
+    is_open: () -> boolean,
+    -- Returns normalized (0..1) phone screen rect (x, y, w, h), or nil when bridge is unavailable.
+    screen_rect: () -> (number?, number?, number?, number?),
+    -- Updates the normalized (0..1) phone screen rect calibration for custom resolutions/aspect ratios.
+    set_screen_rect: (x: number, y: number, w: number, h: number) -> (boolean, string?),
+}
+
+type ViseGameUiPauseApi = {
+    row_add: (label: string) -> (number | boolean, string?),
+    row_remove: (id: number) -> (boolean, string?),
+}
+
+type ViseGameUiSettingsApi = {
+    section_add: (title: string) -> (number | boolean, string?),
+    section_remove: (id: number) -> (boolean, string?),
+    row_add: (section_id: number, label: string, kind: ("bool" | number)?, value: (boolean | number)?, on_change: ((value: boolean) -> ())?) -> (number | boolean, string?),
+    row_remove: (id: number) -> (boolean, string?),
+}
+
+type ViseGameUiRadioApi = {
+    station_add: (name: string, picture_key: ViseGameUiKey?) -> (number | boolean, string?),
+    station_remove: (id: number) -> (boolean, string?),
+    tile_set: (station_id: number, picture_key: ViseGameUiKey) -> (boolean, string?),
+}
+
+-- Native Game UI bridge (present when host integrates vise::gameui).
+type ViseGameUiApi = {
+    available: () -> boolean,
+    status: () -> string,
+    notice: (kind: ViseGameUiNoticeKind, title: string?, body: string?, picture_key: ViseGameUiKey?, seconds: number?, answers: { string }?) -> (number | boolean, string?),
+    cancel: (id: number) -> (boolean, string?),
+    hud: (native_type: number, title: string?, body: string?, picture_key: ViseGameUiKey?, seconds: number?, answers: { string }?) -> (number | boolean, string?),
+    hud_poll: (id: number) -> (number | boolean, string?),
+    prompt: (text: string) -> (number | boolean, string?),
+    prompt_pressed: (id: number) -> (boolean, string?),
+    prompt_hide: (id: number) -> (boolean, string?),
+    group: (heading: string?, choices: { string }) -> (number | boolean, string?),
+    group_poll: (id: number) -> (number | boolean, string?),
+    group_close: (id: number) -> (boolean, string?),
+    page: (title: string?, body: string?, buttons: { string }?, priority: number?, background: number?) -> (string | boolean, string?),
+    page_update: (handle: ViseGameUiKey, title: string?, body: string?, buttons: { string }?) -> (boolean, string?),
+    page_poll: (handle: ViseGameUiKey) -> (number | boolean, string?),
+    page_close: (handle: ViseGameUiKey) -> (boolean, string?),
+    picture_load: (path: string, name: string?) -> (string | boolean, string?),
+    picture_release: (key: ViseGameUiKey) -> (boolean, string?),
+    picture_bind: (key: ViseGameUiKey, dict: string?, tex: string?) -> (boolean, string?),
+    -- The UI kit's atlas of the game's own font and button icons, built once a session from the
+    -- game's files: nil, "building" while it runs; nil, reason when it can't be built (docs/ui/pictures.md).
+    game_atlas: () -> (ViseGameUiAtlas?, string?),
+    -- Ask the game to load one of its own texture sets: true once loaded, false while loading.
+    texture_set: (key: ViseGameUiKey) -> (boolean?, string?),
+    texture_set_release: (key: ViseGameUiKey) -> (boolean, string?),
+    phone: ViseGameUiPhoneApi,
+    pause: ViseGameUiPauseApi,
+    settings: ViseGameUiSettingsApi,
+    radio: ViseGameUiRadioApi,
 }
 
 type ViseApi = {
@@ -7462,6 +7628,7 @@ type ViseApi = {
     audio: ViseAudioApi,
     menu: ViseMenuApi,
     ui: ViseUiApi,
+    gameui: ViseGameUiApi,
 }
 
 -- Yields the current tick handler for 0..60000 ms of positive host tick time.

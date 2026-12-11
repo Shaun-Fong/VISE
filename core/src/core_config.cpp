@@ -207,7 +207,13 @@ CoreConfigResult parse_core_config(std::string_view ini_text)
         ini_text.remove_prefix(3u);
     }
 
+    enum class Section {
+        vise,
+        luau,
+    };
+
     CoreConfig parsed{};
+    Section active_section = Section::vise;
     std::size_t offset = 0u;
     std::size_t line_number = 0u;
 
@@ -237,7 +243,11 @@ CoreConfigResult parse_core_config(std::string_view ini_text)
             const std::string section_name = to_ascii_lower(section);
             // `[luau]` is the Luau plugin's section; the plugin parses it and the
             // core ignores its keys.
-            if (section_name != "vise" && section_name != "luau")
+            if (section_name == "vise")
+                active_section = Section::vise;
+            else if (section_name == "luau")
+                active_section = Section::luau;
+            else
                 return make_error(line_number, "unsupported section '[" + std::string(section) + "]'");
             continue;
         }
@@ -252,6 +262,9 @@ CoreConfigResult parse_core_config(std::string_view ini_text)
             return make_error(line_number, "empty key name");
         if (value.empty())
             return make_error(line_number, "empty value for key '" + std::string(raw_key) + "'");
+
+        if (active_section == Section::luau)
+            continue;
 
         const std::string key = to_ascii_lower(raw_key);
         if (key == "tick_hz") {
@@ -277,6 +290,9 @@ CoreConfigResult parse_core_config(std::string_view ini_text)
             if (!parse_bool(value, enabled))
                 return make_error(line_number, "enable_luau_watch must be true, false, 1, or 0");
             parsed.enable_luau_watch = enabled;
+        } else if (key == "enable_plugin_watch") {
+            if (!parse_bool(value, parsed.enable_plugin_watch))
+                return make_error(line_number, "enable_plugin_watch must be true, false, 1, or 0");
         } else if (key == "enable_overlay") {
             bool enabled = false;
             if (!parse_bool(value, enabled))

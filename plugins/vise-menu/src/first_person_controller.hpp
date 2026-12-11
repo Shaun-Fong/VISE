@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 
 namespace vise_menu::scarlett {
@@ -140,20 +141,26 @@ struct FirstPersonController {
             applied = false;
             restoring = false;
         }
+        const bool finite_now = std::isfinite(now_seconds);
+        if (!std::isfinite(next_verify)) {
+            next_verify = 0.0;
+        }
         if (patched) {
             const std::uintptr_t caught =
                 (ops.read_captured_component != nullptr) ? ops.read_captured_component(ops.ctx) : 0u;
             if (caught != 0u && is_component(caught, ops)) {
                 disarm(ops);
-                next_verify = now_seconds + kFpVerifyIntervalSec;
+                if (finite_now) {
+                    next_verify = now_seconds + kFpVerifyIntervalSec;
+                }
                 if (caught != component) {
                     adopt(caught, ops);
                 }
             }
-        } else if (component == 0u || now_seconds >= next_verify) {
+        } else if (component == 0u || (finite_now && now_seconds >= next_verify)) {
             if (arm(ops)) {
                 // Wait for camera update on next frame(s).
-            } else if (component != 0u) {
+            } else if (component != 0u && finite_now) {
                 next_verify = now_seconds + kFpVerifyRetryBackoffSec;
             }
         }
@@ -188,7 +195,7 @@ struct FirstPersonController {
             return;
         }
         restoring = (target != saved_req);
-        restore_by = now_seconds + kFpRestoreTimeoutSec;
+        restore_by = std::isfinite(now_seconds) ? (now_seconds + kFpRestoreTimeoutSec) : 0.0;
     }
 
     void finish_restore(double now_seconds, const FirstPersonControllerOps& ops) noexcept {
@@ -209,7 +216,8 @@ struct FirstPersonController {
             fault(ops);
             return;
         }
-        if (mode == kFpModeFirst && now_seconds < restore_by) {
+        if (mode == kFpModeFirst && std::isfinite(now_seconds) && std::isfinite(restore_by) &&
+            now_seconds < restore_by) {
             return;
         }
         if (req == kFpModeThird &&

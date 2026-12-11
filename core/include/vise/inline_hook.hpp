@@ -11,6 +11,8 @@ namespace vise::core {
 
 // Clean-room x64 inline prologue detour with automatic restoration on uninstall
 // or destruction. Verifies expected prologue bytes before modifying target code.
+// Uninstalling leaves the trampoline allocated, because other threads may still
+// be using it; the code holding the detour must stay loaded for the same reason.
 class InlineHook {
 public:
     static constexpr std::size_t min_patch_len = 14u;
@@ -32,6 +34,10 @@ public:
                  std::atomic<void*>* out_trampoline = nullptr);
 
     bool uninstall() noexcept;
+    // Restores the target like uninstall() but never frees the trampoline: a thread
+    // that already took the detour may still call through it. The trampoline stays
+    // allocated until the process exits.
+    bool uninstall_keep_trampoline() noexcept;
 
     void* trampoline() const noexcept;
     bool installed() const noexcept;

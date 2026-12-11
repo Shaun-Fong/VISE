@@ -839,6 +839,26 @@ bool test_profile_directory_skips_schemas_without_warnings()
     return true;
 }
 
+bool test_scheduler_commit_extreme_timestamp_overflow()
+{
+    ScriptTickScheduler sched = make_60hz_scheduler();
+
+    // Forward overflow: TimePoint::min() -> TimePoint{} and TimePoint::max()
+    // must not trigger signed duration overflow and must clamp to 0.25s.
+    CHECK(sched.commit_dispatch(TimePoint::min()) == 0.001);
+    CHECK(sched.commit_dispatch(TimePoint{}) == 0.25);
+
+    sched.reset(ms(16));
+    CHECK(sched.commit_dispatch(TimePoint::min()) == 0.001);
+    CHECK(sched.commit_dispatch(TimePoint::max()) == 0.25);
+    CHECK(sched.next_tick == TimePoint::max());
+
+    // Backward underflow: TimePoint::max() -> TimePoint::min() must not
+    // overflow signed subtraction and must clamp to 0.001s.
+    CHECK(sched.commit_dispatch(TimePoint::min()) == 0.001);
+    return true;
+}
+
 bool test_repo_profiles_directory_clean()
 {
     const auto profiles_path = std::filesystem::path(repo_profiles_dir);
@@ -883,6 +903,8 @@ int main()
         {"scheduler_threshold_and_counter_edge_cases",
          test_scheduler_threshold_and_counter_edge_cases},
         {"scheduler_commit_and_reset_invariants", test_scheduler_commit_and_reset_invariants},
+        {"scheduler_commit_extreme_timestamp_overflow",
+         test_scheduler_commit_extreme_timestamp_overflow},
         {"profile_schema_filename_helpers", test_profile_schema_filename_helpers},
         {"profile_directory_skips_schemas_without_warnings",
          test_profile_directory_skips_schemas_without_warnings},

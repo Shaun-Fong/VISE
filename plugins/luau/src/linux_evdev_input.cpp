@@ -15,6 +15,7 @@
 #include <linux/input.h>
 #include <string_view>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -201,13 +202,32 @@ bool test_bit_in_bytes(const std::uint8_t* bits, std::size_t byte_len, std::size
     return (bits[byte_idx] & static_cast<std::uint8_t>(1u << (bit % 8u))) != 0u;
 }
 
+static_assert(sizeof(struct input_event) <= LinuxEvdevBackend::kPendingBufferBytes);
+
+bool equals_ascii_icase(std::string_view a, std::string_view b) noexcept
+{
+    if (a.size() != b.size())
+        return false;
+    for (std::size_t i = 0u; i < a.size(); ++i) {
+        char ca = a[i];
+        char cb = b[i];
+        if (ca >= 'A' && ca <= 'Z')
+            ca = static_cast<char>(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z')
+            cb = static_cast<char>(cb - 'A' + 'a');
+        if (ca != cb)
+            return false;
+    }
+    return true;
+}
+
 bool parse_env_truthy(const char* value) noexcept
 {
     if (!value || !value[0])
         return false;
     const std::string_view sv(value);
-    return sv == "1" || sv == "true" || sv == "TRUE" || sv == "on" || sv == "ON" ||
-           sv == "yes" || sv == "YES";
+    return sv == "1" || equals_ascii_icase(sv, "true") || equals_ascii_icase(sv, "on") ||
+           equals_ascii_icase(sv, "yes");
 }
 
 bool parse_env_falsy(const char* value) noexcept
@@ -215,8 +235,8 @@ bool parse_env_falsy(const char* value) noexcept
     if (!value || !value[0])
         return false;
     const std::string_view sv(value);
-    return sv == "0" || sv == "false" || sv == "FALSE" || sv == "off" || sv == "OFF" ||
-           sv == "no" || sv == "NO";
+    return sv == "0" || equals_ascii_icase(sv, "false") || equals_ascii_icase(sv, "off") ||
+           equals_ascii_icase(sv, "no");
 }
 
 bool is_event_device_name(const char* name) noexcept
@@ -319,6 +339,12 @@ void EvdevKeyState::set_key_bitmap(const std::uint8_t* bits, std::size_t byte_le
     apply_key_bitmap(bits, byte_len);
 }
 
+void EvdevKeyState::merge_from(const EvdevKeyState& other) noexcept
+{
+    for (std::size_t i = 0u; i < pressed_.size(); ++i)
+        pressed_[i] = static_cast<std::uint8_t>(pressed_[i] | other.pressed_[i]);
+}
+
 bool EvdevKeyState::is_evdev_key_down(std::uint16_t code) const noexcept
 {
     if (code > evdev::kKeyMax)
@@ -346,6 +372,13 @@ LinuxEvdevBackend::~LinuxEvdevBackend()
     shutdown();
 }
 
+void LinuxEvdevBackend::rebuild_aggregate_state_locked() noexcept
+{
+    state_.reset();
+    for (std::size_t i = 0u; i < fd_count_; ++i)
+        state_.merge_from(slots_[i].state);
+}
+
 void LinuxEvdevBackend::ensure_initialized_locked() noexcept
 {
     if (initialized_)
@@ -357,6 +390,14 @@ void LinuxEvdevBackend::ensure_initialized_locked() noexcept
     if (parse_env_falsy(opt_env))
         return;
 
+    auto is_duplicate_device = [this](std::uint64_t dev_id, std::uint64_t ino_id) noexcept {
+        for (std::size_t i = 0u; i < fd_count_; ++i) {
+            if (slots_[i].dev_id == dev_id && slots_[i].ino_id == ino_id)
+                return true;
+        }
+        return false;
+    };
+
     const char* dev_env = std::getenv("VISE_LINUX_INPUT_DEV");
     if (dev_env && dev_env[0] != '\0') {
         const std::string_view list(dev_env);
@@ -366,18 +407,34 @@ void LinuxEvdevBackend::ensure_initialized_locked() noexcept
             if (sep == std::string_view::npos)
                 sep = list.size();
             const std::string_view item = list.substr(pos, sep - pos);
-            pos = sep + 1u;
+            pos = (sep < list.size()) ? (sep + 1u) : list.size();
             if (item.empty() || item.size() >= 512u)
                 continue;
             char path_buf[512]{};
             std::memcpy(path_buf, item.data(), item.size());
             path_buf[item.size()] = '\0';
             const int fd = ::open(path_buf, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-            if (fd >= 0) {
-                fds_[fd_count_++] = fd;
-                sync_fd_key_bitmap(fd, state_);
+            if (fd < 0)
+                continue;
+            struct stat st{};
+            if (::fstat(fd, &st) != 0 || S_ISDIR(st.st_mode)) {
+                ::close(fd);
+                continue;
             }
+            const auto dev_id = static_cast<std::uint64_t>(st.st_dev);
+            const auto ino_id = static_cast<std::uint64_t>(st.st_ino);
+            if (is_duplicate_device(dev_id, ino_id)) {
+                ::close(fd);
+                continue;
+            }
+            DeviceSlot& slot = slots_[fd_count_++];
+            slot = DeviceSlot{};
+            slot.fd = fd;
+            slot.dev_id = dev_id;
+            slot.ino_id = ino_id;
+            sync_fd_key_bitmap(fd, slot.state);
         }
+        rebuild_aggregate_state_locked();
         return;
     }
 
@@ -401,14 +458,26 @@ void LinuxEvdevBackend::ensure_initialized_locked() noexcept
         const int fd = ::open(path_buf, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0)
             continue;
-        if (!device_has_keyboard_or_mouse_keys(fd)) {
+        struct stat st{};
+        if (::fstat(fd, &st) != 0 || S_ISDIR(st.st_mode) || !device_has_keyboard_or_mouse_keys(fd)) {
             ::close(fd);
             continue;
         }
-        fds_[fd_count_++] = fd;
-        sync_fd_key_bitmap(fd, state_);
+        const auto dev_id = static_cast<std::uint64_t>(st.st_dev);
+        const auto ino_id = static_cast<std::uint64_t>(st.st_ino);
+        if (is_duplicate_device(dev_id, ino_id)) {
+            ::close(fd);
+            continue;
+        }
+        DeviceSlot& slot = slots_[fd_count_++];
+        slot = DeviceSlot{};
+        slot.fd = fd;
+        slot.dev_id = dev_id;
+        slot.ino_id = ino_id;
+        sync_fd_key_bitmap(fd, slot.state);
     }
     ::closedir(dir);
+    rebuild_aggregate_state_locked();
 #endif
 }
 
@@ -420,28 +489,42 @@ void LinuxEvdevBackend::poll_locked() noexcept
     if (fd_count_ == 0u)
         return;
 
-    bool resync_needed = false;
+    bool state_changed = false;
     std::size_t idx = 0u;
     while (idx < fd_count_) {
-        const int fd = fds_[idx];
+        DeviceSlot& slot = slots_[idx];
+        const int fd = slot.fd;
         bool device_lost = false;
+        bool slot_resync = false;
 
         // Bounded non-blocking drain per poll so a noisy device cannot stall a tick.
         for (int batch = 0; batch < 8; ++batch) {
-            std::array<struct input_event, 32> events{};
-            const ssize_t bytes = ::read(fd, events.data(), sizeof(events));
+            std::array<std::uint8_t, sizeof(struct input_event) * 32u> raw_buf{};
+            if (slot.pending_len > 0u)
+                std::memcpy(raw_buf.data(), slot.pending.data(), slot.pending_len);
+            const std::size_t read_cap = raw_buf.size() - slot.pending_len;
+            const ssize_t bytes = ::read(fd, raw_buf.data() + slot.pending_len, read_cap);
             if (bytes > 0) {
-                const std::size_t count =
-                    static_cast<std::size_t>(bytes) / sizeof(struct input_event);
+                const std::size_t total_bytes =
+                    slot.pending_len + static_cast<std::size_t>(bytes);
+                const std::size_t count = total_bytes / sizeof(struct input_event);
+                const std::size_t consumed = count * sizeof(struct input_event);
+                const std::size_t rem = total_bytes - consumed;
                 for (std::size_t j = 0u; j < count; ++j) {
-                    const auto& ev = events[j];
+                    struct input_event ev{};
+                    std::memcpy(&ev, raw_buf.data() + j * sizeof(struct input_event), sizeof(ev));
                     if (ev.type == evdev::kEvSyn && ev.code == evdev::kSynDropped) {
-                        resync_needed = true;
+                        slot_resync = true;
                     } else {
-                        state_.apply_event(ev.type, ev.code, ev.value);
+                        slot.state.apply_event(ev.type, ev.code, ev.value);
                     }
                 }
-                if (static_cast<std::size_t>(bytes) < sizeof(events))
+                if (rem > 0u)
+                    std::memcpy(slot.pending.data(), raw_buf.data() + consumed, rem);
+                slot.pending_len = rem;
+                if (count > 0u)
+                    state_changed = true;
+                if (static_cast<std::size_t>(bytes) < read_cap)
                     break;
             } else if (bytes < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
                 break;
@@ -456,20 +539,22 @@ void LinuxEvdevBackend::poll_locked() noexcept
         if (device_lost) {
             ::close(fd);
             for (std::size_t move_i = idx + 1u; move_i < fd_count_; ++move_i)
-                fds_[move_i - 1u] = fds_[move_i];
+                slots_[move_i - 1u] = slots_[move_i];
             --fd_count_;
-            fds_[fd_count_] = -1;
-            resync_needed = true;
+            slots_[fd_count_] = DeviceSlot{};
+            state_changed = true;
         } else {
+            if (slot_resync) {
+                slot.state.reset();
+                sync_fd_key_bitmap(fd, slot.state);
+                state_changed = true;
+            }
             ++idx;
         }
     }
 
-    if (resync_needed) {
-        state_.reset();
-        for (std::size_t i = 0u; i < fd_count_; ++i)
-            sync_fd_key_bitmap(fds_[i], state_);
-    }
+    if (state_changed)
+        rebuild_aggregate_state_locked();
 #endif
 }
 
@@ -477,11 +562,14 @@ void LinuxEvdevBackend::close_all_locked() noexcept
 {
 #if defined(__linux__)
     for (std::size_t i = 0u; i < fd_count_; ++i) {
-        if (fds_[i] >= 0) {
-            ::close(fds_[i]);
-            fds_[i] = -1;
+        if (slots_[i].fd >= 0) {
+            ::close(slots_[i].fd);
+            slots_[i] = DeviceSlot{};
         }
     }
+#else
+    for (std::size_t i = 0u; i < fd_count_; ++i)
+        slots_[i] = DeviceSlot{};
 #endif
     fd_count_ = 0u;
     state_.reset();

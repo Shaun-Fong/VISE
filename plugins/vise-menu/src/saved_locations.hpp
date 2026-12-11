@@ -124,10 +124,20 @@ public:
             clean_zone = "Leonida";
         }
 
+        constexpr std::size_t kMaxNameLen = 80u;
         std::size_t slot = 1u;
         std::string candidate;
         for (;;) {
-            candidate = clean_zone + " #" + std::to_string(slot);
+            const std::string suffix = " #" + std::to_string(slot);
+            const std::size_t max_prefix = (suffix.size() < kMaxNameLen) ? (kMaxNameLen - suffix.size()) : 0u;
+            std::string prefix = clean_zone.substr(0u, std::min(clean_zone.size(), max_prefix));
+            while (!prefix.empty() && std::isspace(static_cast<unsigned char>(prefix.back()))) {
+                prefix.pop_back();
+            }
+            if (prefix.empty()) {
+                prefix = "Leonida";
+            }
+            candidate = prefix + suffix;
             const std::string cand_lower = saved_loc_detail::to_lower_ascii(candidate);
             const bool exists = std::any_of(
                 locations_.begin(), locations_.end(),

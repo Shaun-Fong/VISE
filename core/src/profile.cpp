@@ -992,6 +992,7 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
             if (entry.first == "hud_hint" || entry.first == "interaction_text" ||
                 entry.first == "text_labels" || entry.first == "text_messages" ||
                 entry.first == "outfit_collections" || entry.first == "vehicle_create" ||
+                entry.first == "timecycle_vars" ||
                 entry.first == "game_watchdog" || entry.first == "objective_text" ||
                 entry.first == "native_watch")
                 continue;
@@ -1478,6 +1479,47 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
                 }
             }
             profile.objective_text = std::move(objective);
+        }
+
+        if (const auto* tv_val = find_member(*hooks_val, "timecycle_vars")) {
+            if (tv_val->kind != JsonValue::Kind::object) {
+                return make_error(ProfileError::invalid_field,
+                                  "field 'hooks.timecycle_vars' must be an object");
+            }
+            for (const auto& entry : tv_val->object()) {
+                if (entry.first != "locate" && entry.first != "update_move_len") {
+                    return make_error(ProfileError::unknown_field,
+                                      "unknown field 'hooks.timecycle_vars." + entry.first + "'");
+                }
+            }
+            const auto* locate_val = find_member(*tv_val, "locate");
+            const auto* move_val = find_member(*tv_val, "update_move_len");
+            if (!locate_val || !move_val) {
+                return make_error(ProfileError::missing_field,
+                                  "'hooks.timecycle_vars' needs locate and update_move_len");
+            }
+            TimecycleVarsHook timecycle{};
+            if (move_val->kind != JsonValue::Kind::number ||
+                !parse_positive_u32(move_val->str_val, timecycle.update_move_len) ||
+                timecycle.update_move_len < 5u || timecycle.update_move_len > 16u) {
+                return make_error(
+                    ProfileError::invalid_field,
+                    "field 'hooks.timecycle_vars.update_move_len' must be an integer between 5 and 16");
+            }
+            ProfileError kind = ProfileError::none;
+            if (const std::string problem = parse_locator(*locate_val, "hooks.timecycle_vars.locate",
+                                                          timecycle.locate, kind);
+                !problem.empty()) {
+                return make_error(kind, problem);
+            }
+            for (const char* field : {"update", "frame", "names", "name_count"}) {
+                if (!locator_has_step(timecycle.locate, field)) {
+                    return make_error(ProfileError::missing_field,
+                                      std::string("'hooks.timecycle_vars.locate' needs a step named '") +
+                                          field + "'");
+                }
+            }
+            profile.timecycle_vars = std::move(timecycle);
         }
 
         if (const auto* nw_val = find_member(*hooks_val, "native_watch")) {

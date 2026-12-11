@@ -11,7 +11,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <mutex>
+#include <type_traits>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -1431,7 +1433,7 @@ void test_loose_device_concurrent_bind_unbind() {
                 uint64_t iter = 0u;
                 while (!stop.load(std::memory_order_acquire)) {
                     const auto phase_before = phase.load(std::memory_order_seq_cst);
-                    void** vt = std::atomic_ref<void**>(dev->vtable).load(std::memory_order_acquire);
+                    void** vt = vise_vfs::atomic_detail::atomic_load(dev->vtable, std::memory_order_acquire);
                     if (vt == nullptr) {
                         null_vtable_seen.fetch_add(1u, std::memory_order_relaxed);
                         ++iter;
@@ -1639,6 +1641,190 @@ void test_loose_device_concurrent_bind_unbind() {
               "stress: final state is cleanly unbound with zero in-flight slots");
     }
 }
+void test_libcxx_atomic_and_edge_hardening() {
+    // 1. ABI & trivially-copyable guarantees + atomic_detail load/store/CAS
+    static_assert(std::is_trivially_copyable_v<vise_vfs::FiDeviceObject>,
+                  "FiDeviceObject must remain trivially copyable for RAGE9 ABI");
+    static_assert(sizeof(vise_vfs::FiDeviceObject) == sizeof(void**),
+                  "FiDeviceObject layout must match a single vtable pointer");
+
+    void* slot_a = reinterpret_cast<void*>(&mock_stub_slot);
+    void* slot_b = reinterpret_cast<void*>(&mock_get_file_size);
+    void** ptr_a = &slot_a;
+    void** ptr_b = &slot_b;
+    void** target = nullptr;
+
+    vise_vfs::atomic_detail::atomic_store(target, ptr_a, std::memory_order_release);
+    check(vise_vfs::atomic_detail::atomic_load(target, std::memory_order_acquire) == ptr_a,
+          "atomic_detail store/load round-trips pointer");
+
+    void** expected_wrong = nullptr;
+    check(!vise_vfs::atomic_detail::atomic_compare_exchange_strong(
+              target, expected_wrong, ptr_b,
+              std::memory_order_acq_rel, std::memory_order_acquire) &&
+              expected_wrong == ptr_a &&
+              vise_vfs::atomic_detail::atomic_load(target, std::memory_order_acquire) == ptr_a,
+          "atomic_detail CAS failure updates expected without mutating target");
+
+    void** expected_ok = ptr_a;
+    check(vise_vfs::atomic_detail::atomic_compare_exchange_strong(
+              target, expected_ok, ptr_b,
+              std::memory_order_acq_rel, std::memory_order_acquire) &&
+              vise_vfs::atomic_detail::atomic_load(target, std::memory_order_acquire) == ptr_b,
+          "atomic_detail CAS success swaps target cleanly");
+
+    // 2. LooseFileDevice: reject self-bind, reject second concurrent owner, overflow-safe unbind timeout
+    {
+        std::array<void*, vise_vfs::kFiDeviceVtableSlotCount> local_vt{};
+        local_vt.fill(reinterpret_cast<void*>(&mock_stub_slot));
+        local_vt[vise_vfs::fi_slot::kGetFileSize] = reinterpret_cast<void*>(&mock_get_file_size);
+        vise_vfs::FiDeviceObject mock_local{local_vt.data()};
+
+        vise_vfs::VfsIndex idx;
+        check(idx.insert_override("common:/data/test.meta", "F:/mods/common/data/test.meta"),
+              "hardening: insert_override succeeded");
+        check(idx.stats().mount_count == 1u &&
+                  idx.stats().mounts.size() == 1u &&
+                  idx.stats().mounts[0] == "common",
+              "hardening: insert_override keeps mount_count and mounts consistent");
+
+        vise_vfs::LooseFileDevice dev1;
+        vise_vfs::LooseFileDevice dev2;
+
+        // Self-binding must be rejected to prevent infinite recursion
+        check(!dev1.bind(dev1.as_device(), &idx),
+              "hardening: LooseFileDevice::bind rejects self-binding");
+
+        check(dev1.bind(&mock_local, &idx), "hardening: dev1 bind succeeded");
+        void** dev2_vt_before = vise_vfs::atomic_detail::atomic_load(
+            dev2.as_device()->vtable, std::memory_order_acquire);
+        check(!dev2.bind(&mock_local, &idx),
+              "hardening: dev2 bind rejected while dev1 owns global slot registry");
+        check(!dev2.is_bound() &&
+                  vise_vfs::atomic_detail::atomic_load(
+                      dev2.as_device()->vtable, std::memory_order_acquire) == dev2_vt_before,
+              "hardening: failed dev2 bind leaves dev2 unbound and vtable untouched");
+        check(dev1.is_bound(), "hardening: dev1 remains bound after rejected dev2 bind");
+
+        // Negative and extreme max timeouts must not overflow steady_clock::time_point
+        check(dev1.unbind(std::chrono::milliseconds(-50)),
+              "hardening: unbind with negative timeout succeeds cleanly when idle");
+        check(dev2.bind(&mock_local, &idx),
+              "hardening: dev2 bind succeeds after dev1 unbinds");
+        check(dev2.unbind(std::chrono::milliseconds::max()),
+              "hardening: unbind with milliseconds::max() does not overflow");
+    }
+
+    // 3. vfs_config: malformed numeric suffix rejection, small max_val underflow guard, load_config_file
+    {
+        check(vise_vfs::detail::parse_size("999999999999abc", 42u, 16u, 524288u) == 42u,
+              "hardening: parse_size rejects malformed suffix after overflow digits");
+        check(vise_vfs::detail::parse_size("999999999999999999999", 42u, 16u, 524288u) == 524288u,
+              "hardening: parse_size saturates pure-digit overflow to max_val");
+        check(vise_vfs::detail::parse_size("9", 3u, 1u, 5u) == 5u,
+              "hardening: parse_size handles digit > max_val without unsigned underflow");
+        check(vise_vfs::detail::parse_size("9x", 3u, 1u, 5u) == 3u,
+              "hardening: parse_size returns fallback for '9x' when max_val < 9");
+
+        const auto cfg_tmp = std::filesystem::temp_directory_path() / "vise_vfs_cfg_hardening.ini";
+        std::error_code ec;
+        std::filesystem::remove(cfg_tmp, ec);
+        {
+            std::ofstream out(cfg_tmp, std::ios::binary);
+            out << "[vfs]\nmax_files = 999999999999invalid\nmods_dir = \"custom_dir\"\n";
+        }
+        bool found = false;
+        const auto loaded = vise_vfs::load_config_file(cfg_tmp, &found);
+        check(found && loaded.max_files == 65536u && loaded.mods_dir == "custom_dir",
+              "hardening: load_config_file reads valid config and keeps default on malformed max_files");
+        std::filesystem::remove(cfg_tmp, ec);
+    }
+
+    // 4. vfs_index: is_path_within_root trailing slash & empty root, case-insensitive is_rpf_extension,
+    //    empty-index resolve fast path, and deterministic case-collision scan accounting
+    {
+        const auto tmp = std::filesystem::temp_directory_path() / "vise_vfs_edge_scan_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tmp, ec);
+        std::filesystem::create_directories(tmp / "common" / "data", ec);
+        {
+            std::ofstream(tmp / "common" / "data" / "Alpha.meta") << "12345";
+            std::ofstream(tmp / "common" / "data" / "alpha.meta") << "1234567890";
+        }
+
+        const std::filesystem::path canon_tmp = std::filesystem::weakly_canonical(tmp, ec);
+        const std::filesystem::path trailing_slash_root = canon_tmp / "";
+        check(!vise_vfs::vfs_detail::is_path_within_root(canon_tmp / "common", std::filesystem::path{}),
+              "hardening: is_path_within_root rejects empty root");
+        check(vise_vfs::vfs_detail::is_path_within_root(canon_tmp / "common", trailing_slash_root),
+              "hardening: is_path_within_root accepts canonical root with trailing separator");
+        check(!vise_vfs::stream_detail::is_path_within_root(canon_tmp / "common", std::filesystem::path{}),
+              "hardening: stream is_path_within_root rejects empty root");
+        check(vise_vfs::stream_detail::is_path_within_root(canon_tmp / "common", trailing_slash_root),
+              "hardening: stream is_path_within_root accepts canonical root with trailing separator");
+
+        check(vise_vfs::is_rpf_extension("g:/COMMON.RPF") &&
+                  vise_vfs::is_rpf_extension("g:/common.rpf") &&
+                  !vise_vfs::is_rpf_extension("g:/common.meta"),
+              "hardening: is_rpf_extension matches case-insensitively");
+
+        vise_vfs::VfsIndex empty_idx;
+        std::string resolved;
+        check(!empty_idx.resolve("common:/data/anything.meta", resolved),
+              "hardening: resolve returns false cleanly on empty index");
+
+        vise_vfs::VfsIndex scan_idx;
+        const auto st = scan_idx.scan(tmp, 1024u, true);
+        check(st.file_count == 1u,
+              "hardening: case-colliding files deduplicate to 1 canonical VFS key");
+        // On case-sensitive FS, "Alpha.meta" (5 bytes) sorts before "alpha.meta" (10 bytes);
+        // on case-insensitive FS, the second write overwrote the single file (10 bytes).
+        const bool is_case_sensitive =
+            std::filesystem::exists(tmp / "common" / "data" / "Alpha.meta", ec) &&
+            std::filesystem::exists(tmp / "common" / "data" / "alpha.meta", ec) &&
+            !std::filesystem::equivalent(tmp / "common" / "data" / "Alpha.meta",
+                                         tmp / "common" / "data" / "alpha.meta", ec);
+        if (is_case_sensitive) {
+            check(st.total_bytes == 5u &&
+                      scan_idx.resolve("common:/data/alpha.meta", resolved) &&
+                      resolved.find("Alpha.meta") != std::string::npos,
+                  "hardening: case-collision scan picks deterministic winner and exact total_bytes");
+        }
+        std::filesystem::remove_all(tmp, ec);
+    }
+
+    // 5. stream_index: zero-hash bind_pending marks Failed, invalid str_index fail-safe, stem/ext slash rejection
+    {
+        vise_vfs::StreamIndex sidx;
+        check(!sidx.add_entry("F:/mods/stream/a.zft", "dir/car", "zft"),
+              "hardening: StreamIndex::add_entry rejects slash in stem");
+        check(!sidx.add_entry("F:/mods/stream/a.zft", "car", "zft.bak"),
+              "hardening: StreamIndex::add_entry rejects extra dot in ext");
+
+        std::size_t idx_zero = 0u;
+        check(sidx.add_entry("F:/mods/stream/zerohash.zft", "zerohash", "zft", 128u, &idx_zero),
+              "hardening: add zerohash.zft");
+        MockStreamBackend backend;
+        backend.raw_files["F:/mods/stream/zerohash.zft"] = {55u, {7u, 0u, 0ULL, true}};
+
+        std::vector<vise_vfs::StreamEventKind> events;
+        vise_vfs::StreamRouter router(&sidx, &backend, &mock_stream_log_collector, &events);
+        std::size_t failures = 0u;
+        const std::size_t bound = router.bind_pending(&failures);
+        vise_vfs::StreamEntry e{};
+        check(bound == 0u && failures == 1u &&
+                  sidx.get_entry(idx_zero, e) &&
+                  e.state == vise_vfs::StreamEntryState::Failed &&
+                  sidx.counters().bind_failures == 1u,
+              "hardening: bind_pending marks zero-hash asset Failed instead of leaving Pending");
+
+        // plan_stream_sync must fail safe (None) if local_idx is valid but str_index is invalid
+        const auto invalid_plan = vise_vfs::plan_stream_sync(42u, vise_vfs::kInvalidStrIndex, false);
+        check(invalid_plan.action == vise_vfs::StreamSyncAction::None,
+              "hardening: plan_stream_sync returns None when str_index is kInvalidStrIndex");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1651,6 +1837,7 @@ int main() {
     test_stream_router_scenarios();
     test_layer1_excludes_stream_and_layer2_rsc8_safety();
     test_security_and_reliability_hardening();
+    test_libcxx_atomic_and_edge_hardening();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_vfs_tests FAILED (%d failure(s))\n", g_failures);

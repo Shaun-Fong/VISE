@@ -2,9 +2,9 @@
 #include <vise.hpp>
 
 #include "fault_isolation_config.hpp"
-#include "../offline_module.hpp"
-#include "../offline_plugin.hpp"
-#include "../offline_plugin_manager.hpp"
+#include <vise/offline_module.hpp>
+#include <vise/offline_plugin.hpp>
+#include <vise/offline_plugin_manager.hpp>
 
 #include <cstdint>
 #include <cstdio>
@@ -189,6 +189,58 @@ int test_fault_during_ui_and_shutdown()
     // Core must remain healthy for subsequent dispatches.
     if (core.dispatch(0.016) != VISE_OK || core.dispatch_ui() != VISE_OK)
         return fail("core was not healthy after UI and shutdown faults");
+    return 0;
+}
+
+struct NestedGuardState {
+    vise::core::FaultReport inner_report{};
+    bool outer_should_fault = false;
+};
+
+void nested_inner_fault_fn(void*)
+{
+    trigger_bad_read_at(0x48u);
+}
+
+void nested_outer_fn(void* user)
+{
+    auto& state = *static_cast<NestedGuardState*>(user);
+    state.inner_report = vise::core::invoke_guarded(nested_inner_fault_fn, nullptr);
+    if (state.outer_should_fault)
+        trigger_bad_read_at(0x60u);
+}
+
+int test_nested_invoke_guarded_isolation()
+{
+    // Inner fault must be caught without disturbing the outer guarded frame.
+    {
+        NestedGuardState state{};
+        state.outer_should_fault = false;
+        const auto outer = vise::core::invoke_guarded(nested_outer_fn, &state);
+        if (outer.faulted ||
+            !state.inner_report.faulted ||
+            state.inner_report.exception_code != 0xC0000005u ||
+            !state.inner_report.has_access_info ||
+            state.inner_report.fault_addr != 0x48u) {
+            return fail("nested inner fault corrupted outer invoke_guarded frame");
+        }
+    }
+
+    // After an inner fault unwinds cleanly, a subsequent outer fault must still be caught.
+    {
+        NestedGuardState state{};
+        state.outer_should_fault = true;
+        const auto outer = vise::core::invoke_guarded(nested_outer_fn, &state);
+        if (!state.inner_report.faulted ||
+            state.inner_report.fault_addr != 0x48u ||
+            !outer.faulted ||
+            outer.exception_code != 0xC0000005u ||
+            !outer.has_access_info ||
+            outer.fault_addr != 0x60u) {
+            return fail("outer invoke_guarded did not catch fault after inner guarded fault");
+        }
+    }
+
     return 0;
 }
 #endif
@@ -404,6 +456,8 @@ int main()
         return status;
 #if (defined(_WIN32) && defined(_MSC_VER)) || defined(__linux__)
     if (const int status = test_fault_during_ui_and_shutdown(); status != 0)
+        return status;
+    if (const int status = test_nested_invoke_guarded_isolation(); status != 0)
         return status;
 #endif
 

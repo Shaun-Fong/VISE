@@ -9,6 +9,13 @@
 #include <system_error>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace vise::luau {
 
 namespace {
@@ -152,6 +159,47 @@ std::filesystem::path normalize_dir_path(const std::filesystem::path& dir)
 std::optional<std::string> read_bounded_ini_file(const std::filesystem::path& path) noexcept
 {
     try {
+#if !defined(_WIN32)
+        const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0)
+            return std::nullopt;
+        struct FdGuard {
+            int fd;
+            ~FdGuard()
+            {
+                if (fd >= 0)
+                    ::close(fd);
+            }
+        } guard{fd};
+
+        struct stat st{};
+        if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+            return std::nullopt;
+        if (st.st_size < 0 ||
+            static_cast<uint64_t>(st.st_size) > static_cast<uint64_t>(max_ini_file_bytes)) {
+            return std::nullopt;
+        }
+
+        std::string contents;
+        contents.reserve(static_cast<std::size_t>(st.st_size));
+        char buf[4096];
+        while (true) {
+            const std::size_t remaining = (max_ini_file_bytes + 1u) - contents.size();
+            const std::size_t want = std::min(sizeof(buf), remaining);
+            const ssize_t n = ::read(fd, buf, want);
+            if (n > 0) {
+                contents.append(buf, static_cast<std::size_t>(n));
+                if (contents.size() > max_ini_file_bytes)
+                    return std::nullopt;
+            } else if (n == 0) {
+                return contents;
+            } else if (errno == EINTR) {
+                continue;
+            } else {
+                return std::nullopt;
+            }
+        }
+#else
         std::error_code ec;
         const auto status = std::filesystem::symlink_status(path, ec);
         if (ec || std::filesystem::is_symlink(status) || !std::filesystem::is_regular_file(status))
@@ -164,13 +212,16 @@ std::optional<std::string> read_bounded_ini_file(const std::filesystem::path& pa
         std::ifstream stream(path, std::ios::binary);
         if (!stream)
             return std::nullopt;
-        std::string contents(static_cast<std::size_t>(file_size), '\0');
-        if (file_size > 0u) {
-            stream.read(contents.data(), static_cast<std::streamsize>(contents.size()));
-            if (!stream || stream.gcount() != static_cast<std::streamsize>(contents.size()))
-                return std::nullopt;
-        }
+        std::string contents(max_ini_file_bytes + 1u, '\0');
+        stream.read(contents.data(), static_cast<std::streamsize>(contents.size()));
+        if (stream.bad())
+            return std::nullopt;
+        const auto got = stream.gcount();
+        if (!stream.eof() || got < 0 || static_cast<std::size_t>(got) > max_ini_file_bytes)
+            return std::nullopt;
+        contents.resize(static_cast<std::size_t>(got));
         return contents;
+#endif
     } catch (...) {
         return std::nullopt;
     }

@@ -269,7 +269,7 @@ void test_pdata_scanner_and_hash_extraction()
 {
     constexpr uint32_t image_size = 0x8000u;
     constexpr uint32_t pdata_rva = 0x1000u;
-    constexpr std::size_t entry_count = 9u;
+    constexpr std::size_t entry_count = 11u;
     constexpr uint32_t pdata_size =
         static_cast<uint32_t>(entry_count * sizeof(vise::linux_preload::PeRuntimeFunction));
 
@@ -390,13 +390,47 @@ void test_pdata_scanner_and_hash_extraction()
         write_rf(8u, rva8, rva8 + 0x20u);
     }
 
+    // Entries 9 and 10: a short non-native function A directly before native B. B's
+    // compare sits 36 bytes past A's start, inside the 64-byte search, so only A's own
+    // end stops A from taking B's hash.
+    constexpr uint32_t rva9 = 0x3400u;
+    constexpr uint32_t rva10 = rva9 + 0x20u;
+    constexpr uint64_t hash10 = 0x5A5A0000A5A51111ULL;
+    {
+        const uint8_t stub[] = {0x48u, 0x83u, 0xECu, 0x28u,
+                                0x83u, 0x79u, 0x10u, 0x00u, 0x78u, 0x10u, 0xC3u};
+        std::memcpy(img.data() + rva10, stub, sizeof(stub));
+        // Target = rva10 + 10 + 0x10
+        const std::size_t target = rva10 + 0x1Au;
+        img[target + 0u] = 0x48u;
+        img[target + 1u] = 0xB9u;
+        write_le<uint64_t>(img, target + 2u, hash10);
+        write_rf(9u, rva9, rva10);
+        write_rf(10u, rva10, rva10 + 0x30u);
+    }
+
     const auto discovered = vise::linux_preload::scan_pdata_natives(img);
-    EXPECT(discovered.size() == 4u);
-    if (discovered.size() == 4u) {
+    EXPECT(discovered.size() == 5u);
+    if (discovered.size() == 5u) {
         EXPECT(discovered[0].rva == rva0 && discovered[0].hash == hash0);
         EXPECT(discovered[1].rva == rva1 && discovered[1].hash == hash1);
         EXPECT(discovered[2].rva == rva2 && discovered[2].hash == hash2);
         EXPECT(discovered[3].rva == rva3 && discovered[3].hash == hash3);
+        EXPECT(discovered[4].rva == rva10 && discovered[4].hash == hash10);
+    }
+    // Without the function end, A would claim B's hash; with it, A is rejected.
+    {
+        const uint8_t* begin = img.data();
+        const uint8_t* end = begin + img.size();
+        uint64_t out_a = 0u;
+        EXPECT(vise::linux_preload::extract_gta6_native_hash_from_stub(
+            begin + rva9, begin, end, 0u, out_a));
+        EXPECT(out_a == hash10);
+        out_a = 0u;
+        EXPECT(!vise::linux_preload::extract_gta6_native_hash_from_stub(
+            begin + rva9, begin, end, 0u, out_a, begin + rva10));
+        EXPECT(!vise::linux_preload::extract_gta6_native_hash_from_stub(
+            begin + rva10, begin, end, 0u, out_a, begin + rva10));
     }
 
     // Expected-hash verification mode

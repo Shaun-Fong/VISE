@@ -19,6 +19,7 @@ required by this bridge.
 | [Pause and Settings rows](pause-settings.md) | layout-source insertion, the attach walk, Settings switches |
 | [Phone](phone.md) | wallpaper (M0), the grid app (M1), the remaining API |
 | [Radio](radio.md) | the wheel registry, station replacement, the tile picture |
+| [UI kit](kit.md) | your own menus, Settings and Help pages, alerts and questions, HUD pieces, a quick-pick wheel, text entry and one shared Mods menu, in the game's own look, drawn with its sprites (Luau); every piece with a picture in the [gallery](gallery.md) |
 
 ## What works now
 

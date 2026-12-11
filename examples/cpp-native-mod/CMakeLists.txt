@@ -6,7 +6,9 @@ set(VISE_SDK_INCLUDE_DIR "" CACHE PATH
 
 # Prefer an installed VISE CMake package when CMAKE_PREFIX_PATH is provided;
 # fall back to the repository's header-only sdk/include directory.
-find_package(VISE 0.1 CONFIG QUIET)
+if(NOT TARGET vise::sdk_cpp)
+    find_package(VISE 0.1 CONFIG QUIET)
+endif()
 
 if(NOT TARGET vise::sdk_cpp)
     if(VISE_SDK_INCLUDE_DIR STREQUAL "")

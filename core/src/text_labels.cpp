@@ -42,9 +42,61 @@ void read_text_thunk(void* user)
     }
 }
 
-// Reads NUL-terminated words of 1 to text_label_max bytes into read.bytes
-// (NUL included). False for a null pointer, a fault, a missing NUL, no words
-// or a control character (DEL included).
+// Strict RFC 3629 UTF-8 validation; rejects C0/DEL/C1 control characters,
+// lone continuations, overlongs, UTF-16 surrogates, and code points > U+10FFFF.
+bool is_valid_utf8_printable(const char* data, std::size_t length) noexcept
+{
+    std::size_t i = 0u;
+    while (i < length) {
+        const auto b0 = static_cast<unsigned char>(data[i]);
+        if (b0 < 0x80u) {
+            if (b0 < 0x20u || b0 == 0x7Fu)
+                return false;
+            ++i;
+            continue;
+        }
+        if (b0 >= 0xC2u && b0 <= 0xDFu) {
+            if (i + 1u >= length)
+                return false;
+            const auto b1 = static_cast<unsigned char>(data[i + 1u]);
+            if ((b1 & 0xC0u) != 0x80u || (b0 == 0xC2u && b1 < 0xA0u))
+                return false;
+            i += 2u;
+            continue;
+        }
+        if (b0 >= 0xE0u && b0 <= 0xEFu) {
+            if (i + 2u >= length)
+                return false;
+            const auto b1 = static_cast<unsigned char>(data[i + 1u]);
+            const auto b2 = static_cast<unsigned char>(data[i + 2u]);
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u)
+                return false;
+            if ((b0 == 0xE0u && b1 < 0xA0u) || (b0 == 0xEDu && b1 >= 0xA0u))
+                return false;
+            i += 3u;
+            continue;
+        }
+        if (b0 >= 0xF0u && b0 <= 0xF4u) {
+            if (i + 3u >= length)
+                return false;
+            const auto b1 = static_cast<unsigned char>(data[i + 1u]);
+            const auto b2 = static_cast<unsigned char>(data[i + 2u]);
+            const auto b3 = static_cast<unsigned char>(data[i + 3u]);
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u)
+                return false;
+            if ((b0 == 0xF0u && b1 < 0x90u) || (b0 == 0xF4u && b1 > 0x8Fu))
+                return false;
+            i += 4u;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+// Reads NUL-terminated UTF-8 words of 1 to text_label_max bytes into read.bytes
+// (NUL included). False for a null pointer, a fault, a missing NUL, no words,
+// invalid UTF-8, or a control character (C0/DEL/C1 included).
 bool read_words(const void* source, TextRead& read) noexcept
 {
     if (!source)
@@ -52,12 +104,7 @@ bool read_words(const void* source, TextRead& read) noexcept
     read.source = static_cast<const char*>(source);
     if (invoke_guarded(read_text_thunk, &read).faulted || !read.terminated || read.length == 0u)
         return false;
-    for (std::size_t i = 0; i < read.length; ++i) {
-        const auto c = static_cast<unsigned char>(read.bytes[i]);
-        if (c < 0x20u || c == 0x7Fu)
-            return false;
-    }
-    return true;
+    return is_valid_utf8_printable(read.bytes.data(), read.length);
 }
 
 char* allocate_store() noexcept
@@ -302,7 +349,10 @@ vise_status_t text_label_set_native(void* user, NativeCallContext& ctx) noexcept
     if (ctx.arg_count != text_label_set_native_args)
         return VISE_ERR_INVALID_ARG;
 
-    const auto label = static_cast<uint32_t>(ctx.arg_u64(0));
+    const uint64_t raw_label = ctx.arg_u64(0);
+    if (raw_label > std::numeric_limits<uint32_t>::max())
+        return VISE_ERR_INVALID_ARG;
+    const auto label = static_cast<uint32_t>(raw_label);
     TextRead text{};
     if (!read_words(ctx.arg_ptr(1), text))
         return VISE_ERR_INVALID_ARG;
@@ -317,6 +367,7 @@ vise_status_t text_label_set_native(void* user, NativeCallContext& ctx) noexcept
         ctx.set_return_u64(0u); // no free override slot
         return VISE_OK;
     }
+    const std::size_t used_before = native->words.used();
     Work work{native, Op::set, label, nullptr, false};
     work.ours = native->words.keep(std::string_view(text.bytes.data(), text.length));
     if (!work.ours) {
@@ -324,8 +375,11 @@ vise_status_t text_label_set_native(void* user, NativeCallContext& ctx) noexcept
         return VISE_OK;
     }
     const vise_status_t status = run_locked(*native, work);
-    if (status == VISE_OK)
+    if (status == VISE_OK) {
+        if (!work.result)
+            native->words.rewind(used_before);
         ctx.set_return_u64(work.result ? 1u : 0u);
+    }
     return status;
 }
 
@@ -339,7 +393,10 @@ vise_status_t text_label_clear_native(void* user, NativeCallContext& ctx) noexce
     if (ctx.arg_count != text_label_clear_native_args)
         return VISE_ERR_INVALID_ARG;
 
-    const auto label = static_cast<uint32_t>(ctx.arg_u64(0));
+    const uint64_t raw_label = ctx.arg_u64(0);
+    if (raw_label > std::numeric_limits<uint32_t>::max())
+        return VISE_ERR_INVALID_ARG;
+    const auto label = static_cast<uint32_t>(raw_label);
     if (!native->thread_ready())
         return VISE_ERR_UNAVAILABLE;
 

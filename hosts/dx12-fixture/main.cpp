@@ -14,7 +14,7 @@
 #include <vise/offline_core.hpp>
 #include <vise.hpp>
 
-#include "../offline_plugin.hpp"
+#include <vise/offline_plugin.hpp>
 #include "dx12_fixture_config.hpp"
 
 #include <cstdint>

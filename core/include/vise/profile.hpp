@@ -176,6 +176,28 @@ struct ObjectiveTextHook {
     std::vector<LocatorStep> locate;
 };
 
+// What VISE::_SET_TIMECYCLE_VAR_OVERRIDE, VISE::_CLEAR_TIMECYCLE_VAR_OVERRIDE
+// and VISE::_GET_TIMECYCLE_VAR need to hold a timecycle variable at a mod's
+// value: the game function that applies the timecycle modifiers each frame
+// (`update`, hooked with a vise::core::NearHook), the frame's array of
+// variables (`frame`, data), and the game's table of variable names (`names`,
+// data: a pointer to the table; `name_count`, data: its 16-bit entry count).
+// Given only as code patterns: `locate` (see vise/code_locator.hpp) needs a
+// step named after each field, and VISE fills the fields in from the running
+// game. `update_move_len` (5 to 16) is how many bytes at the start of `update`
+// move to the hook's trampoline: whole instructions with no RIP-relative
+// operand, which the "update" step's pattern must start with as literal bytes.
+// `update_prologue` is filled in with those bytes when the fields are.
+struct TimecycleVarsHook {
+    uint32_t update = 0;
+    uint32_t frame = 0;
+    uint32_t names = 0;
+    uint32_t name_count = 0;
+    uint32_t update_move_len = 0;
+    std::vector<uint8_t> update_prologue;
+    std::vector<LocatorStep> locate;
+};
+
 // A native handler to watch: VISE hooks it (vise::core::NearHook) and writes
 // each call's arguments, and the memory they point to, to vise.log. For
 // reverse engineering only; the call itself is not changed. `prologue` pins the
@@ -210,6 +232,7 @@ struct Profile {
     std::optional<TextMessagesHook> text_messages;
     std::optional<OutfitCollectionsHook> outfit_collections;
     std::optional<VehicleCreateHook> vehicle_create;
+    std::optional<TimecycleVarsHook> timecycle_vars;
     std::optional<GameWatchdogHook> game_watchdog;
     std::optional<ObjectiveTextHook> objective_text;
     std::vector<NativeWatchHook> native_watch;

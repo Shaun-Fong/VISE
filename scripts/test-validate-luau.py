@@ -80,11 +80,14 @@ class ValidateLuauScriptsTests(unittest.TestCase):
             pcall(vise.native.call, "VISE::_ADD_TEXT_MESSAGE", "u32->b", message)
             pcall(vise.native.call, "VISE::_LOAD_OUTFIT_COLLECTION", "i32->bool", collection)
             pcall(vise.native.call, "VISE::_CREATE_VEHICLE", "u64,vec3,f32->i32", model, x, y, z, heading)
+            pcall(vise.native.call, "VISE::_SET_TIMECYCLE_VAR_OVERRIDE", "u32,f32->bool", var, 0)
+            pcall(vise.native.call, "VISE::_CLEAR_TIMECYCLE_VAR_OVERRIDE", "u32->b", var)
+            pcall(vise.native.call, "VISE::_GET_TIMECYCLE_VAR", "u32->f32", var)
         end)
         """
         diags, _, names_checked = self._validate(src)
         self.assertEqual(diags, [])
-        self.assertEqual(names_checked, 12)
+        self.assertEqual(names_checked, 15)
 
     def test_vise_natives_flag_wrong_signature_and_unknown_name(self) -> None:
         src = """
@@ -96,6 +99,7 @@ class ValidateLuauScriptsTests(unittest.TestCase):
             pcall(vise.native.call, "VISE::_CLEAR_TEXT_LABEL", "str->b", "Order")
             pcall(vise.native.call, "VISE::_LOAD_OUTFIT_COLLECTION", "u64->b", collection)
             pcall(vise.native.call, "VISE::_CREATE_VEHICLE", "u64,f32,f32,f32,f32->b", model, x, y, z, heading)
+            pcall(vise.native.call, "VISE::_SET_TIMECYCLE_VAR_OVERRIDE", "u32,f32->", var, 0)
         end)
         """
         diags, _, _ = self._validate(src)
@@ -109,6 +113,7 @@ class ValidateLuauScriptsTests(unittest.TestCase):
                 ("vise-native-signature", "VISE::_CLEAR_TEXT_LABEL"),
                 ("vise-native-signature", "VISE::_LOAD_OUTFIT_COLLECTION"),
                 ("vise-native-signature", "VISE::_CREATE_VEHICLE"),
+                ("vise-native-signature", "VISE::_SET_TIMECYCLE_VAR_OVERRIDE"),
             ],
         )
         self.assertTrue(all(d.severity == "error" for d in diags))
@@ -1442,6 +1447,202 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         vise.on_tick(function()
             ListMenu.update()
             Prompt.remove_all()
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_vise_add_text_message_by_name_and_hash(self) -> None:
+        good_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "VISE::_ADD_TEXT_MESSAGE", "u32->b", 0xF26D2F0F)
+            pcall(vise.native.call, "0x5649534554584D31", "u32->bool", 0xF26D2F0F)
+        end)
+        """
+        good_diags, hashes_checked, names_checked = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+        self.assertEqual(hashes_checked, 1)
+        self.assertEqual(names_checked, 1)
+
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "VISE::_ADD_TEXT_MESSAGE", "u32->", 0xF26D2F0F)
+            pcall(vise.native.call, "0x5649534554584D31", "str->b", "msg")
+        end)
+        """
+        bad_diags, _, _ = self._validate(bad_src)
+        self.assertEqual(
+            [(d.rule, d.native) for d in bad_diags],
+            [
+                ("vise-native-signature", "VISE::_ADD_TEXT_MESSAGE"),
+                ("vise-native-signature", "VISE::_ADD_TEXT_MESSAGE"),
+            ],
+        )
+
+    def test_gameui_api_typo_and_unknown_members(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            vise.game_ui.notice("tip", "Hi", "Body")
+            vise.gameui.no_such_fn()
+            vise.gameui.phone.not_a_phone_fn()
+            vise.gameui.settings.bad_row()
+            vise.gameui.radio.bad_station()
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in diags], ["unknown-gameui-api"] * 5)
+        self.assertTrue(all(d.severity == "error" for d in diags))
+        self.assertIn("vise.gameui", diags[0].message)
+
+        good_src = """
+        vise.on_tick(function()
+            if vise.gameui.available() then
+                local _s = vise.gameui.status()
+                local id = vise.gameui.notice("tip", "Hi", "Body", nil, 5)
+                vise.gameui.cancel(id)
+                vise.gameui.phone.app_add("demo", "Demo")
+                vise.gameui.pause.row_add("Demo")
+                local sec = vise.gameui.settings.section_add("Demo")
+                vise.gameui.settings.row_add(sec, "Flag", "bool", true)
+                local st = vise.gameui.radio.station_add("VISE FM")
+                vise.gameui.radio.tile_set(st, "0x1")
+            end
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_gameui_invalid_args_kind_seconds_settings_and_zero_keys(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            vise.gameui.notice("hint", "T", "B", nil, 5)
+            vise.gameui.notice(9, "T", "B", nil, 5)
+            vise.gameui.notice("tip", "T", "B", nil, -2)
+            vise.gameui.hud(4, "T", "B", nil, -0.5)
+            vise.gameui.settings.row_add(1, "Label", "slider", false)
+            vise.gameui.settings.row_add(1, "Label", "bool", "yes")
+            vise.gameui.page_close("0x0")
+            vise.gameui.picture_release(0)
+            vise.gameui.phone.wallpaper_set("0x0000000000000000")
+            vise.gameui.radio.tile_set(1, "0")
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in diags], ["invalid-gameui-arg"] * 10)
+        self.assertTrue(all(d.severity == "error" for d in diags))
+
+        good_src = """
+        vise.on_tick(function()
+            vise.gameui.notice("toast", "T", "B", nil, 0)
+            vise.gameui.notice(0, "T", "B", nil, 5.5)
+            vise.gameui.hud(11, "T", "B", nil, 4)
+            vise.gameui.settings.row_add(1, "Label")
+            vise.gameui.settings.row_add(1, "Flag", "bool", false)
+            vise.gameui.settings.row_add(1, "Flag2", 0, 1)
+            vise.gameui.page_close("0x1")
+            vise.gameui.picture_release("12345")
+            vise.gameui.phone.wallpaper_set("0x1")
+            vise.gameui.radio.tile_set(1, "0x1")
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_gameui_in_ui_callback_flags_mutators_and_allows_status_reads(self) -> None:
+        bad_src = """
+        local function draw_hud()
+            vise.gameui.notice("tip", "Hi", "Body")
+        end
+        vise.ui.on_hud(draw_hud)
+        vise.ui.on_menu(function()
+            if vise.ui.button("Notify") then
+                vise.gameui.prompt("Press E")
+                pcall(vise.gameui.phone.app_add, "id", "Label")
+            end
+        end)
+        vise.ui.on_render(function()
+            vise.gameui.radio.station_add("VISE")
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in diags], ["gameui-in-ui-callback"] * 4)
+        self.assertTrue(all(d.severity == "error" for d in diags))
+
+        good_src = """
+        vise.ui.on_menu(function()
+            if vise.gameui.available() then
+                vise.ui.text(vise.gameui.status())
+            end
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_memory_read_size_and_swapped_args(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            vise.memory.read("0x1000", 0)
+            vise.memory.read("0x1000", 4097)
+            vise.memory.read("0x1000", 4.5)
+            vise.memory.read(16, "0x1000")
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in diags], ["invalid-memory-read-size"] * 4)
+        self.assertTrue(all(d.severity == "error" for d in diags))
+
+        good_src = """
+        vise.on_tick(function()
+            local _a = vise.memory.read("0x1000", 1)
+            local _b = vise.memory.read("0x1000", 4096)
+            local _c = vise.memory.read(addr_var, size_var)
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_asset_api_path_extension_and_font_size_checks(self) -> None:
+        bad_src = """
+        vise.ui.on_hud(function()
+            vise.ui.load_font("fonts/bad.woff2", 18)
+            vise.ui.load_font("../escape.ttf", 18)
+            vise.ui.load_font("fonts/ok.ttf", 4)
+            vise.ui.load_font("fonts/ok.otf", 200)
+            vise.ui.draw_image("C:\\abs\\icon.png", 0, 0, 32, 32)
+            vise.ui.draw_image("icons/bad.webp", 0, 0, 32, 32)
+        end)
+        vise.on_tick(function()
+            vise.audio.play("/etc/beep.wav")
+            vise.audio.play("sfx/music.mp3")
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual(
+            [d.rule for d in diags],
+            [
+                "invalid-font-arg",
+                "invalid-font-arg",
+                "invalid-font-arg",
+                "invalid-font-arg",
+                "invalid-image-arg",
+                "invalid-image-arg",
+                "invalid-audio-arg",
+                "invalid-audio-arg",
+            ],
+        )
+        self.assertTrue(all(d.severity == "error" for d in diags))
+
+        good_src = """
+        vise.ui.on_hud(function()
+            vise.ui.load_font("fonts/inter.ttf", 6)
+            vise.ui.load_font("fonts/inter.otf", 128)
+            vise.ui.draw_image("examples/game_ui_demo/icon.png", 10, 10, 64, 64)
+            vise.ui.draw_image("images/banner.JPEG", 10, 10, 64, 64)
+        end)
+        vise.on_tick(function()
+            vise.audio.play("examples/game_ui_demo/click.wav")
+            vise.audio.play("examples/game_ui_demo/track.opus")
+            vise.audio.play(dynamic_sound_path)
         end)
         """
         good_diags, _, _ = self._validate(good_src)

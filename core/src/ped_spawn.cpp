@@ -61,7 +61,7 @@ void call_handler_thunk(void* user)
 // number of spawns.
 constexpr std::size_t kPinHolders = 32u;
 std::array<std::array<uint64_t, 4>, kPinHolders> g_pin_holders{};
-std::size_t g_pin_next = 0u;
+std::atomic<std::size_t> g_pin_next{0u};
 
 struct PinCall {
     void (*fn)(void*, void*) = nullptr;
@@ -79,8 +79,8 @@ bool pin_task_guarded(const PedSpawnNative& native, const char* step, void* task
 {
     if (!native.pin_task || !task)
         return true;
-    auto& holder = g_pin_holders[g_pin_next % kPinHolders];
-    ++g_pin_next;
+    const std::size_t slot = g_pin_next.fetch_add(1u, std::memory_order_relaxed) % kPinHolders;
+    auto& holder = g_pin_holders[slot];
     std::memset(holder.data(), 0, sizeof(holder));
     PinCall call{native.pin_task, holder.data(), task};
     const FaultReport report = invoke_guarded(pin_thunk, &call);
@@ -95,7 +95,7 @@ bool pin_task_guarded(const PedSpawnNative& native, const char* step, void* task
 bool call_handler(const PedSpawnNative& native, const char* step, void* handler,
                   uint64_t* args, uint32_t count, uint64_t* result) noexcept
 {
-    if (!handler)
+    if (!handler || count > kMaxArgs || (count > 0u && !args))
         return false;
     alignas(32) uint64_t arg_cells[kMaxArgs]{};
     alignas(32) uint64_t result_cells[16]{};
@@ -121,11 +121,18 @@ bool call_handler(const PedSpawnNative& native, const char* step, void* handler,
 
 vise_status_t ped_spawn_native(void* user, NativeCallContext& ctx) noexcept
 {
-    auto& native = *static_cast<PedSpawnNative*>(user);
+    auto* const native_ptr = static_cast<PedSpawnNative*>(user);
+    if (!native_ptr)
+        return VISE_ERR_INTERNAL;
+    auto& native = *native_ptr;
     if (native.disabled.load(std::memory_order_acquire))
         return VISE_ERR_UNAVAILABLE;
     if (!native.thread_ready || !native.thread_ready())
         return VISE_ERR_UNAVAILABLE;
+    const bool use_variant_path =
+        (native.natives != nullptr && native.find_ped_task_token != nullptr);
+    if (!native.game.request_model || (!use_variant_path && !native.game.create_ped))
+        return VISE_ERR_INTERNAL;
     if (ctx.arg_count < ped_spawn_native_args)
         return VISE_ERR_INVALID_ARG;
 

@@ -916,6 +916,64 @@ end)
 - After a fault in the game's code the native turns itself off until the game restarts; calls then raise an error.
 - Offered when the game's profile has `hooks.vehicle_create` (`profiles/1.0.2.1.json` does). Calling it on a VISE without it raises an error, so wrap the call in `pcall` if your mod should run there too.
 
+## Holding a Timecycle Variable
+
+The game's timecycle gives every frame a set of values: the strength of the vignette, of the weather's colour grade, of bloom, fog, exposure and many more. Each frame it copies the weather's values into one array, then applies its timecycle modifiers on top (the scripts' `GRAPHICS::SET_TIMECYCLE_MODIFIER` among them). `VISE::_SET_TIMECYCLE_VAR_OVERRIDE` holds one of those values at your own: VISE writes it into the array each frame, after the game's modifiers, until you clear it.
+
+A variable is named by the `vise.joaat` hash of its name, spelled as the game's timecycle files spell it (`postfx_vignette_intensity`, for example).
+
+This example turns the picture black and white on `F7` (`postfx_desaturation` at 0), gives the colours back on the next press, and logs the value the game had:
+
+```luau
+local SATURATION = vise.joaat("postfx_desaturation")
+local held = false
+
+local function hold(on: boolean)
+    local ok, result
+    if on then
+        ok, result = pcall(vise.native.call, "VISE::_SET_TIMECYCLE_VAR_OVERRIDE", "u32,f32->b",
+            SATURATION, 0)
+    else
+        ok, result = pcall(vise.native.call, "VISE::_CLEAR_TIMECYCLE_VAR_OVERRIDE", "u32->b",
+            SATURATION)
+    end
+    if not ok then
+        vise.log("black and white: " .. tostring(result))
+        return
+    end
+    held = on and result
+end
+
+vise.on_tick(function()
+    if not vise.native.available() then
+        return
+    end
+    if vise.input.just_pressed("F7") then
+        local ok, game = pcall(vise.native.call, "VISE::_GET_TIMECYCLE_VAR", "u32->f32", SATURATION)
+        if ok then
+            vise.log(string.format("the game's saturation: %.2f", game))
+        end
+        hold(not held)
+    end
+end)
+
+vise.on_unload(function(reason: string)
+    if reason ~= "shutdown" and held then
+        hold(false)
+    end
+end)
+```
+
+- `VISE::_SET_TIMECYCLE_VAR_OVERRIDE` (`"u32,f32->b"`) returns `true` when the variable exists and holds the value from the next frame on. Setting it again replaces the value. It returns `false` for a name the game doesn't have, and when 64 variables already have an override.
+- `VISE::_CLEAR_TIMECYCLE_VAR_OVERRIDE` (`"u32->b"`) gives the variable back to the game from the next frame on; `true` when it had an override. Its override slot is free from the next frame on.
+- `VISE::_GET_TIMECYCLE_VAR` (`"u32->f32"`) is the value the game gave the variable in the last frame, before any override (also just after a clear, while the frame still has the override), so a mod can scale the game's own value (half of it: set it to half of what this returns, each tick). It returns NaN for a name the game doesn't have.
+- Much of the game's look comes from its own timecycle modifiers, not from the weather files. On 1.0.2.1 in normal play, for example, `postfx_vignette_intensity` is often already 0: the darker top and sides of the screen come from the `postfx_grad_*` screen gradient (its `*_col_mult` and `*_dynamic_mult` values), and a warm tint from `color_temperature_target` and `color_temperature_tint`. Read the values with `VISE::_GET_TIMECYCLE_VAR` before choosing which to hold.
+- An override stays until a script clears it or the game exits, whichever script set it: clear your own, in `vise.on_unload` too.
+- The variable names are the element names in the game's timecycle files (`common:/data/timecycle/*.xml`).
+- VISE hooks the game function that applies the timecycle modifiers each frame and writes the overrides once it returns. With no override set, the hook writes nothing.
+- After a fault while reading the game's name table the natives turn themselves off until the game restarts; calls then raise an error.
+- Offered when the game's profile has `hooks.timecycle_vars` (`profiles/1.0.2.1.json` does). Calling them on a VISE without it raises an error, so wrap the calls in `pcall` if your mod should run there too.
+
 ## 8. Packaging a Luau Mod ZIP for Ignition / VISE
 
 Package your mod so users or launchers (Ignition, CNF-Larp, `vise-manage.py`) can extract it directly into `<runner-bin-dir>/` without overwriting VISE core files or user configs.

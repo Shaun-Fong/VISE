@@ -47,6 +47,40 @@ typedef enum vise_gameui_notice_kind {
     VISE_GAMEUI_NOTICE_CHOICE = 5
 } vise_gameui_notice_kind_t;
 
+/* The UI kit's game atlas (game_atlas): the game's own font glyphs and button
+ * icons, drawn from its files at run time into one picture. Rectangles are in
+ * atlas pixels. */
+typedef struct vise_gameui_glyph {
+    uint32_t code;
+    uint16_t x, y, w, h;
+    int16_t xoff, advance;
+} vise_gameui_glyph;
+
+typedef struct vise_gameui_atlas_font {
+    const char* face; /* plain, bold, condensed, heavy */
+    uint32_t size;    /* the pixel size the glyphs were drawn at */
+    int32_t line, ascent, descent, pad, cap_top, cap;
+    uint32_t glyph_count;
+    const vise_gameui_glyph* glyphs;
+} vise_gameui_atlas_font;
+
+typedef struct vise_gameui_atlas_rect {
+    const char* name;
+    uint16_t x, y, w, h;
+} vise_gameui_atlas_rect;
+
+typedef struct vise_gameui_atlas {
+    uint64_t key;          /* the picture key to draw it with */
+    uint32_t texture_hash; /* joaat of its name, vise_ui_kit_game_atlas */
+    uint32_t width, height;
+    uint32_t font_count;
+    const vise_gameui_atlas_font* fonts;
+    uint32_t shape_count; /* the kit's own drawn shapes: white, circle, ... */
+    const vise_gameui_atlas_rect* shapes;
+    uint32_t icon_count; /* lock, arrow_right, arrow_left, tick, btn_a, ... */
+    const vise_gameui_atlas_rect* icons;
+} vise_gameui_atlas;
+
 typedef struct vise_gameui_api_v1 {
     /* sizeof(vise_gameui_api_v1) and VISE_GAMEUI_API_VERSION. */
     uint32_t size;
@@ -244,6 +278,52 @@ typedef struct vise_gameui_api_v1 {
         void* ctx,
         uint64_t asset_key,
         uint64_t picture_key);
+    /* The UI kit's game atlas, built once a session from the game's own
+     * gfxfontlib_efigs.gfx and input_icons.gfx (nothing is stored on disk).
+     * Call it from the game thread until it hands back the atlas:
+     *   VISE_OK, *out_atlas NULL, reason "building": the first calls read the
+     *     files and draw the atlas on a worker thread, a later one adds it as
+     *     a picture;
+     *   VISE_OK, *out_atlas set: ready; the same pointer for the session;
+     *   VISE_ERR_NOT_FOUND and a reason: a game archive it reads is not open
+     *     (the game opens some only when it needs them). Not final at first:
+     *     a call 10 seconds or more after a failed try tries again, up to 60
+     *     tries (about ten minutes); keep calling now and then until then;
+     *   any other error and a reason: it cannot be built this session (the
+     *     same answer every time). UNAVAILABLE off the game thread is not final.
+     * The atlas picture belongs to VISE: picture_release refuses it. */
+    vise_status_t (VISE_CALL* game_atlas)(
+        void* ctx,
+        const vise_gameui_atlas** out_atlas,
+        const char** out_reason);
+
+    /* Game texture sets (the game's own picture dictionaries), on the game
+     * thread. set_key is the set's 64-bit name hash. texture_set_request asks
+     * the game to load the set and holds it until texture_set_release;
+     * *out_loaded is 1 once its pictures can be drawn, 0 while loading. A set
+     * the game has loaded already is reported loaded and not held (release
+     * then answers NOT_FOUND). At most 32 holds; VISE gives every hold back
+     * when it unloads. NOT_FOUND: no set by that key; INVALID_ARG: a zero
+     * key, or one of VISE's own pictures. */
+    vise_status_t (VISE_CALL* texture_set_request)(void* ctx, uint64_t set_key, int32_t* out_loaded);
+    vise_status_t (VISE_CALL* texture_set_release)(void* ctx, uint64_t set_key);
+
+    /* Appended phone state & screen-rect queries (safe from both script and
+     * render/UI threads). Callers with older tables must check
+     * size >= offsetof(field) + sizeof(field). */
+    vise_status_t (VISE_CALL* phone_is_open)(void* ctx, int32_t* out_open);
+    vise_status_t (VISE_CALL* phone_screen_rect)(
+        void* ctx,
+        float* out_x,
+        float* out_y,
+        float* out_w,
+        float* out_h);
+    vise_status_t (VISE_CALL* phone_set_screen_rect)(
+        void* ctx,
+        float x,
+        float y,
+        float w,
+        float h);
 } vise_gameui_api_v1;
 
 #ifdef __cplusplus

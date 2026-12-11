@@ -384,6 +384,53 @@ bool test_fault_unlocks_and_disables()
     return true;
 }
 
+bool test_not_set_up()
+{
+    reset_fake();
+    HudHintNative empty{};
+    empty.thread_ready = fake_thread_ready;
+    NativeCallContext ctx;
+    push_call(ctx, "t", "b", 1.0f);
+    CHECK(hud_hint_native(&empty, ctx) == VISE_ERR_INTERNAL);
+    CHECK(hud_hint_native(nullptr, ctx) == VISE_ERR_INTERNAL);
+
+    HudHintNative partial{};
+    make_native(partial);
+    partial.game.post = nullptr;
+    CHECK(hud_hint_native(&partial, ctx) == VISE_ERR_INTERNAL);
+    partial.game.post = fake_post;
+    partial.game.native_lock = nullptr;
+    CHECK(hud_hint_native(&partial, ctx) == VISE_ERR_INTERNAL);
+    CHECK(g_fake.calls.empty());
+    return true;
+}
+
+bool test_invalid_utf8_refused()
+{
+    reset_fake();
+    HudHintNative native;
+    make_native(native);
+    const auto bad = [&](const char* title, const char* body) {
+        g_fake.calls.clear();
+        NativeCallContext ctx;
+        push_call(ctx, title, body, 1.0f);
+        return hud_hint_native(&native, ctx) == VISE_ERR_INVALID_ARG && g_fake.calls.empty();
+    };
+    CHECK(bad("\x80", "ok"));
+    CHECK(bad("ok", "\xC0\xAF"));
+    CHECK(bad("ok", "\xED\xA0\x80"));
+    CHECK(bad("ok", "\xF4\x90\x80\x80"));
+    CHECK(bad("ok", "\xC2\x9F"));
+    CHECK(bad("ok", "trunc\xE2\x9C"));
+
+    NativeCallContext ok;
+    push_call(ok, "CAF\xC3\x89", "Go \xF0\x9F\x9A\x97", 1.0f);
+    CHECK(hud_hint_native(&native, ok) == VISE_OK);
+    CHECK(g_fake.title == "CAF\xC3\x89");
+    CHECK(g_fake.body == "Go \xF0\x9F\x9A\x97");
+    return true;
+}
+
 bool test_resolve()
 {
     HudHintHook hook{};
@@ -410,6 +457,10 @@ bool test_resolve()
     CHECK(untouched.post == nullptr);
     hook.vtable2 = 0u;
     CHECK(!resolve_hud_hint(hook, 0x140000000ull, 0x1000u, untouched));
+    hook.vtable2 = 0xBu * 0x100u;
+    CHECK(!resolve_hud_hint(hook, 0ull, 0x1000u, untouched));
+    CHECK(!resolve_hud_hint(hook, 0x140000000ull, 0u, untouched));
+    CHECK(!resolve_hud_hint(hook, ~uint64_t{0u} - 0x100u, 0x1000u, untouched));
     return true;
 }
 
@@ -429,6 +480,8 @@ int main()
         {"bad_arguments_touch_nothing", test_bad_arguments_touch_nothing},
         {"wrong_thread", test_wrong_thread},
         {"fault_unlocks_and_disables", test_fault_unlocks_and_disables},
+        {"not_set_up", test_not_set_up},
+        {"invalid_utf8_refused", test_invalid_utf8_refused},
         {"resolve", test_resolve},
     };
     int failed = 0;

@@ -5,8 +5,10 @@
 #include <vise/native_registry.hpp>
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace vise::offline {
 
@@ -54,6 +56,7 @@ public:
 
     bool overlay_enabled() const noexcept;
     std::size_t ui_count() const noexcept;
+    void log(vise_log_level_t level, std::string_view message) const noexcept;
 
     // Optional native/interface registry exposed via ABI 1.1 ("natives" capability).
     // Caller must keep the registry alive until Core is destroyed or cleared with nullptr.
@@ -112,7 +115,7 @@ public:
         StartDiagnostic start_diagnostic_{};
         vise::core::FaultReport last_fault_{};
         vise_plugin_shutdown_fn shutdown_ = nullptr;
-        State state_ = State::stopped;
+        std::atomic<State> state_{State::stopped};
     };
 
 private:

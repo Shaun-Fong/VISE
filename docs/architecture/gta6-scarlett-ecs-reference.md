@@ -546,3 +546,42 @@ Instead, vehicle customization uses 32-bit shop-item hashes applied to **`CVehic
 | Vehicle Customization | 32 integer-index setters (`SET_VEHICLE_MOD`, RGB) | **Removed** -> 32-bit shop-item hashes on `CVehicleModComponent` (`CVehicleECS_C1E`) |
 | Wallet Cash & Weapons | `STAT_SET_INT` / `GIVE_WEAPON_TO_PED` | **`CPedECS_C26` `CInventory*`** -> cash item `0x96F2DE61` (`+0x18`) & weapon tx queue `0x02EE4C60` |
 | Entity Property Access | Monolithic `CEntity`/`CPed`/`CVehicle` offsets | **ECS pools via `entity+0x9C`** (`CVehicleECS` `0x40000`, `CPedECS` `0x60000`, `CObjectECS` `0x80000`, `g_EcsDomainRegistry` `0x0ABBF3B0`) |
+
+---
+
+## 8. Additional Live Runtime Offsets (Equipped Weapon, Seats, Camera & UI State)
+
+Community-verified `1.0.2.1` (COFF timestamp `0x6AF783D4`) offsets used by live runners and plugins without per-frame native calls:
+
+### 8.1 Equipped Weapon, Current Vehicle & Seat References (#85)
+
+- **Equipped Weapon in Hand:** `CPedECS_C4B + 0x1714` (`u32`) holds the equipped weapon hash (`WEAPON_UNARMED = 0xA2719263` when hands are empty).
+- **Ped's Current Vehicle:**
+  - **Primary path:** `CPedECS_C47 + 0x898` (`CVehicle*`) while bit `0x20` of `CPedECS_C47 + 0x10` is set.
+  - **Fallback path:** bit `0` of `CPedECS_C46 + 0xDB2`, with the vehicle pointer at `CPedECS_C46 + 0xDA0`.
+- **Vehicle Seat References:**
+  - Look up slot `+0x77` for the vehicle's entity type in `g_EcsDomainRegistry` (`0x0ABBF3B0`, stride `0x238`).
+  - Seat manager at seat component `+0x40`: byte `+0x00` is the driver seat index (`0..15`); `+0x44` holds 16 `u32` ped pool references (one per seat).
+  - Reference validity check against the pool slot flag: `(slot_flag & 0x07FE0000) == (ref & 0xFFFE0000)` against the main ped pool (`0x0ABB6918`) or fallback ped entity pool (`0x0ABBE7D8`).
+- **Vehicle Model Class (`CVehicleModelInfo + 0x1DC`, `u32`):** `0` = car, `1` = plane, `5` = helicopter, `6` = blimp (`9..11` with `([+0x408] >> 7)` = jetski); aircraft bitmask check: `(0x62 >> type) & 1`.
+
+### 8.2 Vehicle Camera Auto-Centre & On-Foot Look Input (#84)
+
+- **Vehicle Camera Auto-Centre (`RVA 0x00B69900`):**
+  - Signature: `void auto_centre_update(void* ac, uint8_t flag)` (`rcx`, `dl`; single call site at `0x007C5EE1`, `flag == 0` while in a vehicle).
+  - Object layout: `+0xD8` followed heading ptr, `+0xE0` pitch ptr, `+0xE8` output ptr, `+0xF0` four output floats, `+0x48` / `+0x64` / `+0x80` / `+0x9C` four `0x1C`-byte damped springs (velocity `+0x04`, value `+0x10`, scale `+0x18`), and `+0x178` reset float.
+- **On-Foot Look Input (`look_pull`, `RVA 0x00E4E3D0`):**
+  - Prologue: `41 57 41 56 56 57 55 53`. Fills the shared look input block read by both on-foot cameras: `+0x00` heading (radians), `+0x04` pitch (radians), `+0x30` / `+0x34` camera zoom scale.
+
+### 8.3 Pause/Menu Flags, HUD Screen Table, Map Handler & `EXIT_GAME` (#82)
+
+- **Out-of-Play Flags (non-zero means out of gameplay):**
+  - `0x09848C01` (`u8`): front end active
+  - `0x0ABBE2E0` (`u8`): user pause
+  - `0x0ABBE2E1` (`u8`): menu pause
+  - `0x07446278` (`u8`): system pause
+  - `0x07453ED0` (`u32`): extra pause
+  - `[0x09E24DF8] + 0x14` (`u32`): modal/alert screen showing
+- **HUD Screen Table (`0x0999ABD8`):** Manager `+0x20` points to a JOAAT-sorted array of 16-byte entries (`u32 hash`, `+0x08` component ptr), count `u16` at `+0x28`. Visibility (matching `0x052295A0`): vtable slot `+0x28 == base + 0x04DF8430`, `u8 [+0x3A] == 2`, `u16 [+0x38] == 0`, and `u32 vis = [+0x34]` satisfies `(vis & 2) || !(vis & 1)`. Known hashes: `PauseMenu = 0x01C46AD2`, `ShopMenu = 0x4CE02008`, `QuickSelect = 0x2C790E9C`.
+- **Map Input Handler:** Vtable `0x061BAE50` (map manager `0x074FC260`): update `0x02322EA0` (`41 57 41 56 41 55 41 54`), bind `0x02323DF0`, unbind `0x02322A20`, destructor `0x02322DC0`; helpers: target delta `0x022DAAC0`, pivot zoom `0x022DAF20`, screen-to-world `0x022DA8C0`, set cursor `0x023246D0`.
+- **Pause Menu `EXIT_GAME`:** `StateDispatchScriptEvent` enter vtable slot 8 (`0x062F1010` -> `0x027DD320`, prologue `56 57 48 83 EC 38 48 8D 7C 24 20`) dispatches the state hash at `state + 0x20` (`EXIT_GAME = 0xF352993A`).

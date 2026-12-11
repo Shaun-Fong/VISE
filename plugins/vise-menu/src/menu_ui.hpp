@@ -45,6 +45,13 @@ inline constexpr std::array<float, 9> kUiScalePresets = {
     0.85f, 1.00f, 1.25f, 1.50f, 2.00f, 2.50f, 3.00f, 4.00f, 5.00f,
 };
 
+// Menu text size on top of ui_scale. Capped at 1.30x so body text still fits the row height.
+inline constexpr float kFontScaleMin = 0.85f;
+inline constexpr float kFontScaleMax = 1.30f;
+inline constexpr std::array<float, 4> kFontScalePresets = {
+    0.85f, 1.00f, 1.15f, 1.30f,
+};
+
 inline constexpr float kMenuOpacityMin = 0.80f;
 inline constexpr float kMenuOpacityMax = 1.00f;
 inline constexpr float kMenuOpacityDefault = 0.95f;
@@ -57,6 +64,27 @@ inline constexpr std::array<float, 4> kMenuOpacityPresets = {
         return kUiScaleDefault;
     }
     return std::clamp(v, kUiScaleMin, kUiScaleMax);
+}
+
+[[nodiscard]] inline float sanitize_font_scale(float v) noexcept {
+    if (!std::isfinite(v)) {
+        return 1.0f;
+    }
+    return std::clamp(v, kFontScaleMin, kFontScaleMax);
+}
+
+[[nodiscard]] inline int font_scale_to_preset_index(float v) noexcept {
+    const float clamped = sanitize_font_scale(v);
+    int best_idx = 1; // 1.00x
+    float best_diff = 999.0f;
+    for (std::size_t i = 0u; i < kFontScalePresets.size(); ++i) {
+        const float diff = std::fabs(clamped - kFontScalePresets[i]);
+        if (diff < best_diff) {
+            best_diff = diff;
+            best_idx = static_cast<int>(i);
+        }
+    }
+    return best_idx;
 }
 
 [[nodiscard]] inline int ui_scale_to_preset_index(float v) noexcept {
@@ -118,6 +146,7 @@ struct MenuSettings {
     float pos_y = 0.036f;
     float width = 0.225f; // Classic GTAVMenuBase 22.5% screen width
     float ui_scale = kUiScaleDefault; // Global UI & HUD scale multiplier (0.85x..5.00x)
+    float font_scale = 1.0f; // Menu text size multiplier on top of ui_scale (0.85x..1.30x)
     float menu_opacity = kMenuOpacityDefault; // Panel background opacity (0.80..1.00, default 0.95)
     int toggle_vk = 0x73; // VK_F4 (also VK_INSERT accepted as secondary)
     bool show_telemetry_hud = false; // Compact corner Telemetry HUD bar (default OFF)
@@ -210,6 +239,34 @@ struct MenuPanelBounds {
     float height = 0.0f;
 };
 
+// Panel geometry and base text sizes of the main menu column, shared by the
+// renderer and menu_panel_bounds() so both always agree.
+//
+// Every size is tuned for a surface 1080 pixels tall. On a taller surface
+// (1440p, 4K) the whole panel grows with the surface height, so the menu keeps
+// the same share of the screen. `scale` is that growth times the user's
+// ui_scale: multiply any fixed pixel size of the panel by it. `text_scale` is
+// `scale` times the user's font_scale: multiply text sizes, and controls that
+// hold text, by it.
+struct MenuLayout {
+    float scale = 1.0f;
+    float text_scale = 1.0f;
+    float menu_x = 0.0f;
+    float menu_y = 0.0f;
+    float menu_w = 0.0f;
+    float pad_x = 0.0f;
+    float header_h = 0.0f;
+    float sub_h = 0.0f;
+    float filter_h = 0.0f;
+    float row_h = 0.0f;
+    float footer_h = 0.0f;
+    float body_ref = 0.0f;  // Row text size at scale 1.0; text sizes derive from it.
+    float body_size = 0.0f; // body_ref * text_scale.
+};
+
+[[nodiscard]] MenuLayout compute_menu_layout(const MenuSettings& settings, float screen_w, float screen_h,
+                                             bool show_filter) noexcept;
+
 // Pure GTAVMenuBase-inspired menu state & ImDrawList canvas renderer.
 // Zero standard ImGui windows or widgets — every pixel is drawn directly onto
 // the transparent overlay draw list.
@@ -218,8 +275,14 @@ public:
     MenuUi();
 
     void set_settings(const MenuSettings& s) noexcept {
+        const MenuSettings defaults{};
         MenuSettings clean = s;
+        clean.theme = std::clamp(clean.theme, 0, static_cast<int>(ThemeId::Count) - 1);
+        clean.width = std::isfinite(clean.width) ? std::clamp(clean.width, 0.18f, 0.30f) : defaults.width;
+        clean.pos_x = std::isfinite(clean.pos_x) ? std::clamp(clean.pos_x, 0.01f, 0.75f) : defaults.pos_x;
+        clean.pos_y = std::isfinite(clean.pos_y) ? std::clamp(clean.pos_y, 0.01f, 0.40f) : defaults.pos_y;
         clean.ui_scale = sanitize_ui_scale(clean.ui_scale);
+        clean.font_scale = sanitize_font_scale(clean.font_scale);
         clean.menu_opacity = sanitize_menu_opacity(clean.menu_opacity);
         if (std::fabs(clean.ui_scale - settings_.ui_scale) > 0.001f ||
             std::fabs(clean.width - settings_.width) > 0.0005f ||

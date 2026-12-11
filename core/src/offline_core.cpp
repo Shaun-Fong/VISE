@@ -303,6 +303,12 @@ vise_status_t Core::dispatch_ui(UiTabObserver observer, void* observer_context) 
     return VISE_OK;
 }
 
+void Core::log(vise_log_level_t level, std::string_view message) const noexcept
+{
+    if (sink_)
+        sink_(log_context_, level, {message.data(), message.size()});
+}
+
 Core::Plugin::Plugin(Core& core) noexcept
     : core_(core),
       api_{sizeof(vise_host_api_v1), VISE_ABI_MAJOR, VISE_ABI_MINOR, this,
@@ -478,6 +484,10 @@ bool Core::Plugin::faulted() const noexcept
 
 void VISE_CALL Core::Plugin::log(void* ctx, vise_log_level_t level, vise_str_view_t message) noexcept
 {
+    if (!ctx)
+        return;
+    if (!message.data)
+        message.len = 0u;
     const auto& plugin = *static_cast<Plugin*>(ctx);
     if (plugin.state_ != State::stopped && plugin.core_.sink_)
         plugin.core_.sink_(plugin.core_.log_context_, level, message);
@@ -489,7 +499,7 @@ vise_status_t VISE_CALL Core::Plugin::register_tick(void* ctx, vise_tick_fn call
     if (!out)
         return VISE_ERR_INVALID_ARG;
     *out = {};
-    if (!callback)
+    if (!ctx || !callback)
         return VISE_ERR_INVALID_ARG;
 
     auto& plugin = *static_cast<Plugin*>(ctx);
@@ -500,7 +510,11 @@ vise_status_t VISE_CALL Core::Plugin::register_tick(void* ctx, vise_tick_fn call
 
 vise_status_t VISE_CALL Core::Plugin::unregister_tick(void* ctx, vise_handle_t handle) noexcept
 {
+    if (!ctx)
+        return VISE_ERR_INVALID_ARG;
     auto& plugin = *static_cast<Plugin*>(ctx);
+    if (plugin.state_ == State::stopped)
+        return VISE_ERR_NOT_FOUND;
     auto* slot = plugin.core_.find(handle);
     if (!slot || slot->owner != &plugin)
         return VISE_ERR_NOT_FOUND;
@@ -511,7 +525,7 @@ vise_status_t VISE_CALL Core::Plugin::unregister_tick(void* ctx, vise_handle_t h
 
 vise_status_t VISE_CALL Core::Plugin::query(void* ctx, vise_str_view_t name, int32_t* out) noexcept
 {
-    if (!out || (!name.data && name.len))
+    if (!ctx || !out || (!name.data && name.len))
         return VISE_ERR_INVALID_ARG;
     const auto& plugin = *static_cast<Plugin*>(ctx);
     const bool active = plugin.state_ == State::starting || plugin.state_ == State::running;
@@ -529,8 +543,12 @@ vise_status_t VISE_CALL Core::Plugin::register_ui(void* ctx, vise_str_view_t tab
 {
     if (out)
         *out = {};
+    if (!ctx)
+        return VISE_ERR_INVALID_ARG;
 
     auto& plugin = *static_cast<Plugin*>(ctx);
+    if (plugin.state_ == State::stopped)
+        return VISE_ERR_UNAVAILABLE;
     if (!plugin.core_.overlay_enabled_)
         return VISE_ERR_NOT_SUPPORTED;
     if (!out || !callback || !tab_name.data || tab_name.len == 0 ||
@@ -543,7 +561,11 @@ vise_status_t VISE_CALL Core::Plugin::register_ui(void* ctx, vise_str_view_t tab
 
 vise_status_t VISE_CALL Core::Plugin::unregister_ui(void* ctx, vise_handle_t handle) noexcept
 {
+    if (!ctx)
+        return VISE_ERR_INVALID_ARG;
     auto& plugin = *static_cast<Plugin*>(ctx);
+    if (plugin.state_ == State::stopped)
+        return VISE_ERR_NOT_FOUND;
     if (!plugin.core_.overlay_enabled_)
         return VISE_ERR_NOT_SUPPORTED;
 
@@ -575,6 +597,8 @@ vise_status_t validate_native_call_ctx(const vise_native_ctx_v1* call_ctx) noexc
 vise_status_t VISE_CALL Core::Plugin::invoke_native(void* ctx, uint64_t native_hash,
                                                     vise_native_ctx_v1* call_ctx) noexcept
 {
+    if (!ctx)
+        return VISE_ERR_INVALID_ARG;
     if (const auto status = validate_native_call_ctx(call_ctx); status != VISE_OK)
         return status;
     if (native_hash == 0u)
@@ -605,6 +629,8 @@ vise_status_t VISE_CALL Core::Plugin::invoke_interface(void* ctx, uint32_t type_
                                                        uint32_t method_slot,
                                                        vise_native_ctx_v1* call_ctx) noexcept
 {
+    if (!ctx)
+        return VISE_ERR_INVALID_ARG;
     if (const auto status = validate_native_call_ctx(call_ctx); status != VISE_OK)
         return status;
     if (type_id == 0u)
@@ -635,9 +661,11 @@ vise_status_t VISE_CALL Core::Plugin::invoke_interface(void* ctx, uint32_t type_
 vise_status_t VISE_CALL Core::Plugin::resolve_native_name(void* ctx, vise_str_view_t name,
                                                           uint64_t* out_hash) noexcept
 {
-    if (!out_hash || (!name.data && name.len != 0u) || name.len == 0u)
+    if (!out_hash)
         return VISE_ERR_INVALID_ARG;
     *out_hash = 0u;
+    if (!ctx || !name.data || name.len == 0u)
+        return VISE_ERR_INVALID_ARG;
 
     auto& plugin = *static_cast<Plugin*>(ctx);
     if ((plugin.state_ != State::starting && plugin.state_ != State::running) ||

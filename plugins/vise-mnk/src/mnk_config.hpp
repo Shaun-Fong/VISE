@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -30,6 +31,8 @@ inline constexpr float kMouseSmoothingDefault = 0.35f;
 inline constexpr float kWalkScaleMin          = 0.20f;
 inline constexpr float kWalkScaleMax          = 0.80f;
 inline constexpr float kWalkScaleDefault      = 0.45f;
+
+inline constexpr std::uintmax_t kMaxConfigFileBytes = 256u * 1024u;
 
 struct MnkConfig {
     bool enabled = true;
@@ -64,22 +67,30 @@ inline std::string to_lower_ascii(std::string_view sv) {
     return out;
 }
 
-inline bool parse_bool(std::string_view raw, bool fallback) noexcept {
+[[nodiscard]] inline bool try_parse_bool(std::string_view raw, bool& out) noexcept {
     const std::string lower = to_lower_ascii(trim_ascii(raw));
     if (lower == "1" || lower == "true" || lower == "yes" || lower == "on") {
+        out = true;
         return true;
     }
     if (lower == "0" || lower == "false" || lower == "no" || lower == "off") {
-        return false;
+        out = false;
+        return true;
     }
-    return fallback;
+    return false;
+}
+
+inline bool parse_bool(std::string_view raw, bool fallback) noexcept {
+    bool parsed = fallback;
+    return try_parse_bool(raw, parsed) ? parsed : fallback;
 }
 
 inline float clamp_finite(float val, float fallback, float min_val, float max_val) noexcept {
     if (!std::isfinite(val)) {
         return fallback;
     }
-    return std::clamp(val, min_val, max_val);
+    const float clamped = std::clamp(val, min_val, max_val);
+    return (clamped == 0.0f) ? 0.0f : clamped;
 }
 
 // Locale-independent decimal float parser (handles optional +/- sign and decimal point).
@@ -230,9 +241,12 @@ inline MnkConfig parse_config_text(std::string_view text, bool* out_enabled_expl
         const std::string_view val = detail::trim_ascii(line.substr(eq + 1u));
 
         if (key == "enabled") {
-            cfg.enabled = detail::parse_bool(val, cfg.enabled);
-            if (out_enabled_explicit != nullptr) {
-                *out_enabled_explicit = true;
+            bool parsed_enabled = cfg.enabled;
+            if (detail::try_parse_bool(val, parsed_enabled)) {
+                cfg.enabled = parsed_enabled;
+                if (out_enabled_explicit != nullptr) {
+                    *out_enabled_explicit = true;
+                }
             }
         } else if (key == "mouse_look_on_start") {
             cfg.mouse_look_on_start = detail::parse_bool(val, cfg.mouse_look_on_start);
@@ -305,6 +319,11 @@ inline MnkConfig load_config_file(const std::filesystem::path& path,
     if (!std::filesystem::is_regular_file(path, ec) || ec) {
         return MnkConfig{};
     }
+    ec.clear();
+    const std::uintmax_t file_bytes = std::filesystem::file_size(path, ec);
+    if (ec || file_bytes > kMaxConfigFileBytes) {
+        return MnkConfig{};
+    }
     std::ifstream in(path, std::ios::binary);
     if (!in.is_open()) {
         return MnkConfig{};
@@ -312,6 +331,9 @@ inline MnkConfig load_config_file(const std::filesystem::path& path,
     std::string content(
         (std::istreambuf_iterator<char>(in)),
         std::istreambuf_iterator<char>());
+    if (in.bad()) {
+        return MnkConfig{};
+    }
     if (out_found != nullptr) {
         *out_found = true;
     }
@@ -328,6 +350,9 @@ inline bool save_mnk_config(const std::filesystem::path& path, const MnkConfig& 
     std::error_code ec;
     if (path.has_parent_path()) {
         std::filesystem::create_directories(path.parent_path(), ec);
+        if (ec) {
+            return false;
+        }
     }
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out.is_open()) {
@@ -343,6 +368,13 @@ inline bool save_config_file(const std::filesystem::path& path, const MnkConfig&
     return save_mnk_config(path, cfg);
 }
 
+// UTF-8, not path::string(): that converts through the system code page and
+// throws on a name the code page cannot spell.
+inline std::string utf8_filename(const std::filesystem::path& path) {
+    const auto name = path.filename().u8string();
+    return std::string(name.begin(), name.end());
+}
+
 inline std::filesystem::path resolve_base_dir(const std::filesystem::path& plugin_dir) {
     std::filesystem::path normalized = plugin_dir;
     while (normalized.filename().empty() &&
@@ -350,7 +382,7 @@ inline std::filesystem::path resolve_base_dir(const std::filesystem::path& plugi
            normalized != normalized.parent_path()) {
         normalized = normalized.parent_path();
     }
-    const auto leaf = normalized.filename().string();
+    const auto leaf = utf8_filename(normalized);
     if (detail::to_lower_ascii(leaf) == "plugins" && normalized.has_parent_path()) {
         return normalized.parent_path();
     }
@@ -368,8 +400,15 @@ struct NativeMnkRunnerProbe {
 };
 
 [[nodiscard]] inline const char* detect_native_mnk_runner_reason(const NativeMnkRunnerProbe& probe) {
-    const std::string lower = detail::to_lower_ascii(detail::trim_ascii(probe.exe_name));
-    if (lower == "larp.exe" || lower == "larp" || lower.rfind("larp", 0u) == 0u) {
+    std::string_view exe = detail::trim_ascii(probe.exe_name);
+    const std::size_t last_sep = exe.find_last_of("/\\");
+    if (last_sep != std::string_view::npos) {
+        exe.remove_prefix(last_sep + 1u);
+    }
+    const std::string lower = detail::to_lower_ascii(exe);
+    if (lower.rfind("larp", 0u) == 0u ||
+        lower.find("-larp") != std::string::npos ||
+        lower.find("_larp") != std::string::npos) {
         return "larp-family host exe";
     }
     if (probe.has_larp_env) {

@@ -18,6 +18,7 @@
 #  ifndef NOMINMAX
 #    define NOMINMAX
 #  endif
+#  include <malloc.h>
 #  include <windows.h>
 #  ifdef exception_code
 #    undef exception_code
@@ -219,6 +220,7 @@ struct SignalGuardFrame {
     SignalGuardFrame* prev = nullptr;
     GuardedFn fn = nullptr;
     void* user = nullptr;
+    volatile sig_atomic_t armed = 0;
     volatile int caught_signal = 0;
     volatile int caught_si_code = 0;
     volatile std::uintptr_t fault_ip = 0;
@@ -270,8 +272,10 @@ std::uint32_t map_posix_signal_to_code(int sig, int si_code) noexcept
 
 void fault_guard_signal_handler(int sig, siginfo_t* info, void* uctx)
 {
-    if (tl_signal_guard != nullptr) {
+    if (tl_signal_guard != nullptr && tl_signal_guard->armed != 0) {
         SignalGuardFrame* frame = tl_signal_guard;
+        frame->armed = 0;
+        tl_signal_guard = frame->prev;
         frame->caught_signal = sig;
         frame->caught_si_code = info ? info->si_code : 0;
 
@@ -360,7 +364,9 @@ void install_signal_guard_handlers() noexcept
 VISE_POSIX_NOIPA bool invoke_posix_trampoline() noexcept
 {
     if (sigsetjmp(tl_signal_guard->env, 1) == 0) {
+        tl_signal_guard->armed = 1;
         tl_signal_guard->fn(tl_signal_guard->user);
+        tl_signal_guard->armed = 0;
         return false;
     }
     return true;
@@ -543,6 +549,9 @@ FaultReport invoke_guarded(GuardedFn fn, void* user) noexcept
     CapturedFault captured{};
     if (!invoke_seh_raw(fn, user, &captured))
         return report;
+
+    if (captured.exception_code == static_cast<std::uint32_t>(EXCEPTION_STACK_OVERFLOW))
+        (void)_resetstkoflw();
 
     report.faulted = true;
     report.exception_code = captured.exception_code;

@@ -31,6 +31,7 @@
 namespace {
 
 constexpr double kTelemetryLogIntervalSeconds = 2.0;
+constexpr double kMaxTickDtSeconds = 1.0;
 
 struct TelemetryPluginState {
     vise::Host host{nullptr};
@@ -45,7 +46,10 @@ struct TelemetryPluginState {
     uint32_t last_logged_protagonist = 0u;
 
     std::mutex snapshot_mutex{};
+    vise::Host ui_host{nullptr};
     vise::telemetry::TelemetrySnapshot latest_snapshot{};
+    uint64_t snapshot_seq = 0u;
+    uint64_t formatted_seq = 0u;
     std::string cached_hud_text{};
     uint64_t ui_frames = 0u;
     bool logged_first_ui_frame = false;
@@ -109,47 +113,54 @@ vise::telemetry::TelemetrySnapshot sample_live_telemetry(const vise::game::Nativ
 
 void VISE_CALL on_tick(void* /*user*/, double dt_seconds)
 {
-    if (!std::isfinite(dt_seconds) || dt_seconds <= 0.0)
-        return;
+    try {
+        if (!g_state.host || !std::isfinite(dt_seconds) || dt_seconds <= 0.0)
+            return;
 
-    const vise::game::NativeInvoker inv(g_state.host);
-    if (!inv.ready()) {
-        if (!g_state.logged_offline_notice) {
-            g_state.logged_offline_notice = true;
-            g_state.host.log(VISE_LOG_INFO,
-                             "cpp-telemetry-hud: tick active (offline mode, natives unavailable)");
+        const double clamped_dt = dt_seconds > kMaxTickDtSeconds ? kMaxTickDtSeconds : dt_seconds;
+
+        const vise::game::NativeInvoker inv(g_state.host);
+        if (!inv.ready()) {
+            if (!g_state.logged_offline_notice) {
+                g_state.logged_offline_notice = true;
+                g_state.host.log(VISE_LOG_INFO,
+                                 "cpp-telemetry-hud: tick active (offline mode, natives unavailable)");
+            }
+            return;
         }
-        return;
-    }
 
-    const auto snap = sample_live_telemetry(inv);
-    if (!snap.valid)
-        return;
+        const auto snap = sample_live_telemetry(inv);
+        if (!snap.valid)
+            return;
 
-    {
-        std::lock_guard<std::mutex> lock(g_state.snapshot_mutex);
-        g_state.latest_snapshot = snap;
-    }
+        {
+            std::lock_guard<std::mutex> lock(g_state.snapshot_mutex);
+            g_state.latest_snapshot = snap;
+            ++g_state.snapshot_seq;
+        }
 
-    const auto current_region =
-        vise::telemetry::classify_leonida_region_id(snap.pos_x, snap.pos_y);
+        const auto current_region =
+            vise::telemetry::classify_leonida_region_id(snap.pos_x, snap.pos_y);
 
-    g_state.elapsed_since_log += dt_seconds;
-    const bool region_changed =
-        g_state.logged_first_sample && current_region != g_state.last_logged_region;
-    const bool protagonist_changed =
-        g_state.logged_first_sample && snap.protagonist_hash != g_state.last_logged_protagonist;
+        g_state.elapsed_since_log += clamped_dt;
+        const bool region_changed =
+            g_state.logged_first_sample && current_region != g_state.last_logged_region;
+        const bool protagonist_changed =
+            g_state.logged_first_sample && snap.protagonist_hash != g_state.last_logged_protagonist;
 
-    if (!g_state.logged_first_sample || region_changed || protagonist_changed ||
-        g_state.elapsed_since_log >= kTelemetryLogIntervalSeconds) {
-        g_state.logged_first_sample = true;
-        g_state.elapsed_since_log = 0.0;
-        g_state.last_logged_region = current_region;
-        g_state.last_logged_protagonist = snap.protagonist_hash;
+        if (!g_state.logged_first_sample || region_changed || protagonist_changed ||
+            g_state.elapsed_since_log >= kTelemetryLogIntervalSeconds) {
+            g_state.logged_first_sample = true;
+            g_state.elapsed_since_log = 0.0;
+            g_state.last_logged_region = current_region;
+            g_state.last_logged_protagonist = snap.protagonist_hash;
 
-        const std::string line = vise::telemetry::format_telemetry_line(snap);
-        if (!line.empty())
-            g_state.host.log(VISE_LOG_INFO, line);
+            const std::string line = vise::telemetry::format_telemetry_line(snap);
+            if (!line.empty())
+                g_state.host.log(VISE_LOG_INFO, line);
+        }
+    } catch (...) {
+        // Never allow C++ exceptions to cross the C11 VISE ABI boundary.
     }
 }
 
@@ -160,28 +171,41 @@ void VISE_CALL on_tick(void* /*user*/, double dt_seconds)
  */
 void VISE_CALL on_ui(void* /*user*/)
 {
-    vise::telemetry::TelemetrySnapshot snap{};
-    bool first_frame = false;
+    try {
+        vise::Host host{nullptr};
+        bool snap_valid = false;
+        bool first_frame = false;
 
-    {
-        std::lock_guard<std::mutex> lock(g_state.snapshot_mutex);
-        snap = g_state.latest_snapshot;
-        ++g_state.ui_frames;
-        first_frame = !g_state.logged_first_ui_frame;
-        g_state.logged_first_ui_frame = true;
+        {
+            std::lock_guard<std::mutex> lock(g_state.snapshot_mutex);
+            host = g_state.ui_host;
+            if (!host)
+                return;
 
-        if (snap.valid) {
-            g_state.cached_hud_text = vise::telemetry::format_telemetry_hud(snap);
-        } else {
-            g_state.cached_hud_text =
-                "VISE TELEMETRY HUD (GTA VI 1.0.2.1)\nWaiting for live player ped...";
+            snap_valid = g_state.latest_snapshot.valid;
+            ++g_state.ui_frames;
+            first_frame = !g_state.logged_first_ui_frame;
+            g_state.logged_first_ui_frame = true;
+
+            if (snap_valid) {
+                if (g_state.formatted_seq != g_state.snapshot_seq) {
+                    g_state.cached_hud_text =
+                        vise::telemetry::format_telemetry_hud(g_state.latest_snapshot);
+                    g_state.formatted_seq = g_state.snapshot_seq;
+                }
+            } else if (g_state.cached_hud_text.empty()) {
+                g_state.cached_hud_text =
+                    "VISE TELEMETRY HUD (GTA VI 1.0.2.1)\nWaiting for live player ped...";
+            }
         }
-    }
 
-    if (first_frame) {
-        g_state.host.log(VISE_LOG_INFO,
-                         snap.valid ? "cpp-telemetry-hud: overlay callback active (live snapshot ready)"
-                                    : "cpp-telemetry-hud: overlay callback active (awaiting player ped)");
+        if (first_frame) {
+            host.log(VISE_LOG_INFO,
+                     snap_valid ? "cpp-telemetry-hud: overlay callback active (live snapshot ready)"
+                                : "cpp-telemetry-hud: overlay callback active (awaiting player ped)");
+        }
+    } catch (...) {
+        // Never allow C++ exceptions to cross the C11 VISE ABI boundary.
     }
 }
 
@@ -189,92 +213,110 @@ void VISE_CALL on_ui(void* /*user*/)
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
 {
-    const vise::Host api(host);
-    if (const auto status = api.check(); status != VISE_OK)
-        return status;
-    if (g_state.host)
-        return VISE_ERR_ALREADY_REGISTERED;
-    if (!api.has_capability("script_tick"))
-        return VISE_ERR_NOT_SUPPORTED;
-    if (const auto status = vise::fill_info(info, "cpp-telemetry-hud", "0.3.2", "VISE");
-        status != VISE_OK) {
-        return status;
-    }
-
-    g_state.host = api;
-    g_state.tick_handle = {};
-    g_state.ui_handle = {};
-    g_state.logged_offline_notice = false;
-    g_state.logged_first_sample = false;
-    g_state.elapsed_since_log = 0.0;
-    g_state.last_logged_region = vise::telemetry::LeonidaRegion::OutOfBounds;
-    g_state.last_logged_protagonist = 0u;
-    {
-        std::lock_guard<std::mutex> lock(g_state.snapshot_mutex);
-        g_state.latest_snapshot = {};
-        g_state.cached_hud_text.clear();
-        g_state.ui_frames = 0u;
-        g_state.logged_first_ui_frame = false;
-    }
-
-    vise_handle_t tick_handle{};
-    if (const auto status = api.register_tick(&on_tick, nullptr, &tick_handle); status != VISE_OK) {
-        g_state.host = vise::Host{nullptr};
-        return status;
-    }
-    g_state.tick_handle = tick_handle;
-
-    vise_handle_t ui_handle{};
-    bool ui_registered = false;
-    if (api.has_capability("overlay")) {
-        if (api.register_ui("Telemetry HUD", &on_ui, nullptr, &ui_handle) == VISE_OK) {
-            g_state.ui_handle = ui_handle;
-            ui_registered = true;
+    try {
+        const vise::Host api(host);
+        if (const auto status = api.check(); status != VISE_OK)
+            return status;
+        if (g_state.host)
+            return VISE_ERR_ALREADY_REGISTERED;
+        if (!api.has_capability("script_tick"))
+            return VISE_ERR_NOT_SUPPORTED;
+        if (const auto status = vise::fill_info(info, "cpp-telemetry-hud", "0.3.2", "VISE");
+            status != VISE_OK) {
+            return status;
         }
-    }
 
-    std::array<char, 192> init_msg{};
-    const int written = std::snprintf(
-        init_msg.data(), init_msg.size(),
-        "cpp-telemetry-hud: initialized (build %s, natives=%s, overlay=%s)",
-        vise::natives::kBuild,
-        api.has_natives() ? "live" : "offline",
-        ui_registered ? "registered" : "headless");
-    if (written > 0) {
-        const auto len = static_cast<std::size_t>(written) < init_msg.size()
-                             ? static_cast<std::size_t>(written)
-                             : init_msg.size() - 1u;
-        api.log(VISE_LOG_INFO, std::string_view(init_msg.data(), len));
+        g_state.host = api;
+        g_state.tick_handle = {};
+        g_state.ui_handle = {};
+        g_state.logged_offline_notice = false;
+        g_state.logged_first_sample = false;
+        g_state.elapsed_since_log = 0.0;
+        g_state.last_logged_region = vise::telemetry::LeonidaRegion::OutOfBounds;
+        g_state.last_logged_protagonist = 0u;
+        {
+            std::lock_guard<std::mutex> lock(g_state.snapshot_mutex);
+            g_state.ui_host = api;
+            g_state.latest_snapshot = {};
+            g_state.snapshot_seq = 0u;
+            g_state.formatted_seq = 0u;
+            g_state.cached_hud_text.clear();
+            g_state.ui_frames = 0u;
+            g_state.logged_first_ui_frame = false;
+        }
+
+        vise_handle_t tick_handle{};
+        if (const auto status = api.register_tick(&on_tick, nullptr, &tick_handle);
+            status != VISE_OK) {
+            g_state.host = vise::Host{nullptr};
+            std::lock_guard<std::mutex> lock(g_state.snapshot_mutex);
+            g_state.ui_host = vise::Host{nullptr};
+            return status;
+        }
+        g_state.tick_handle = tick_handle;
+
+        vise_handle_t ui_handle{};
+        bool ui_registered = false;
+        if (api.has_capability("overlay")) {
+            if (api.register_ui("Telemetry HUD", &on_ui, nullptr, &ui_handle) == VISE_OK) {
+                g_state.ui_handle = ui_handle;
+                ui_registered = true;
+            }
+        }
+
+        std::array<char, 192> init_msg{};
+        const int written = std::snprintf(
+            init_msg.data(), init_msg.size(),
+            "cpp-telemetry-hud: initialized (build %s, natives=%s, overlay=%s)",
+            vise::natives::kBuild,
+            api.has_natives() ? "live" : "offline",
+            ui_registered ? "registered" : "headless");
+        if (written > 0) {
+            const auto len = static_cast<std::size_t>(written) < init_msg.size()
+                                 ? static_cast<std::size_t>(written)
+                                 : init_msg.size() - 1u;
+            api.log(VISE_LOG_INFO, std::string_view(init_msg.data(), len));
+        }
+        return VISE_OK;
+    } catch (...) {
+        g_state.host = vise::Host{nullptr};
+        return VISE_ERR_INTERNAL;
     }
-    return VISE_OK;
 }
 
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
 {
-    if (!g_state.host || g_state.host.get() != host)
-        return;
+    try {
+        if (!g_state.host || g_state.host.get() != host)
+            return;
 
-    if (vise_handle_valid(g_state.ui_handle))
-        (void)g_state.host.unregister_ui(g_state.ui_handle);
+        if (vise_handle_valid(g_state.ui_handle))
+            (void)g_state.host.unregister_ui(g_state.ui_handle);
 
-    if (vise_handle_valid(g_state.tick_handle) &&
-        g_state.host.unregister_tick(g_state.tick_handle) == VISE_OK) {
-        g_state.host.log(VISE_LOG_INFO, "cpp-telemetry-hud: shutdown complete");
-    }
+        if (vise_handle_valid(g_state.tick_handle) &&
+            g_state.host.unregister_tick(g_state.tick_handle) == VISE_OK) {
+            g_state.host.log(VISE_LOG_INFO, "cpp-telemetry-hud: shutdown complete");
+        }
 
-    g_state.host = vise::Host{nullptr};
-    g_state.tick_handle = {};
-    g_state.ui_handle = {};
-    g_state.logged_offline_notice = false;
-    g_state.logged_first_sample = false;
-    g_state.elapsed_since_log = 0.0;
-    g_state.last_logged_region = vise::telemetry::LeonidaRegion::OutOfBounds;
-    g_state.last_logged_protagonist = 0u;
-    {
-        std::lock_guard<std::mutex> lock(g_state.snapshot_mutex);
-        g_state.latest_snapshot = {};
-        g_state.cached_hud_text.clear();
-        g_state.ui_frames = 0u;
-        g_state.logged_first_ui_frame = false;
+        g_state.host = vise::Host{nullptr};
+        g_state.tick_handle = {};
+        g_state.ui_handle = {};
+        g_state.logged_offline_notice = false;
+        g_state.logged_first_sample = false;
+        g_state.elapsed_since_log = 0.0;
+        g_state.last_logged_region = vise::telemetry::LeonidaRegion::OutOfBounds;
+        g_state.last_logged_protagonist = 0u;
+        {
+            std::lock_guard<std::mutex> lock(g_state.snapshot_mutex);
+            g_state.ui_host = vise::Host{nullptr};
+            g_state.latest_snapshot = {};
+            g_state.snapshot_seq = 0u;
+            g_state.formatted_seq = 0u;
+            g_state.cached_hud_text.clear();
+            g_state.ui_frames = 0u;
+            g_state.logged_first_ui_frame = false;
+        }
+    } catch (...) {
+        g_state.host = vise::Host{nullptr};
     }
 }

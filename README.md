@@ -85,7 +85,7 @@ Full keybinds, ADS sensitivity tuning, and `plugins/vise-mnk.ini` reference: **[
 
 ## Installing Mods
 
-- **C++ / C mods (`.asi` on Windows, `.so` on Linux):** drop them into the **`plugins/`** folder next to your runner `.exe`.
+- **C++ / C mods (`.asi` on Windows, `.so` on Linux):** drop them into the **`plugins/`** folder next to your runner `.exe`. Plain ASI mods built without the VISE SDK go there too; VISE keeps them loaded but does not call them.
 - **Luau script mods (`.luau`):** drop them into the **`scripts/`** folder — edits **hot-reload automatically in-game** without restarting!
 - **Loose asset & data overrides (`mods/` & `mods/stream/` via `plugins/vise-vfs.asi`):**
   - **Mount overrides (`mods/<mount>/<path>`):** drop loose `.meta`, `.xml`, `.ymt`, or `.rpf` overrides into `mods/<mount>/<path>` (e.g., `mods/common/data/handling.meta` overrides `common:/data/handling.meta`, `mods/platform/...` overrides `platform:/...`, `mods/g/...` overrides `g:/...`).
@@ -119,11 +119,11 @@ Built-in trainer (`plugins/vise-menu.asi`) written using VISE's own public SDK �
 
 **VISE** is MIT-licensed and does **not** patch the game executable or bundle any compatibility layer or game files. Everything above is built on a minimal core runtime (`vise_core.dll` / `libvise_core.so`) with a versioned C11/C++20 ABI (`1.1`) and sandboxed Luau (`0.748`) scripting engine:
 
-- **Native Windows + Linux Core with Cross-Platform Fault Isolation (`vise_core.dll` / `libvise_core.so`)** — Drop-in Windows `xinput1_4.dll` proxy bootstrapping `vise_core.dll` on Windows x64, plus native Linux x86_64 `LD_PRELOAD` core (`adapters/linux_preload/`, `libvise_core.so`) and native `libvise-luau.so` for Linux runners (`xmem` / Linux Vesper). Windows SEH and Linux POSIX (`SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGFPE`) fault guards isolate crashing plugins with module+RVA crash telemetry without bringing down the game.
-- **Versioned C ABI (`1.1`) & C++20 SDK (`sdk/`)** — Size-tagged structs (`vise_host_api_v1`, `vise_plugin_info_v1`, 32-slot `vise_native_ctx_v1`), 128-byte AVX2-safe native return buffers across Windows & Linux trampolines, lossless 16-byte entity handles & 2-slot `Vec3`s, compile-time 6,829-native constants (`<vise_natives.hpp>`), high-level `<vise_game.hpp>` wrappers, and 2 complete C++20 example mods ([`examples/cpp-native-mod/`](examples/cpp-native-mod/) and [`examples/cpp-telemetry-hud/`](examples/cpp-telemetry-hud/)).
+- **Native Windows + Linux Core with Cross-Platform Fault Isolation (`vise_core.dll` / `libvise_core.so`)** — Drop-in Windows `xinput1_4.dll` proxy bootstrapping `vise_core.dll` on Windows x64 (including DX12 menu overlay support under Wine/Proton), plus native Linux x86_64 `LD_PRELOAD` core (`adapters/linux_preload/`, `libvise_core.so`) and native `libvise-luau.so` for Linux runners (`xmem` / Linux Vesper). Windows SEH (with stack-overflow guard recovery) and Linux POSIX (`SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGFPE`) fault guards isolate crashing plugins with module+RVA crash telemetry without bringing down the game, alongside core hook primitives (`NearHook`, `CallHook`, `JumpHook`) and the native `vise_gameui_api_v1` GameUI bridge.
+- **Versioned C ABI (`1.1`) & C++20 SDK (`sdk/`)** — Size-tagged structs (`vise_host_api_v1`, `vise_plugin_info_v1`, 32-slot `vise_native_ctx_v1`, `vise_menu_ext_v1` ABI 1.1 with `is_menu_open()`, and `vise_gameui_api_v1`), 128-byte AVX2-safe native return buffers across Windows & Linux trampolines, lossless 16-byte entity handles & 2-slot `Vec3`s, compile-time 6,829-native constants (`<vise_natives.hpp>`), high-level `<vise_game.hpp>` wrappers, and 3 complete C++20 example mods ([`examples/cpp-native-mod/`](examples/cpp-native-mod/), [`examples/cpp-telemetry-hud/`](examples/cpp-telemetry-hud/), and [`examples/cpp-v032-messenger/`](examples/cpp-v032-messenger/)).
 - **100% (6,829 / 6,829) Binary-Audited `1.0.2.1` Native DB & Portal** — Full [`ragetools/vi-natives`](https://github.com/ragetools/vi-natives) sync across 58 namespaces ([`profiles/natives.1.0.2.1.json`](profiles/natives.1.0.2.1.json)), 13 deep RE subsystem references in [`docs/re-deep/`](docs/re-deep/), 1,051 ABI diffs ([`docs/ragetools-diff-report.md`](docs/ragetools-diff-report.md)), **648** binary-proven unnamed native discoveries across 3 passes ([Pass 1](docs/re-deep/discovered-unnamed-natives.md), [Pass 2](docs/re-deep/discovered-unnamed-natives-pass2.md), [Pass 3](docs/re-deep/discovered-unnamed-natives-pass3.md)), ECS component map ([`docs/architecture/gta6-scarlett-ecs-reference.md`](docs/architecture/gta6-scarlett-ecs-reference.md)), and the live [Developer Portal](https://letilav0.github.io/VISE/).
-- **Sandboxed Hot-Reload Luau Runtime (`plugins/luau/`, `scripts/`, `sdk/vscode/`)** — `vise-luau.asi` (`KERNEL32.dll`-only static runtime on Windows) and `libvise-luau.so` (Linux) with sandboxed `require()` (`scripts/lib/`), `vise.menu` bridge, `vise.events`, `vise.storage`, `vise.input`, `vise.native.*`, `vise.ui.*`, `WAIT(ms)`, **30** strict-validated `.luau` scripts (`5` stdlib modules + `25` examples & starters), a [**Luau Scripting Cookbook**](docs/luau-cookbook.md), and a VS Code Modder Kit ([`sdk/vscode/`](sdk/vscode/) + full 6,829-native [`sdk/luau/vise.d.luau`](sdk/luau/vise.d.luau)).
-- **CLI Manager, Launcher Contract & Mod Scaffolder (`scripts/vise-manage.py`, `vise-bundle.json`)** — Zero-dependency Python 3 CLI for `install`, `doctor`, `mods`, `toggle`, `mnk`, `diff`, `plugins`, `scripts`, `new-mod` (`--with-vscode`), offline `lookup`, and strict Luau `validate` with `--json` output for launchers ([`docs/launcher-integration.md`](docs/launcher-integration.md)).
+- **Sandboxed Hot-Reload Luau Runtime (`plugins/luau/`, `scripts/`, `sdk/vscode/`)** — `vise-luau.asi` (`KERNEL32.dll`-only static runtime on Windows) and `libvise-luau.so` (Linux) with sandboxed `require()` (`scripts/lib/`), `vise.gameui`, `vise.menu`, `vise.events`, `vise.storage`, `vise.input`, `vise.audio` (`.wav` + `.opus`), `vise.ui.*` (custom `.ttf`/`.otf` fonts & images), `vise.on_unload`, `vise.native.*` (incl. `VISE::_CREATE_VEHICLE`, `VISE::_CREATE_PED`, `VISE::_LOAD_OUTFIT_COLLECTION`, `VISE::_SHOW_OBJECTIVE`, `VISE::_SET_TIMECYCLE_VAR`, `VISE::_ADD_TEXT_MESSAGE`), `WAIT(ms)`, 256 KiB default source cap, a [**Luau Scripting Cookbook**](docs/luau-cookbook.md), a static profiler ([`scripts/vise-luau-prof.py`](scripts/vise-luau-prof.py)), and a VS Code Modder Kit ([`sdk/vscode/`](sdk/vscode/) + full 6,829-native [`sdk/luau/vise.d.luau`](sdk/luau/vise.d.luau)).
+- **CLI Manager, Launcher Contract & Mod Scaffolder (`scripts/vise-manage.py`, `vise-bundle.json`)** — Zero-dependency Python 3 CLI for `install` (with automatic `vise.ini` backup on `--force-config`), `doctor` (`[vise]` + `[luau]` validation), `mods`, `toggle`, `mnk`, `diff`, `plugins`, `scripts`, `new-mod` (`--with-vscode`), offline `lookup` (with close-match suggestions), and strict Luau `validate` with `--json` output for launchers ([`docs/launcher-integration.md`](docs/launcher-integration.md)).
 
 ---
 
@@ -137,7 +137,7 @@ Built-in trainer (`plugins/vise-menu.asi`) written using VISE's own public SDK �
 | `1.0.2.1` Native Audit, 13 Deep RE Docs & ECS Map (`profiles/`, `docs/`) | **100.0% Audited** | **6,829 / 6,829** native audit across 58 namespaces + **13** deep RE subsystem references + **1,051** ABI diffs (`ragetools-diff-report.md`, `ragetools-pr-patches.json`) + **648** binary-proven unnamed native discoveries across 3 passes (`349` Pass 1 + `110` Pass 2 + `189` Pass 3) + **494** fixed-domain (159 IDs) & **357** polymorphic (68 global IDs) ECS accessors |
 | Live `vise-menu.asi` Trainer (`plugins/vise-menu/`) | **Built & Verified** | 6-star wanted, 6-zone body armour, **Object Spawner** (verified + live `CModelInfo` props, custom Name/`0xHash`, Object Inspector), **Wardrobe & Model Changer** (become ANY NPC via `_CREATE_PED_OUTFIT` + `_CHANGE_PLAYER_TO_PED`, live `COutfitManager` presets/items, slot stripping, snapshots, grooming & facial moods), **Fun Guns** (Teleport/Delete/Vehicle Cannon/Launch), Explosive/Fire Ammo, Infinite Ammo, One-Hit Kill, persistent core gameplay toggles, Longarm Carry Limit `2..50`, Wallet/Bank/Stash cash, normalized `[0..1]` vehicle health/dirt + Infinite Nitrous/Fuel, Beaufort Ocean Waves & Flood Leonida, **329** vehicles (25 classes), **106** weapons, **27** Leonida landmarks, **59** dual-hash-verified explosions, safe Path A swap, Vehicle Mod Shop & Paints, Freecam / Photo Mode, Weapon Kits & Atmosphere Presets, `vise_menu_ext_v1` & Luau custom menu bridge, input suppression while open, XInput gamepad nav, Live Telemetry HUD, Luau Script Manager; `vise.offline.menu_plugin_smoke` & `vise.offline.menu_ui_unit` |
 | Luau Runtime, 30 Strict-Validated Scripts & Validator (`plugins/luau/`, `scripts/`) | **Live & Verified** | `vise-luau.asi` (`KERNEL32.dll`-only static runtime) & `libvise-luau.so` (Luau `0.748`) with sandboxed `require()` (`scripts/lib/`), `vise.menu`, `vise.events`, `vise.storage`, `vise.input`, configurable `vise.ini` limits, **30** strict-validated `.luau` scripts (`validate-luau-scripts.py --strict --check`, **49** validator unit tests), Windows + Linux Luau CTests |
-| Tooling, Examples, Developer Portal & CI (`scripts/`, `examples/`, `site/`) | **CI Verified** | `vise-manage.{py,ps1,sh}` (`install`/`doctor`/`mods`/`toggle`/`mnk`/`diff`/`plugins`/`scripts`/`new-mod`/`lookup`/`validate`), `create-vise-mod.{ps1,sh}`, [`examples/cpp-native-mod/`](examples/cpp-native-mod/), [`examples/cpp-telemetry-hud/`](examples/cpp-telemetry-hud/), [`sdk/examples/custom_menu_plugin.cpp`](sdk/examples/custom_menu_plugin.cpp), GitHub Pages portal ([`site/`](site/)), **59** Windows + Linux offline/ABI/runtime-stress/unit CTest suites + repo integrity (`6/6`) & Python unit suites |
+| Tooling, Examples, Developer Portal & CI (`scripts/`, `examples/`, `site/`) | **CI Verified** | `vise-manage.{py,ps1,sh}` (`install`/`doctor`/`mods`/`toggle`/`mnk`/`diff`/`plugins`/`scripts`/`new-mod`/`lookup`/`validate`), `vise-luau-prof.py`, `create-vise-mod.{ps1,sh}`, [`examples/cpp-native-mod/`](examples/cpp-native-mod/), [`examples/cpp-telemetry-hud/`](examples/cpp-telemetry-hud/), [`examples/cpp-v032-messenger/`](examples/cpp-v032-messenger/), [`sdk/examples/custom_menu_plugin.cpp`](sdk/examples/custom_menu_plugin.cpp), GitHub Pages portal ([`site/`](site/)), **90** Windows + Linux offline/ABI/fuzz/unit CTest suites (incl. ASan+UBSan+LSan & Clang `-Werror`) + repo integrity (`10/10`) & Python unit suites |
 
 ---
 
@@ -156,7 +156,7 @@ flowchart LR
         CoreSO -- "W^X Inline Hook (0x03DE2550)" --> ScriptThread
     end
 
-    subgraph Offline["Automated Offline Test Suite (59 CTests — Win + Linux CI)"]
+    subgraph Offline["Automated Offline Test Suite (90 CTests — Win + Linux CI)"]
         OfflineHost["Offline Hosts (smoke / demo / sdk-host / dx12-fixture)"] --> OfflineCore["vise::offline_core"]
     end
 
@@ -382,14 +382,15 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
   -DVISE_BUILD_LUAU_PLUGIN=ON `
   -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
 
-# Build and run all 52+ offline/ABI/unit CTests in Release
+# Build and run all 90 offline/ABI/fuzz/unit CTests in Release
 cmake --build build --config Release --parallel 4
 ctest --test-dir build -C Release --output-on-failure --no-tests=error
 
-# Run repo integrity check, Python validator (49 unit tests) & CLI unit suites
+# Run repo integrity check, Python validator, profiler & CLI unit suites
 python scripts/check-repo-integrity.py
 python scripts/validate-luau-scripts.py --strict --check
 python scripts/test-validate-luau.py
+python scripts/test-luau-prof.py
 python scripts/test-vise-manage.py
 ```
 
@@ -498,14 +499,16 @@ cmake --install build/sdk --prefix "C:/path/to/VISE-SDK"
 - [5-Minute Modder Quickstart](docs/modder-quickstart.md) — Scaffold a mod with `--with-vscode`, reuse `scripts/lib/` via sandboxed `require()`, configure `vise.ini`, and mount custom submenus in `vise-menu`
 - [Changelog](CHANGELOG.md) — Complete version history and release timeline
 - [Getting Started Guide](docs/getting-started.md) — End-to-end Windows & Linux setup (`vise-manage` or manual drop-in), `vise-menu.asi` keyboard + Xbox gamepad controls, running & validating Luau scripts, and creating your first mod
-- [Release Notes (`v0.3.2`)](docs/releases/v0.3.2.md), [(`v0.3.1`)](docs/releases/v0.3.1.md), [(`v0.3.0`)](docs/releases/v0.3.0.md) & [(`v0.2.0`)](docs/releases/v0.2.0.md) — Native GameUI bridge (`vise.gameui`), 2,757 POIs & 742 scenarios, any-NPC bodyguards, phone text messages, overlay images/fonts/audio, and Luau/SDK upgrades
+- [Release Notes (`v0.4.0`)](docs/releases/v0.4.0.md), [(`v0.3.2`)](docs/releases/v0.3.2.md), [(`v0.3.1`)](docs/releases/v0.3.1.md), [(`v0.3.0`)](docs/releases/v0.3.0.md) & [(`v0.2.0`)](docs/releases/v0.2.0.md) — Native GTA VI UI Kit & shared Mods hub, 60–144 FPS Live RGBA8 Canvas & Phone App framework, native `.asi` hot-reload, engine-native Fast Run, and Luau/SDK upgrades
 - [Modding Guide](docs/modding-guide.md) — 1-command scaffolders, Luau API (`require`/`menu`/`events`/`storage`/`input`/`stats`/`native`/`ui`), VS Code Modder Kit (`sdk/vscode/`), static validator, C++20 `<vise_game.hpp>` & C11 mods, **GTA VI `1.0.2.1` Modder Gotchas**, `vise.ini`, and crash diagnostics
 - [Installer, Diagnostics Doctor & Mod Manager CLI (`vise-manage`)](docs/installer-cli.md) — `install`, `doctor`, `diff`, `plugins`, `scripts`, `mods`, `toggle`, `mnk`, `new-mod`, `lookup`, `validate`, and `--json` automation schemas
 - [VISE Menu (`vise-menu.asi`)](plugins/vise-menu/README.md) — Controls, themes, menu tree, and build/test commands
 - [Loose-File VFS & Stream Override Loader (`vise-vfs.asi`)](plugins/vise-vfs/README.md) — Layer 1 `mods/<mount>/<path>` mount overrides + Layer 2 `mods/stream/` single-file streaming overrides & add-on assets (zero `.rpf` copying)
 - [Luau Mod Starter Pack & Helper Library](scripts/examples/README.md) — [`scripts/lib/`](scripts/lib/) stdlib + all showcase `.luau` mods and hotkeys
+- [Native Game UI Reference (`vise_gameui_api_v1` / `vise.gameui`)](docs/ui/README.md) — Native HUD notices, prompts, pictures, alert pages, pause/settings rows, phone wallpaper/apps, and radio wheel integration
 - [C++20 Native Mod Template](examples/cpp-native-mod/README.md) — Standalone C++20 `.asi` template with `<vise_game.hpp>` and `<vise_natives.hpp>`
 - [C++20 Telemetry HUD Example](examples/cpp-telemetry-hud/README.md) — Standalone zero-ImGui C++20 telemetry HUD with radian->compass math, Leonida regions, and unit tests
+- [C++20 Phone Messenger Example](examples/cpp-v032-messenger/README.md) — Standalone C++20 plugin demonstrating `VISE::_ADD_TEXT_MESSAGE` and `vise_menu_ext_v1` integration
 - [Linux Compatibility Runner Guide (`LD_PRELOAD`)](docs/linux-runner-guide.md) — Building and running `libvise_core.so` and `libvise-luau.so` on Linux x86_64 (`xmem` / Linux Vesper)
 
 ### GTA VI `1.0.2.1` Reverse Engineering & Native Catalogs (13 Deep Binary RE References)
@@ -553,3 +556,11 @@ cmake --install build/sdk --prefix "C:/path/to/VISE-SDK"
 - **Dear ImGui** ([ocornut/imgui](https://github.com/ocornut/imgui), MIT) and **Luau** ([luau-lang/luau](https://github.com/luau-lang/luau), MIT) — Embedded UI rendering and sandboxed scripting runtimes.
 - **Community** — Join the official [VISE Fluxer Server](https://fluxer.gg/qVj9nZUv) for support, showcase scripts, and release updates.
 - VISE is built strictly for **offline, single-player use** under the [MIT License](LICENSE). This repository contains no game binaries, assets, dumps, keys, or compatibility layers. You must own a legal copy of the game.
+
+---
+
+## Support Development
+
+VISE is free and open source under the MIT License. If you want to support ongoing development, optional crypto donations are welcome:
+
+- **USDT (BEP-20 / BNB Smart Chain):** `0x27B959eFc6901b918d0Dd203A33DbeE77a98B44F`

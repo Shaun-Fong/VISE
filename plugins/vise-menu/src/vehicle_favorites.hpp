@@ -99,15 +99,18 @@ inline constexpr std::array<const char*, 8> kVehicleDomainChoices = {{
 
 namespace detail {
 
-[[nodiscard]] inline std::string sanitize_text(std::string_view s) {
+[[nodiscard]] inline std::string sanitize_text(std::string_view s, std::size_t max_len = 80u) {
     std::string out;
-    out.reserve(s.size());
+    out.reserve(std::min<std::size_t>(s.size(), max_len));
     for (char c : s) {
         const auto uc = static_cast<unsigned char>(c);
         if (uc < 0x20u || uc == 0x7Fu) {
             continue;
         }
         out.push_back(c);
+        if (out.size() >= max_len) {
+            break;
+        }
     }
     size_t start = 0;
     while (start < out.size() && std::isspace(static_cast<unsigned char>(out[start]))) {
@@ -162,11 +165,13 @@ namespace detail {
             case '\n': out += "\\n";  break;
             case '\r': out += "\\r";  break;
             case '\t': out += "\\t";  break;
-            default:
-                if (static_cast<unsigned char>(c) >= 0x20u) {
+            default: {
+                const auto uc = static_cast<unsigned char>(c);
+                if (uc >= 0x20u && uc != 0x7Fu) {
                     out.push_back(c);
                 }
                 break;
+            }
         }
     }
     return out;
@@ -572,7 +577,18 @@ public:
                 (void)detail::find_json_bool(obj, "clean", pr.clean);
                 pr = sanitize_vehicle_preset(std::move(pr));
                 if (!pr.model.empty()) {
-                    parsed_presets.push_back(std::move(pr));
+                    const std::string key_name = detail::to_lower_trimmed(pr.name);
+                    bool replaced = false;
+                    for (auto& ex : parsed_presets) {
+                        if (detail::to_lower_trimmed(ex.name) == key_name) {
+                            ex = std::move(pr);
+                            replaced = true;
+                            break;
+                        }
+                    }
+                    if (!replaced) {
+                        parsed_presets.push_back(std::move(pr));
+                    }
                 }
             }
         }

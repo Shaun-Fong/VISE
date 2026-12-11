@@ -1,4 +1,5 @@
 #include <vise.h>
+#include <vise_luau.h>
 
 #include <string.h>
 

@@ -1,6 +1,7 @@
 #include <vise/inline_hook.hpp>
 
 #include <cstring>
+#include <limits>
 #include <string_view>
 
 #if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
@@ -117,6 +118,18 @@ bool InlineHook::install(void* target,
         return false;
     }
 
+    const auto target_addr = reinterpret_cast<std::uintptr_t>(target);
+    const auto detour_addr = reinterpret_cast<std::uintptr_t>(detour);
+    if (target_addr > std::numeric_limits<std::uintptr_t>::max() - patch_len) {
+        set_error(out_error, "inline hook target patch range overflows address space");
+        return false;
+    }
+
+    if (detour_addr >= target_addr && detour_addr < target_addr + patch_len) {
+        set_error(out_error, "inline hook detour must not overlap target patch range");
+        return false;
+    }
+
 #if VISE_INLINE_HOOK_WIN64
     const auto* target_bytes = static_cast<const uint8_t*>(target);
     if (std::memcmp(target_bytes, expected_prologue.data(), patch_len) != 0) {
@@ -187,6 +200,16 @@ bool InlineHook::install(void* target,
 #endif
 }
 
+bool InlineHook::uninstall_keep_trampoline() noexcept
+{
+    void* const kept = trampoline_;
+    trampoline_ = nullptr; // not freed by uninstall()
+    if (uninstall())
+        return true;
+    trampoline_ = kept;
+    return false;
+}
+
 bool InlineHook::uninstall() noexcept
 {
     if (!installed_ || target_ == nullptr || patch_len_ == 0u)
@@ -205,9 +228,9 @@ bool InlineHook::uninstall() noexcept
     (void)VirtualProtect(target_, patch_len_, old_prot, &restore_prot);
     (void)FlushInstructionCache(GetCurrentProcess(), target_, patch_len_);
 
-    if (trampoline_ != nullptr)
-        (void)VirtualFree(trampoline_, 0, MEM_RELEASE);
-
+    // The trampoline stays allocated: a thread may be running in it, or be about
+    // to. shortcut: one page per install is never reclaimed, fine while hooks are
+    // installed once per core start.
     target_ = nullptr;
     trampoline_ = nullptr;
     original_bytes_.fill(0);

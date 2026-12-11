@@ -58,6 +58,17 @@ local function toggle_highlighted()
     log(string.format("row %d (%s) is %s now", row, NAMES[row], if enabled[row] then "enabled" else "greyed"))
 end
 
+local function cleanup_on_unload(reason: string?)
+    if vise.native.available() then
+        pcall(ListMenu.close)
+    end
+    log("unloaded (" .. tostring(reason or "unload") .. "); list menu closed")
+end
+
+if type(vise.on_unload) == "function" then
+    pcall(vise.on_unload, cleanup_on_unload)
+end
+
 log("loaded; Numpad+ = a list that closes on a pick, Numpad- = one that stays open, Numpad* = grey a row")
 
 vise.on_tick(function(_dt: number)

@@ -13694,6 +13694,23 @@ MenuPage Trainer::build_extensions_page() {
     p.subtitle = "EXTENSIONS & CUSTOM MENUS";
     p.searchable = (submenus.size() + root_items.size()) >= 8u;
 
+    if (const HMODULE core = GetModuleHandleA("vise_core.dll")) {
+        using CountPlugins = uint32_t (VISE_CALL*)();
+        using ReloadPlugin = int (VISE_CALL*)(const char*);
+        const auto count = std::bit_cast<CountPlugins>(
+            GetProcAddress(core, "vise_core_get_reloadable_plugin_count"));
+        const auto reload = std::bit_cast<ReloadPlugin>(
+            GetProcAddress(core, "vise_core_reload_plugin"));
+        if (count && reload && count() > 0u) {
+            p.rows.push_back(make_action(
+                "Reload Eligible Plugins",
+                "Restart eligible native plugins from disk, including quarantined plugins. See vise.log for results.",
+                [this, reload]() {
+                    notify(reload(nullptr) ? "Plugin reload requested" : "Plugin reload unavailable");
+                }));
+        }
+    }
+
     if (!root_items.empty()) {
         p.rows.push_back(make_section("QUICK ITEMS"));
         for (const auto& item : root_items) {
@@ -13871,6 +13888,18 @@ MenuPage Trainer::build_settings_page() {
             const std::size_t ci = static_cast<std::size_t>(
                 std::clamp(idx, 0, static_cast<int>(kUiScalePresets.size()) - 1));
             s.ui_scale = kUiScalePresets[ci];
+            set_menu_settings(s);
+            maybe_auto_save_profile();
+        }));
+
+    p.rows.push_back(make_choice("Font Size",
+        "Scales menu text on top of UI Scale, without changing the menu's size.",
+        {"0.85x", "1.0x", "1.15x", "1.3x"}, font_scale_to_preset_index(cfg.font_scale),
+        [this](int idx) {
+            auto s = menu_settings();
+            const std::size_t ci = static_cast<std::size_t>(
+                std::clamp(idx, 0, static_cast<int>(kFontScalePresets.size()) - 1));
+            s.font_scale = kFontScalePresets[ci];
             set_menu_settings(s);
             maybe_auto_save_profile();
         }));
