@@ -1445,10 +1445,11 @@ void native_aim_apply(void* block) {
         if (!std::isfinite(zoom_y) || zoom_y < 0.02f || zoom_y > 2.0f) {
             zoom_y = 1.0f;
         }
-        const float sensitivity = ac_keymap::aim_sensitivity();
-        const float heading_delta = -static_cast<float>(dx) * sensitivity * zoom_x;
+        const float sensitivity_x = ac_keymap::aim_sensitivity_x();
+        const float sensitivity_y = ac_keymap::aim_sensitivity_y();
+        const float heading_delta = -static_cast<float>(dx) * sensitivity_x * zoom_x;
         const float pitch_delta =
-            (ac_keymap::mouse_invert_y() ? 1.0f : -1.0f) * static_cast<float>(dy) * sensitivity * zoom_y;
+            (ac_keymap::mouse_invert_y() ? 1.0f : -1.0f) * static_cast<float>(dy) * sensitivity_y * zoom_y;
         const float h = *heading;
         const float p = *pitch;
         *heading = std::isfinite(h) ? h + heading_delta : heading_delta;
@@ -6044,11 +6045,12 @@ void write_keymap_diag(const char* reason) {
                  g_raw_buffer_calls.load(std::memory_order_relaxed));
     std::fprintf(file, "  mods: %s\n", input_module_list().c_str());
     // 原生 1:1 瞄准：hook=1 才说明 look_pull 挂上了；applied 是真正注入鼠标位移的帧数。
-    std::fprintf(file, "  native: hook=%d calls=%llu applied=%llu aim_sens=%.5f invert=%d\n",
+    std::fprintf(file, "  native: hook=%d calls=%llu applied=%llu sens_x=%.5f sens_y=%.5f invert=%d\n",
                  g_look_hooked.load(std::memory_order_relaxed) ? 1 : 0,
                  g_look_calls.load(std::memory_order_relaxed),
                  g_look_applied.load(std::memory_order_relaxed),
-                 static_cast<double>(ac_keymap::aim_sensitivity()),
+                 static_cast<double>(ac_keymap::aim_sensitivity_x()),
+                 static_cast<double>(ac_keymap::aim_sensitivity_y()),
                  ac_keymap::mouse_invert_y() ? 1 : 0);
     const std::string body = ac_keymap::describe();
     std::fprintf(file, "%s\n", body.c_str());
@@ -6286,7 +6288,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.13.0", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.13.1", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

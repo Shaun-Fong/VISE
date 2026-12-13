@@ -93,7 +93,8 @@ void feed_mouse(int dx, int dy);
 
 // [mouse] NativeAim=1：不走摇杆，直接把鼠标计数注入游戏视角（1:1）。
 bool native_aim();
-float aim_sensitivity();
+float aim_sensitivity_x();  // 弧度/计数，水平
+float aim_sensitivity_y();  // 弧度/计数，垂直
 bool mouse_invert_y();
 // 原生瞄准的钩子是否真的生效（由 advance_control 设置）；生效时 RightStick 让路，
 // 免得鼠标同时推摇杆又被注入一次。

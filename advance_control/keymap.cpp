@@ -57,8 +57,10 @@ struct MouseConfig {
     int sensitivity = 100;  // 百分比；100 = 约 20 像素/帧 打满
     bool invert_y = false;
     // NativeAim：不推摇杆，直接把鼠标计数注入游戏视角（弧度/计数），做到真正 1:1。
+    // 水平/垂直分开给灵敏度：有人习惯水平快、垂直慢（压枪）。
     bool native_aim = false;
-    float aim_sensitivity = 0.0015f;  // 弧度/计数（vodka 的默认值）
+    float aim_sensitivity_x = 0.0015f;  // 弧度/计数，左右（vodka 的默认值）
+    float aim_sensitivity_y = 0.0015f;  // 弧度/计数，上下
 };
 
 // [analog]：把数字按键的扳机做成“按得越久压得越深”，松开慢慢回位。
@@ -116,7 +118,8 @@ std::atomic<int> g_mouse_dy{0};
 // [mouse] NativeAim 的配置与“钩子已生效”标志（load() 成功后写入，任意线程可读）。
 std::atomic<bool> g_native_aim_cfg{false};
 std::atomic<bool> g_native_aim_active{false};
-std::atomic<float> g_aim_sensitivity{0.0015f};
+std::atomic<float> g_aim_sensitivity_x{0.0015f};
+std::atomic<float> g_aim_sensitivity_y{0.0015f};
 std::atomic<bool> g_mouse_invert_y{false};
 
 // 模拟扳机的当前值（只在 update() 的 tick 线程里读写，和 g_layout 共用 g_mutex）。
@@ -168,6 +171,19 @@ std::string upper(std::string text) {
     return text;
 }
 
+// 键名 / 选项名比较时去掉空格、下划线和制表符：
+// `Left Shift`、`left_shift`、`LEFTSHIFT` 都当成同一个名字。
+std::string compact(std::string text) {
+    std::string result;
+    result.reserve(text.size());
+    for (const char c : text) {
+        if (c != ' ' && c != '_' && c != '\t') {
+            result.push_back(c);
+        }
+    }
+    return result;
+}
+
 int parse_number(const std::string& text) {
     int value = 0;
     for (const char c : text) {
@@ -183,7 +199,10 @@ int parse_number(const std::string& text) {
 }
 
 int key_from_name(const std::string& raw) {
-    const std::string name = upper(trim(raw));
+    std::string name = upper(trim(raw));
+    if (name.size() > 1) {
+        name = compact(std::move(name));
+    }
     if (name.empty() || name == "NONE") {
         return 0;
     }
@@ -234,8 +253,12 @@ int key_from_name(const std::string& raw) {
     };
     static const NamedKey kNamed[] = {
         {"BACKSPACE", VK_BACK},      {"BKSP", VK_BACK},         {"TAB", VK_TAB},
-        {"ENTER", VK_RETURN},        {"RETURN", VK_RETURN},     {"SHIFT", VK_SHIFT},
+        {"ENTER", VK_RETURN},        {"RETURN", VK_RETURN},
+        {"SHIFT", VK_SHIFT},
         {"LSHIFT", VK_LSHIFT},       {"RSHIFT", VK_RSHIFT},     {"CTRL", VK_CONTROL},
+        {"LEFTSHIFT", VK_LSHIFT},    {"RIGHTSHIFT", VK_RSHIFT},
+        {"LEFTCONTROL", VK_LCONTROL}, {"RIGHTCONTROL", VK_RCONTROL},
+        {"LEFTALT", VK_LMENU},       {"RIGHTALT", VK_RMENU},
         {"CONTROL", VK_CONTROL},     {"LCTRL", VK_LCONTROL},    {"RCTRL", VK_RCONTROL},
         {"ALT", VK_MENU},            {"LALT", VK_LMENU},        {"RALT", VK_RMENU},
         {"PAUSE", VK_PAUSE},         {"CAPSLOCK", VK_CAPITAL},  {"ESC", VK_ESCAPE},
@@ -412,7 +435,7 @@ bool parse_text(const std::string& text, Layout& layout, size_t& count, std::str
 
         if (section == -3 || section == -4) {
             // [mouse] / [analog]：键 = 值，不是按键绑定。
-            const std::string key_name = upper(left);
+            const std::string key_name = compact(upper(left));
             const int number = std::atoi(right.c_str());
             if (section == -3) {
                 if (key_name == "RIGHTSTICK" || key_name == "RS") {
@@ -425,7 +448,21 @@ bool parse_text(const std::string& text, Layout& layout, size_t& count, std::str
                     layout.mouse.native_aim = (right != "0");
                 } else if (key_name == "AIMSENSITIVITY" || key_name == "AIMSENS") {
                     const double value = std::atof(right.c_str());
-                    layout.mouse.aim_sensitivity =
+                    const float parsed =
+                        (value >= 0.00005 && value <= 0.05) ? static_cast<float>(value) : 0.0015f;
+                    layout.mouse.aim_sensitivity_x = parsed;
+                    layout.mouse.aim_sensitivity_y = parsed;
+                } else if (key_name == "AIMSENSITIVITYX" || key_name == "AIMSENSX" ||
+                           key_name == "AIMSENSITIVITY H" || key_name == "AIMSENSH" ||
+                           key_name == "AIMSENSITIVITYH") {
+                    const double value = std::atof(right.c_str());
+                    layout.mouse.aim_sensitivity_x =
+                        (value >= 0.00005 && value <= 0.05) ? static_cast<float>(value) : 0.0015f;
+                } else if (key_name == "AIMSENSITIVITYY" || key_name == "AIMSENSY" ||
+                           key_name == "AIMSENSITIVITY V" || key_name == "AIMSENSV" ||
+                           key_name == "AIMSENSITIVITYV") {
+                    const double value = std::atof(right.c_str());
+                    layout.mouse.aim_sensitivity_y =
                         (value >= 0.00005 && value <= 0.05) ? static_cast<float>(value) : 0.0015f;
                 } else {
                     warnings += "第 " + std::to_string(line_number) + " 行：未知鼠标选项 " + left + "；";
@@ -571,7 +608,8 @@ bool load(const std::wstring& path) {
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_native_aim_cfg.store(layout.mouse.native_aim, std::memory_order_relaxed);
-        g_aim_sensitivity.store(layout.mouse.aim_sensitivity, std::memory_order_relaxed);
+        g_aim_sensitivity_x.store(layout.mouse.aim_sensitivity_x, std::memory_order_relaxed);
+        g_aim_sensitivity_y.store(layout.mouse.aim_sensitivity_y, std::memory_order_relaxed);
         g_mouse_invert_y.store(layout.mouse.invert_y, std::memory_order_relaxed);
         g_layout = std::move(layout);
         g_loaded.store(true, std::memory_order_relaxed);
@@ -673,8 +711,12 @@ bool native_aim() {
     return g_native_aim_cfg.load(std::memory_order_relaxed);
 }
 
-float aim_sensitivity() {
-    return g_aim_sensitivity.load(std::memory_order_relaxed);
+float aim_sensitivity_x() {
+    return g_aim_sensitivity_x.load(std::memory_order_relaxed);
+}
+
+float aim_sensitivity_y() {
+    return g_aim_sensitivity_y.load(std::memory_order_relaxed);
 }
 
 bool mouse_invert_y() {
@@ -728,8 +770,14 @@ std::string key_label(int key) {
         case VK_LEFT: return "Left";
         case VK_RIGHT: return "Right";
         case VK_SHIFT: return "Shift";
+        case VK_LSHIFT: return "LShift";
+        case VK_RSHIFT: return "RShift";
         case VK_CONTROL: return "Ctrl";
+        case VK_LCONTROL: return "LCtrl";
+        case VK_RCONTROL: return "RCtrl";
         case VK_MENU: return "Alt";
+        case VK_LMENU: return "LAlt";
+        case VK_RMENU: return "RAlt";
         case VK_CAPITAL: return "CapsLock";
         case VK_LBUTTON: return "Mouse1";
         case VK_RBUTTON: return "Mouse2";
@@ -794,10 +842,18 @@ std::string describe() {
     out += g_layout.analog.rt ? "1" : "0";
     out += " native_aim=";
     out += g_layout.mouse.native_aim ? "1" : "0";
-    out += " aim_sens=";
+    out += " aim_sens_x=";
     {
         char buffer[32]{};
-        std::snprintf(buffer, sizeof(buffer), "%.5f", static_cast<double>(g_layout.mouse.aim_sensitivity));
+        std::snprintf(buffer, sizeof(buffer), "%.5f",
+                      static_cast<double>(g_layout.mouse.aim_sensitivity_x));
+        out += buffer;
+    }
+    out += " aim_sens_y=";
+    {
+        char buffer[32]{};
+        std::snprintf(buffer, sizeof(buffer), "%.5f",
+                      static_cast<double>(g_layout.mouse.aim_sensitivity_y));
         out += buffer;
     }
     out += " native_active=";
