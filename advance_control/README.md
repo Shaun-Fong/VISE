@@ -150,6 +150,8 @@
 - 文件名：优先 `keymap.ini`，其次模板里写的 `advance_control-keymap.ini`，都没有时退回 `keymap.template.ini`；三者都放 `.asi` 同目录。启动时一个都没找到的话，tick 每秒重试一次（不会刷日志），后放进去的文件不用重启游戏就能生效。
 - 格式是 `[sticks]` + 八个状态段 + `按钮 = 键1, 键2`；解析器容忍 BOM、注释（`;` / `#` / `//`）、大小写、段名下划线；未知按钮 / 键名会让整份文件**加载失败并保留上一份**（避免手滑清空绑定），未知段只告警。
 - 缺省回退（和模板注释一致）：`[aiming]`、`[melee]` 缺省用 `[on_foot]`；`[bicycle]`、`[vehicle_water]` 缺省用 `[vehicle_land]`；`[swimming]`、`[parachute]` 缺省用 `[on_foot]`。
+- `[mouse]`（0.12.6）：`RightStick=1` 打开“鼠标移动 → 右摇杆”。每帧把 raw input 的 `lLastX/lLastY` 乘上 `Sensitivity`（百分比，100 ≈ 20 像素/帧打满）变成右摇杆偏转，累计转角和鼠标总位移成正比；`InvertY=1` 反转上下。和键盘摇杆同时按着时取幅度大的一侧。鼠标按键仍写在状态表里（`Mouse1`-`Mouse5`）。
+- `[analog]`（0.12.6）：`LT=1`/`RT=1` 把对应扳机从“按下=255”改成按住后按 `RampMs` 从 0 压到 255、松开按 `ReleaseMs` 回位（默认 250/120 毫秒），适合油门/刹车半边；没打开的扳机保持数字量。
 - 键名支持 A-Z、0-9、F1-F24、Space/Enter/Tab/Esc/方向键/Shift/Ctrl/Alt 等、`Mouse1`-`Mouse5`、`WheelUp`/`WheelDown`（滚轮由 raw input 钩子累计后每帧取走）。
 - 热重载：tick 每秒比较文件时间（`GetFileAttributesExW` 的 `ftLastWriteTime`），变化就重读；菜单【热重载按键绑定】调 `force_reload()`；成功后日志 `按键映射: 已加载 keymap.ini，共 N 条绑定`。
 - 状态切换日志 `按键映射: 状态表 → …`，同一状态 2 秒内不重复；解析告警随加载日志一起打。
@@ -283,3 +285,4 @@ build-zhc\tmp\keymap_test.exe
 | 0.12.3 | 排查“映射合成成功但游戏不动”：诊断文件加 `input:`（游戏侧读键盘 / raw input 各多少次）与 `mods:`（进程输入相关模块清单）；`keymap.ini` 启动时没找到会每秒重试（后放文件不用重启） |
 | 0.12.4 | 实机验证映射可用：**游戏只在启动时绑定手柄设备**，必须带 `enabled=1` 进游戏（中途再开高级控制不生效）；摇杆 Y 方向改回“正值 = 上”（0.12.2 的“负=上”导致 W/S 反向） |
 | 0.12.5 | 新增 `virtual_pad=1`（默认）：映射表加载后 0 号槽从启动起就报“已连接”，**高级控制可以进游戏后再开关**，不用重启；`XInputGetState/Ex/Capabilities` 在关着时都喂中立/伪造值。设 `virtual_pad=0` 退回 0.12.4 行为 |
+| 0.12.6 | 补上剩下的输入：`[mouse]`（鼠标位移 → 右摇杆，灵敏度/反转可调）与 `[analog]`（LT/RT 按住渐压、松开渐回，可调 RampMs/ReleaseMs）；raw input 缓冲路径也会喂鼠标；诊断文件 `cfg:` 行显示这两项 |

@@ -380,14 +380,32 @@ BOOL WINAPI detour_get_keyboard_state(PBYTE keys) {
     return ok;
 }
 
-// 把鼠标滚轮事件喂给按键映射（WheelUp/WheelDown 用）。只读，不改游戏数据。
-void feed_wheel_from_raw(const RAWINPUT* input) {
+// 把鼠标原始输入喂给按键映射：滚轮（WheelUp/WheelDown）和位移（[mouse] 右摇杆）。
+// 只读，不改游戏数据；屏蔽时也要喂，不然滚轮/视角键会失灵。
+void feed_raw_mouse(const RAWINPUT* input) {
     if (input == nullptr || input->header.dwType != RIM_TYPEMOUSE) {
         return;
     }
     const RAWMOUSE& mouse = input->data.mouse;
+    if ((mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 &&
+        (mouse.lLastX != 0 || mouse.lLastY != 0)) {
+        ac_keymap::feed_mouse(mouse.lLastX, mouse.lLastY);
+    }
     if ((mouse.usButtonFlags & RI_MOUSE_WHEEL) != 0) {
         ac_keymap::feed_wheel(static_cast<short>(mouse.usButtonData));
+    }
+}
+
+// GetRawInputBuffer 一次给一串 RAWINPUT，按 header.dwSize 走。
+void feed_raw_inputs(const RAWINPUT* data, UINT count) {
+    const auto* at = reinterpret_cast<const unsigned char*>(data);
+    for (UINT i = 0; i < count; ++i) {
+        const auto* input = reinterpret_cast<const RAWINPUT*>(at);
+        if (input->header.dwSize < sizeof(RAWINPUTHEADER)) {
+            break;
+        }
+        feed_raw_mouse(input);
+        at += input->header.dwSize;
     }
 }
 
@@ -398,9 +416,9 @@ UINT WINAPI detour_get_raw_input_data(HRAWINPUT raw, UINT command, LPVOID data, 
         return 0;
     }
     const UINT result = g_real_get_raw_input_data(raw, command, data, size, header);
-    // 滚轮是物理输入，先喂给按键映射（屏蔽时也要喂，不然轮盘键会失灵）。
+    // 鼠标输入是物理输入，先喂给按键映射（屏蔽时也要喂，不然轮盘键会失灵）。
     if (result != static_cast<UINT>(-1) && command == RID_INPUT && data != nullptr) {
-        feed_wheel_from_raw(static_cast<const RAWINPUT*>(data));
+        feed_raw_mouse(static_cast<const RAWINPUT*>(data));
     }
     if (blocking() && !is_allowed_caller(caller)) {
         if (command == RID_INPUT && data != nullptr) {
@@ -423,16 +441,25 @@ UINT WINAPI detour_get_raw_input_data(HRAWINPUT raw, UINT command, LPVOID data, 
 
 UINT WINAPI detour_get_raw_input_buffer(PRAWINPUT data, PUINT size, UINT header) {
     void* caller = _ReturnAddress();
-    if (blocking() && !is_allowed_caller(caller)) {
+    const bool blocked = blocking() && !is_allowed_caller(caller);
+    if (blocked) {
         g_raw_buffer_calls.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (g_real_get_raw_input_buffer == nullptr) {
+        return 0;
+    }
+    const UINT result = g_real_get_raw_input_buffer(data, size, header);
+    if (result != static_cast<UINT>(-1) && size != nullptr && data != nullptr &&
+        *size > 0 && *size <= 128) {
+        feed_raw_inputs(data, *size);
+    }
+    if (blocked) {
         if (size != nullptr) {
             *size = 0;
         }
         return 0;
     }
-    return g_real_get_raw_input_buffer != nullptr
-               ? g_real_get_raw_input_buffer(data, size, header)
-               : 0;
+    return result;
 }
 
 // 把 keymap 采样到的虚拟按键叠到真实手柄状态上（XINPUT_STATE：包序号 4 字节，
@@ -6038,7 +6065,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.12.5", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.12.6", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

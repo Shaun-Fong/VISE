@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -49,10 +50,28 @@ struct Table {
 
 constexpr int kStickCount = 8;
 
+// [mouse]：鼠标移动 → 右摇杆（视角）。游戏把摇杆当“转向速度”，
+// 每帧按鼠标位移给一个偏转量，累计转角就和鼠标总位移成正比。
+struct MouseConfig {
+    bool right_stick = false;
+    int sensitivity = 100;  // 百分比；100 = 约 20 像素/帧 打满
+    bool invert_y = false;
+};
+
+// [analog]：把数字按键的扳机做成“按得越久压得越深”，松开慢慢回位。
+struct AnalogConfig {
+    bool lt = false;
+    bool rt = false;
+    int ramp_ms = 250;     // 从 0 压到满的时间
+    int release_ms = 120;  // 松开后回到 0 的时间
+};
+
 struct Layout {
     Table tables[kStateCount];
     Binding sticks[kStickCount];
     bool present[kStateCount] = {};  // 段是否在文件里出现过（缺省时按回退规则借用别的表）
+    MouseConfig mouse;
+    AnalogConfig analog;
 };
 
 // 键盘侧特殊“键”：滚轮。0x100 起避开 VK 范围。
@@ -86,6 +105,14 @@ std::atomic<bool> g_stick_active{false};
 
 // 滚轮累计量（由 raw input 钩子线程写入，update() 每帧取走一次）。正=向上。
 std::atomic<long long> g_wheel_accum{0};
+
+// 鼠标位移累计量（raw input 线程写入，update() 每帧取走）。
+std::atomic<int> g_mouse_dx{0};
+std::atomic<int> g_mouse_dy{0};
+
+// 模拟扳机的当前值（只在 update() 的 tick 线程里读写，和 g_layout 共用 g_mutex）。
+double g_trigger_value[2] = {0.0, 0.0};
+std::chrono::steady_clock::time_point g_last_update{};
 
 std::mutex g_log_mutex;
 std::string g_log;
@@ -346,8 +373,13 @@ bool parse_text(const std::string& text, Layout& layout, size_t& count, std::str
                 continue;
             }
             const std::string name = line.substr(1, close - 1);
-            if (upper(trim(name)) == "STICKS") {
+            const std::string upper_name = upper(trim(name));
+            if (upper_name == "STICKS") {
                 section = -2;
+            } else if (upper_name == "MOUSE") {
+                section = -3;
+            } else if (upper_name == "ANALOG") {
+                section = -4;
             } else {
                 section = state_from_name(name);
                 if (section < 0) {
@@ -368,6 +400,38 @@ bool parse_text(const std::string& text, Layout& layout, size_t& count, std::str
         }
         const std::string left = trim(line.substr(0, equal));
         const std::string right = trim(line.substr(equal + 1));
+
+        if (section == -3 || section == -4) {
+            // [mouse] / [analog]：键 = 值，不是按键绑定。
+            const std::string key_name = upper(left);
+            const int number = std::atoi(right.c_str());
+            if (section == -3) {
+                if (key_name == "RIGHTSTICK" || key_name == "RS") {
+                    layout.mouse.right_stick = (right != "0");
+                } else if (key_name == "SENSITIVITY" || key_name == "SENS") {
+                    layout.mouse.sensitivity = (number >= 5 && number <= 1000) ? number : 100;
+                } else if (key_name == "INVERTY") {
+                    layout.mouse.invert_y = (right != "0");
+                } else {
+                    warnings += "第 " + std::to_string(line_number) + " 行：未知鼠标选项 " + left + "；";
+                    ok = false;
+                }
+            } else {
+                if (key_name == "LT") {
+                    layout.analog.lt = (right != "0");
+                } else if (key_name == "RT") {
+                    layout.analog.rt = (right != "0");
+                } else if (key_name == "RAMPMS") {
+                    layout.analog.ramp_ms = (number >= 1 && number <= 3000) ? number : 250;
+                } else if (key_name == "RELEASEMS") {
+                    layout.analog.release_ms = (number >= 1 && number <= 3000) ? number : 120;
+                } else {
+                    warnings += "第 " + std::to_string(line_number) + " 行：未知扳机选项 " + left + "；";
+                    ok = false;
+                }
+            }
+            continue;
+        }
 
         Binding* binding = nullptr;
         if (section == -2) {
@@ -578,6 +642,15 @@ void feed_wheel(int delta) {
     }
 }
 
+void feed_mouse(int dx, int dy) {
+    if (dx != 0) {
+        g_mouse_dx.fetch_add(dx, std::memory_order_relaxed);
+    }
+    if (dy != 0) {
+        g_mouse_dy.fetch_add(dy, std::memory_order_relaxed);
+    }
+}
+
 const char kButtonNames[kButtonCount][10] = {
     "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "LS", "RS", "DpadUp", "DpadDown", "DpadLeft", "DpadRight", "View", "Menu",
 };
@@ -671,6 +744,16 @@ std::string describe() {
     }
     out += " table=";
     out += kStateKeys[table_index];
+    out += "\n  cfg: mouse_rs=";
+    out += g_layout.mouse.right_stick ? "1" : "0";
+    out += " sens=";
+    out += std::to_string(g_layout.mouse.sensitivity);
+    out += " invert_y=";
+    out += g_layout.mouse.invert_y ? "1" : "0";
+    out += " analog_lt=";
+    out += g_layout.analog.lt ? "1" : "0";
+    out += " analog_rt=";
+    out += g_layout.analog.rt ? "1" : "0";
 
     out += "\n  pad:";
     bool any_button = false;
@@ -766,6 +849,8 @@ void update() {
                 table_index = kFallback[table_index];
             }
             const Table& table = g_layout.tables[table_index];
+            bool lt_held = false;
+            bool rt_held = false;
             for (int button = 0; button < kButtonCount; ++button) {
                 const Binding& binding = table.bindings[button];
                 bool pressed = false;
@@ -779,9 +864,9 @@ void update() {
                     continue;
                 }
                 if (button == kLeftTrigger) {
-                    frame_data.left_trigger = 255;
+                    lt_held = true;
                 } else if (button == kRightTrigger) {
-                    frame_data.right_trigger = 255;
+                    rt_held = true;
                 } else {
                     frame_data.buttons = static_cast<std::uint16_t>(frame_data.buttons | kButtonBits[button]);
                 }
@@ -814,6 +899,59 @@ void update() {
             if (rs_down) frame_data.right_y = -32767;
             frame_data.stick_active =
                 ls_left || ls_right || ls_up || ls_down || rs_left || rs_right || rs_up || rs_down;
+
+            // 鼠标 → 右摇杆（[mouse] RightStick=1）：每帧把位移换成偏转，
+            // 累计转角就和鼠标总位移成正比；键盘摇杆同时按着时取幅度大的一侧。
+            const int mouse_dx = g_mouse_dx.exchange(0, std::memory_order_relaxed);
+            const int mouse_dy = g_mouse_dy.exchange(0, std::memory_order_relaxed);
+            if (g_layout.mouse.right_stick && (mouse_dx != 0 || mouse_dy != 0)) {
+                const long long gain = 1600LL * g_layout.mouse.sensitivity / 100;
+                long long rx = static_cast<long long>(mouse_dx) * gain;
+                long long ry = static_cast<long long>(-mouse_dy) * gain;
+                if (g_layout.mouse.invert_y) {
+                    ry = -ry;
+                }
+                if (rx > 32767) rx = 32767;
+                if (rx < -32767) rx = -32767;
+                if (ry > 32767) ry = 32767;
+                if (ry < -32767) ry = -32767;
+                const int abs_rx = static_cast<int>(rx < 0 ? -rx : rx);
+                const int abs_ry = static_cast<int>(ry < 0 ? -ry : ry);
+                const int abs_x = frame_data.right_x < 0 ? -frame_data.right_x : frame_data.right_x;
+                const int abs_y = frame_data.right_y < 0 ? -frame_data.right_y : frame_data.right_y;
+                if (abs_rx > abs_x) frame_data.right_x = static_cast<std::int16_t>(rx);
+                if (abs_ry > abs_y) frame_data.right_y = static_cast<std::int16_t>(ry);
+                frame_data.stick_active = true;
+            }
+
+            // 模拟扳机（[analog]）：按住时从 0 压到 255，松开按 ReleaseMs 回位；
+            // 没开的扳机仍是“按下=满值”。
+            const auto now = std::chrono::steady_clock::now();
+            double dt = 0.0;
+            if (g_last_update.time_since_epoch().count() != 0) {
+                dt = std::chrono::duration<double>(now - g_last_update).count();
+                if (dt < 0.0) dt = 0.0;
+                if (dt > 0.25) dt = 0.25;
+            }
+            g_last_update = now;
+            const auto ramp = [dt](bool held, bool analog, double& value, int ramp_ms, int release_ms) {
+                if (!analog) {
+                    value = held ? 255.0 : 0.0;
+                    return;
+                }
+                const int up_ms = ramp_ms > 0 ? ramp_ms : 250;
+                const int down_ms = release_ms > 0 ? release_ms : 120;
+                const double step = held ? 255.0 * dt * 1000.0 / up_ms : -255.0 * dt * 1000.0 / down_ms;
+                value += step;
+                if (value < 0.0) value = 0.0;
+                if (value > 255.0) value = 255.0;
+            };
+            ramp(lt_held, g_layout.analog.lt, g_trigger_value[0], g_layout.analog.ramp_ms,
+                 g_layout.analog.release_ms);
+            ramp(rt_held, g_layout.analog.rt, g_trigger_value[1], g_layout.analog.ramp_ms,
+                 g_layout.analog.release_ms);
+            frame_data.left_trigger = static_cast<std::uint8_t>(g_trigger_value[0] + 0.5);
+            frame_data.right_trigger = static_cast<std::uint8_t>(g_trigger_value[1] + 0.5);
         }
     }
     const std::uint32_t bits = static_cast<std::uint32_t>(frame_data.buttons) |

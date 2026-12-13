@@ -88,6 +88,9 @@ const char* state_name(State state);
 // 滚轮事件（正=向上），由 raw input 钩子线程调用；update() 每帧取走一次。
 void feed_wheel(int delta);
 
+// 鼠标位移（raw input 的 lLastX/lLastY，正=右/下），[mouse] RightStick=1 时转成右摇杆。
+void feed_mouse(int dx, int dy);
+
 // 采样当前状态表，刷新 PadFrame。
 void update();
 

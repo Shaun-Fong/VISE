@@ -79,3 +79,4 @@ custom-plugins/*.gfx
 custom-plugins/keymap.ini
 custom-plugins/advance_control-keymap.ini
 custom-plugins/advance_control-keymap.txt
+custom-plugins/advance_control-trace.txt
