@@ -85,6 +85,9 @@ void set_state(State state);
 State state();
 const char* state_name(State state);
 
+// 滚轮事件（正=向上），由 raw input 钩子线程调用；update() 每帧取走一次。
+void feed_wheel(int delta);
+
 // 采样当前状态表，刷新 PadFrame。
 void update();
 

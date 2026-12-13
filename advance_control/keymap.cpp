@@ -51,6 +51,23 @@ constexpr int kStickCount = 8;
 struct Layout {
     Table tables[kStateCount];
     Binding sticks[kStickCount];
+    bool present[kStateCount] = {};  // 段是否在文件里出现过（缺省时按回退规则借用别的表）
+};
+
+// 键盘侧特殊“键”：滚轮。0x100 起避开 VK 范围。
+constexpr int kWheelUp = 0x100;
+constexpr int kWheelDown = 0x101;
+
+// 某一状态表缺省时借用的表（和自己的下标相同表示没有回退）。
+constexpr int kFallback[kStateCount] = {
+    static_cast<int>(State::OnFoot),      // on_foot
+    static_cast<int>(State::OnFoot),      // aiming
+    static_cast<int>(State::OnFoot),      // melee
+    static_cast<int>(State::VehicleLand), // vehicle_land
+    static_cast<int>(State::VehicleAir),  // vehicle_air
+    static_cast<int>(State::VehicleLand), // bicycle
+    static_cast<int>(State::OnFoot),      // swimming
+    static_cast<int>(State::OnFoot),      // parachute
 };
 
 std::mutex g_mutex;
@@ -65,6 +82,9 @@ KeyStateFn g_key_state = nullptr;
 std::atomic<std::uint32_t> g_pad_bits{0};
 std::atomic<std::uint64_t> g_pad_axes{0};
 std::atomic<bool> g_stick_active{false};
+
+// 滚轮累计量（由 raw input 钩子线程写入，update() 每帧取走一次）。正=向上。
+std::atomic<long long> g_wheel_accum{0};
 
 std::mutex g_log_mutex;
 std::string g_log;
@@ -127,8 +147,14 @@ int parse_number(const std::string& text) {
 
 int key_from_name(const std::string& raw) {
     const std::string name = upper(trim(raw));
-    if (name.empty()) {
+    if (name.empty() || name == "NONE") {
         return 0;
+    }
+    if (name == "WHEELUP") {
+        return kWheelUp;
+    }
+    if (name == "WHEELDOWN") {
+        return kWheelDown;
     }
     if (name.size() == 1) {
         const char c = name[0];
@@ -325,6 +351,8 @@ bool parse_text(const std::string& text, Layout& layout, size_t& count, std::str
                 section = state_from_name(name);
                 if (section < 0) {
                     warnings += "第 " + std::to_string(line_number) + " 行：未知段 [" + name + "]；";
+                } else {
+                    layout.present[section] = true;
                 }
             }
             continue;
@@ -543,6 +571,12 @@ const char* state_name(State state) {
     return kStateNames[index];
 }
 
+void feed_wheel(int delta) {
+    if (delta != 0) {
+        g_wheel_accum.fetch_add(delta, std::memory_order_relaxed);
+    }
+}
+
 void update() {
     PadFrame frame_data;
     int current = g_state.load();
@@ -554,7 +588,14 @@ void update() {
         if (g_loaded.load(std::memory_order_relaxed) && g_key_state != nullptr) {
             std::array<signed char, 256> cache{};
             cache.fill(-1);
-            const auto down = [&cache](int vk) -> bool {
+            const long long wheel = g_wheel_accum.exchange(0, std::memory_order_relaxed);
+            const auto down = [&cache, wheel](int vk) -> bool {
+                if (vk == kWheelUp) {
+                    return wheel > 0;
+                }
+                if (vk == kWheelDown) {
+                    return wheel < 0;
+                }
                 if (vk <= 0 || vk > 255) {
                     return false;
                 }
@@ -564,7 +605,11 @@ void update() {
                 }
                 return slot != 0;
             };
-            const Table& table = g_layout.tables[current];
+            int table_index = current;
+            while (!g_layout.present[table_index] && kFallback[table_index] != table_index) {
+                table_index = kFallback[table_index];
+            }
+            const Table& table = g_layout.tables[table_index];
             for (int button = 0; button < kButtonCount; ++button) {
                 const Binding& binding = table.bindings[button];
                 bool pressed = false;

@@ -145,7 +145,10 @@
 - 只在**高级控制关闭**时生效（正常游玩）；高级控制打开时输入被屏蔽，`update()` 不进、`frame()` 为空，映射暂停。钩子仍装着，只为了拿到真实 `GetAsyncKeyState`。
 - 每帧在 tick 线程跑 `ac_keymap::update()`：按当前状态表把按键状态打包成按钮位 / 扳机 / 摇杆（`std::atomic`），XInput detour 里再把这一帧叠加到真实手柄状态（按钮按位或、摇杆键盘优先）；白名单调用方（菜单 / 启动器 / 本插件）读到的是真实状态，不叠加。
 - 状态每 0.15 秒从 `player_state.hpp` 采一次：`parachute(伞 1..2) > swimming > bicycle > vehicle_air > vehicle_land > aiming > melee > on_foot`；坐载具时瞄准 / 近战不单独算状态。
-- `keymap.ini` 在 `.asi` 同目录，格式是 `[sticks]` + 八个状态段 + `按钮 = 键1, 键2`；解析器容忍 BOM、注释（`;` / `#` / `//`）、大小写、段名下划线；未知按钮 / 键名会让整份文件**加载失败并保留上一份**（避免手滑清空绑定），未知段只告警。
+- 文件名：优先 `keymap.ini`，其次模板里写的 `advance_control-keymap.ini`，都没有时退回 `keymap.template.ini`；三者都放 `.asi` 同目录。
+- 格式是 `[sticks]` + 八个状态段 + `按钮 = 键1, 键2`；解析器容忍 BOM、注释（`;` / `#` / `//`）、大小写、段名下划线；未知按钮 / 键名会让整份文件**加载失败并保留上一份**（避免手滑清空绑定），未知段只告警。
+- 缺省回退（和模板注释一致）：`[aiming]`、`[melee]` 缺省用 `[on_foot]`；`[bicycle]`、`[vehicle_water]` 缺省用 `[vehicle_land]`；`[swimming]`、`[parachute]` 缺省用 `[on_foot]`。
+- 键名支持 A-Z、0-9、F1-F24、Space/Enter/Tab/Esc/方向键/Shift/Ctrl/Alt 等、`Mouse1`-`Mouse5`、`WheelUp`/`WheelDown`（滚轮由 raw input 钩子累计后每帧取走）。
 - 热重载：tick 每秒比较文件时间（`GetFileAttributesExW` 的 `ftLastWriteTime`），变化就重读；菜单【热重载按键绑定】调 `force_reload()`；成功后日志 `按键映射: 已加载 keymap.ini，共 N 条绑定`。
 - 状态切换日志 `按键映射: 状态表 → …`，同一状态 2 秒内不重复；解析告警随加载日志一起打。
 

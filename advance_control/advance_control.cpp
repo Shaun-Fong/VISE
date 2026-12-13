@@ -305,6 +305,17 @@ BOOL WINAPI detour_get_keyboard_state(PBYTE keys) {
     return ok;
 }
 
+// 把鼠标滚轮事件喂给按键映射（WheelUp/WheelDown 用）。只读，不改游戏数据。
+void feed_wheel_from_raw(const RAWINPUT* input) {
+    if (input == nullptr || input->header.dwType != RIM_TYPEMOUSE) {
+        return;
+    }
+    const RAWMOUSE& mouse = input->data.mouse;
+    if ((mouse.usButtonFlags & RI_MOUSE_WHEEL) != 0) {
+        ac_keymap::feed_wheel(static_cast<short>(mouse.usButtonData));
+    }
+}
+
 UINT WINAPI detour_get_raw_input_data(HRAWINPUT raw, UINT command, LPVOID data, PUINT size,
                                       UINT header) {
     void* caller = _ReturnAddress();
@@ -314,9 +325,14 @@ UINT WINAPI detour_get_raw_input_data(HRAWINPUT raw, UINT command, LPVOID data, 
         }
         return 0;
     }
-    return g_real_get_raw_input_data != nullptr
-               ? g_real_get_raw_input_data(raw, command, data, size, header)
-               : 0;
+    if (g_real_get_raw_input_data == nullptr) {
+        return 0;
+    }
+    const UINT result = g_real_get_raw_input_data(raw, command, data, size, header);
+    if (result != static_cast<UINT>(-1) && command == RID_INPUT && data != nullptr) {
+        feed_wheel_from_raw(static_cast<const RAWINPUT*>(data));
+    }
+    return result;
 }
 
 UINT WINAPI detour_get_raw_input_buffer(PRAWINPUT data, PUINT size, UINT header) {
@@ -5293,7 +5309,7 @@ bool register_menu() {
     if (ext->register_action(kPageId, "热重载按键绑定（keymap.ini）",
                              "改完 keymap.ini 存盘即可自动生效（插件每秒检查一次文件时间）；"
                              "点这一行也可以立即重载。按键支持 A-Z、0-9、F1-F24、Space、Shift、"
-                             "Ctrl、Alt、鼠标 Mouse1-Mouse5 等，多个键用逗号隔开。",
+                             "Ctrl、Alt、鼠标 Mouse1-Mouse5、滚轮 WheelUp/WheelDown 等，多个键用逗号隔开。",
                              &on_keymap_reload_action, nullptr,
                              &g_rt.keymap_reload_item) != VISE_OK) {
         drop_registration(true);
@@ -5694,17 +5710,17 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
 // 插件入口
 // ---------------------------------------------------------------------------
 
-// 按键映射文件：优先 keymap.ini；没有人改过名字时也接受仓库里的 keymap.template.ini。
+// 按键映射文件：优先 keymap.ini；也接受模板里写的 advance_control-keymap.ini；
+// 都没改名时退回仓库里的 keymap.template.ini。
 void load_keymap_file() {
-    const std::wstring primary = plugin_path(L"keymap.ini");
-    if (!primary.empty() && GetFileAttributesW(primary.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        ac_keymap::load(primary);
-        return;
-    }
-    const std::wstring fallback = plugin_path(L"keymap.template.ini");
-    if (!fallback.empty() && GetFileAttributesW(fallback.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        ac_keymap::load(fallback);
-        return;
+    const wchar_t* kCandidates[] = {L"keymap.ini", L"advance_control-keymap.ini",
+                                    L"keymap.template.ini"};
+    for (const wchar_t* leaf : kCandidates) {
+        const std::wstring path = plugin_path(leaf);
+        if (!path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            ac_keymap::load(path);
+            return;
+        }
     }
     log("按键映射: 插件目录里没有 keymap.ini，按键映射未启用");
 }
