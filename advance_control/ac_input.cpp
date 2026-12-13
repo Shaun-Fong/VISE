@@ -1,0 +1,802 @@
+// 输入屏蔽：键盘 / 鼠标原始输入 / XInput / GameInput 的钩子。
+#include "ac_common.hpp"
+
+
+// ---------------------------------------------------------------------------
+// 钩子
+// ---------------------------------------------------------------------------
+
+GetAsyncKeyStateFn g_real_get_async_key = nullptr;
+GetKeyStateFn g_real_get_key_state = nullptr;
+GetKeyboardStateFn g_real_get_keyboard_state = nullptr;
+GetRawInputDataFn g_real_get_raw_input_data = nullptr;
+GetRawInputBufferFn g_real_get_raw_input_buffer = nullptr;
+XInputGetStateFn g_real_xinput_get_state = nullptr;
+XInputGetStateFn g_real_xinput_get_state_ex = nullptr;
+XInputGetKeystrokeFn g_real_xinput_get_keystroke = nullptr;
+XInputGetCapabilitiesFn g_real_xinput_get_capabilities = nullptr;
+
+std::atomic<std::uint32_t> g_packet{1};
+// 诊断计数：游戏（非白名单调用方）在屏蔽中读手柄的次数，以及真正叠上映射的次数。
+std::atomic<unsigned long long> g_xinput_block_calls{0};
+std::atomic<unsigned long long> g_xinput_state_ex_calls{0};
+std::atomic<unsigned long long> g_xinput_caps_calls{0};
+std::atomic<unsigned long long> g_xinput_caps_blocked{0};
+std::atomic<unsigned long long> g_keymap_applied{0};
+// 屏蔽中游戏侧读键盘 / 读原始输入的次数（按设备类型分开），用来判断它到底走哪条输入路径。
+std::atomic<unsigned long long> g_kb_block_calls{0};
+std::atomic<unsigned long long> g_raw_kbd_calls{0};
+std::atomic<unsigned long long> g_raw_mouse_calls{0};
+std::atomic<unsigned long long> g_raw_hid_calls{0};
+std::atomic<unsigned long long> g_raw_buffer_calls{0};
+
+CallerSlot g_callers[8];
+
+void note_blocked_caller(void* address) {
+    if (address == nullptr) {
+        return;
+    }
+    for (CallerSlot& slot : g_callers) {
+        const void* known = slot.address.load(std::memory_order_relaxed);
+        if (known == address) {
+            slot.count.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        if (known == nullptr) {
+            void* expected = nullptr;
+            if (!slot.address.compare_exchange_strong(expected, address,
+                                                      std::memory_order_relaxed)) {
+                continue;
+            }
+            char name[64] = "?";
+            HMODULE module = nullptr;
+            if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   reinterpret_cast<LPCWSTR>(address), &module) != 0 &&
+                module != nullptr) {
+                wchar_t path[MAX_PATH]{};
+                const DWORD length = GetModuleFileNameW(module, path, MAX_PATH);
+                if (length > 0) {
+                    const wchar_t* base = path;
+                    for (DWORD i = 0; i < length; ++i) {
+                        if (path[i] == L'\\' || path[i] == L'/') {
+                            base = path + i + 1;
+                        }
+                    }
+                    WideCharToMultiByte(CP_UTF8, 0, base, -1, name, sizeof(name), nullptr,
+                                        nullptr);
+                }
+            }
+            std::memcpy(slot.module, name, sizeof(slot.module));
+            slot.count.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+}
+void* g_hook_targets[24]{};
+int g_hook_target_count = 0;
+bool g_minhook_owner = false;
+
+bool blocking() {
+    return g_rt.block.load(std::memory_order_relaxed);
+}
+
+bool is_allowed_caller(void* address) {
+    if (address == nullptr) {
+        return false;
+    }
+    HMODULE module = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(address), &module) == 0 ||
+        module == nullptr) {
+        return false;
+    }
+    return module == g_rt.menu_module.load(std::memory_order_relaxed) ||
+           module == g_rt.core_module.load(std::memory_order_relaxed) ||
+           module == g_self_module;
+}
+
+SHORT WINAPI detour_get_async_key_state(int vk) {
+    void* caller = _ReturnAddress();
+    if (blocking() && !is_allowed_caller(caller)) {
+        g_kb_block_calls.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    return g_real_get_async_key != nullptr ? g_real_get_async_key(vk) : 0;
+}
+
+SHORT WINAPI detour_get_key_state(int vk) {
+    void* caller = _ReturnAddress();
+    if (blocking() && !is_allowed_caller(caller)) {
+        g_kb_block_calls.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    return g_real_get_key_state != nullptr ? g_real_get_key_state(vk) : 0;
+}
+
+BOOL WINAPI detour_get_keyboard_state(PBYTE keys) {
+    void* caller = _ReturnAddress();
+    const BOOL ok = g_real_get_keyboard_state != nullptr ? g_real_get_keyboard_state(keys)
+                                                          : FALSE;
+    if (blocking() && !is_allowed_caller(caller) && keys != nullptr) {
+        g_kb_block_calls.fetch_add(1, std::memory_order_relaxed);
+        std::memset(keys, 0, 256);
+    }
+    return ok;
+}
+
+// 把鼠标原始输入喂给按键映射：滚轮（WheelUp/WheelDown）和位移（[mouse] 右摇杆）。
+// 只读，不改游戏数据；屏蔽时也要喂，不然滚轮/视角键会失灵。
+void feed_native_mouse(int dx, int dy);  // 原生 1:1 瞄准，定义在后面
+
+void feed_raw_mouse(const RAWINPUT* input) {
+    if (input == nullptr || input->header.dwType != RIM_TYPEMOUSE) {
+        return;
+    }
+    const RAWMOUSE& mouse = input->data.mouse;
+    if ((mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 &&
+        (mouse.lLastX != 0 || mouse.lLastY != 0)) {
+        ac_keymap::feed_mouse(mouse.lLastX, mouse.lLastY);
+        feed_native_mouse(mouse.lLastX, mouse.lLastY);
+    }
+    if ((mouse.usButtonFlags & RI_MOUSE_WHEEL) != 0) {
+        ac_keymap::feed_wheel(static_cast<short>(mouse.usButtonData));
+    }
+}
+
+// GetRawInputBuffer 一次给一串 RAWINPUT，按 header.dwSize 走。
+void feed_raw_inputs(const RAWINPUT* data, UINT count) {
+    const auto* at = reinterpret_cast<const unsigned char*>(data);
+    for (UINT i = 0; i < count; ++i) {
+        const auto* input = reinterpret_cast<const RAWINPUT*>(at);
+        if (input->header.dwSize < sizeof(RAWINPUTHEADER)) {
+            break;
+        }
+        feed_raw_mouse(input);
+        at += input->header.dwSize;
+    }
+}
+
+UINT WINAPI detour_get_raw_input_data(HRAWINPUT raw, UINT command, LPVOID data, PUINT size,
+                                      UINT header) {
+    void* caller = _ReturnAddress();
+    if (g_real_get_raw_input_data == nullptr) {
+        return 0;
+    }
+    const UINT result = g_real_get_raw_input_data(raw, command, data, size, header);
+    // 鼠标输入是物理输入，先喂给按键映射（屏蔽时也要喂，不然轮盘键会失灵）。
+    if (result != static_cast<UINT>(-1) && command == RID_INPUT && data != nullptr) {
+        feed_raw_mouse(static_cast<const RAWINPUT*>(data));
+    }
+    if (blocking() && !is_allowed_caller(caller)) {
+        if (command == RID_INPUT && data != nullptr) {
+            const DWORD type = static_cast<const RAWINPUT*>(data)->header.dwType;
+            if (type == RIM_TYPEKEYBOARD) {
+                g_raw_kbd_calls.fetch_add(1, std::memory_order_relaxed);
+            } else if (type == RIM_TYPEMOUSE) {
+                g_raw_mouse_calls.fetch_add(1, std::memory_order_relaxed);
+            } else if (type == RIM_TYPEHID) {
+                g_raw_hid_calls.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        if (size != nullptr) {
+            *size = 0;
+        }
+        return 0;
+    }
+    return result;
+}
+
+UINT WINAPI detour_get_raw_input_buffer(PRAWINPUT data, PUINT size, UINT header) {
+    void* caller = _ReturnAddress();
+    const bool blocked = blocking() && !is_allowed_caller(caller);
+    if (blocked) {
+        g_raw_buffer_calls.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (g_real_get_raw_input_buffer == nullptr) {
+        return 0;
+    }
+    const UINT result = g_real_get_raw_input_buffer(data, size, header);
+    if (result != static_cast<UINT>(-1) && size != nullptr && data != nullptr &&
+        *size > 0 && *size <= 128) {
+        feed_raw_inputs(data, *size);
+    }
+    if (blocked) {
+        if (size != nullptr) {
+            *size = 0;
+        }
+        return 0;
+    }
+    return result;
+}
+
+// 把 keymap 采样到的虚拟按键叠到真实手柄状态上（XINPUT_STATE：包序号 4 字节，
+// 之后依次是 buttons(u16)/LT/RT/LX/LY/RX/RY）。
+void apply_keymap_state(void* state) {
+    const ac_keymap::PadFrame pad = ac_keymap::frame();
+    if (pad.empty() || state == nullptr) {
+        return;
+    }
+    g_keymap_applied.fetch_add(1, std::memory_order_relaxed);
+    auto* bytes = static_cast<std::uint8_t*>(state);
+    auto* buttons = reinterpret_cast<std::uint16_t*>(bytes + 4);
+    *buttons = static_cast<std::uint16_t>(*buttons | pad.buttons);
+    if (bytes[6] < pad.left_trigger) {
+        bytes[6] = pad.left_trigger;
+    }
+    if (bytes[7] < pad.right_trigger) {
+        bytes[7] = pad.right_trigger;
+    }
+    if (pad.stick_active) {
+        auto* axes = reinterpret_cast<std::int16_t*>(bytes + 8);
+        axes[0] = pad.left_x;
+        axes[1] = pad.left_y;
+        axes[2] = pad.right_x;
+        axes[3] = pad.right_y;
+    }
+}
+
+// 虚拟手柄：只在映射表加载后启用，避免完全不用映射的机器也被报成“插了手柄”。
+// 游戏只在启动时枚举设备，所以 0 号槽必须从启动第一帧就“已连接”，中途打开高级控制才有效。
+bool virtual_pad_active() {
+    return g_rt.virtual_pad.load(std::memory_order_relaxed) && ac_keymap::loaded();
+}
+
+void fill_virtual_caps(void* caps) {
+    if (caps == nullptr) {
+        return;
+    }
+    auto* bytes = static_cast<std::uint8_t*>(caps);
+    std::memset(bytes, 0, 20);  // XINPUT_CAPABILITIES
+    bytes[0] = 1;               // XINPUT_DEVTYPE_GAMEPAD
+    bytes[1] = 1;               // XINPUT_DEVSUBTYPE_GAMEPAD
+    *reinterpret_cast<std::uint16_t*>(bytes + 4) = 0xF3FF;  // 所有按钮
+    bytes[6] = 255;                                         // 左扳机
+    bytes[7] = 255;                                         // 右扳机
+}
+
+// 屏蔽时返回“已连接但全中立”的手柄状态，包序号必须递增：启动器靠它判断有没有新状态。
+// 高级控制关着时（虚拟手柄模式）也报“已连接但中立”，这样游戏启动时就会绑定手柄，
+// 中途再打开高级控制不用重启。
+DWORD WINAPI detour_xinput_get_state(DWORD index, void* state) {
+    void* caller = _ReturnAddress();
+    const bool allowed = is_allowed_caller(caller);
+    if (blocking() && !allowed) {
+        g_xinput_block_calls.fetch_add(1, std::memory_order_relaxed);
+        note_blocked_caller(caller);
+        // 真手柄只接在 0 号槽：其它槽回“未连接”，跟真实机器一致。
+        if (index != 0) {
+            return ERROR_DEVICE_NOT_CONNECTED;
+        }
+        if (state != nullptr) {
+            std::memset(state, 0, 16);  // XINPUT_STATE
+            apply_keymap_state(state);
+            *static_cast<DWORD*>(state) = g_packet.fetch_add(1, std::memory_order_relaxed) + 1;
+        }
+        return ERROR_SUCCESS;
+    }
+    const DWORD result = g_real_xinput_get_state != nullptr
+                             ? g_real_xinput_get_state(index, state)
+                             : ERROR_DEVICE_NOT_CONNECTED;
+    if (result != ERROR_SUCCESS && !allowed && index == 0 && virtual_pad_active()) {
+        if (state != nullptr) {
+            std::memset(state, 0, 16);
+            *static_cast<DWORD*>(state) = g_packet.fetch_add(1, std::memory_order_relaxed) + 1;
+        }
+        return ERROR_SUCCESS;
+    }
+    return result;
+}
+
+DWORD WINAPI detour_xinput_get_state_ex(DWORD index, void* state) {
+    void* caller = _ReturnAddress();
+    const bool allowed = is_allowed_caller(caller);
+    if (blocking() && !allowed) {
+        g_xinput_state_ex_calls.fetch_add(1, std::memory_order_relaxed);
+        note_blocked_caller(caller);
+        if (index != 0) {
+            return ERROR_DEVICE_NOT_CONNECTED;
+        }
+        if (state != nullptr) {
+            std::memset(state, 0, 16);
+            apply_keymap_state(state);
+            *static_cast<DWORD*>(state) = g_packet.fetch_add(1, std::memory_order_relaxed) + 1;
+        }
+        return ERROR_SUCCESS;
+    }
+    const DWORD result = g_real_xinput_get_state_ex != nullptr
+                             ? g_real_xinput_get_state_ex(index, state)
+                             : ERROR_DEVICE_NOT_CONNECTED;
+    if (result != ERROR_SUCCESS && !allowed && index == 0 && virtual_pad_active()) {
+        if (state != nullptr) {
+            std::memset(state, 0, 16);
+            *static_cast<DWORD*>(state) = g_packet.fetch_add(1, std::memory_order_relaxed) + 1;
+        }
+        return ERROR_SUCCESS;
+    }
+    return result;
+}
+
+DWORD WINAPI detour_xinput_get_keystroke(DWORD index, UINT flags, void* stroke) {
+    void* caller = _ReturnAddress();
+    if (blocking() && !is_allowed_caller(caller)) {
+        if (stroke != nullptr) {
+            std::memset(stroke, 0, 8);  // XINPUT_KEYSTROKE
+        }
+        return ERROR_EMPTY;
+    }
+    return g_real_xinput_get_keystroke != nullptr
+               ? g_real_xinput_get_keystroke(index, flags, stroke)
+               : ERROR_DEVICE_NOT_CONNECTED;
+}
+
+// 屏蔽时把 XINPUT_CAPABILITIES 报成“已连接的标准手柄”。真实实现找不到手柄会回
+// ERROR_DEVICE_NOT_CONNECTED；有些游戏先问能力、拿到“没有”就不再读手柄状态，
+// 那样即使 GetState 被喂了合成状态也会被整条忽略。
+DWORD WINAPI detour_xinput_get_capabilities(DWORD index, DWORD flags, void* caps) {
+    void* caller = _ReturnAddress();
+    const bool allowed = is_allowed_caller(caller);
+    g_xinput_caps_calls.fetch_add(1, std::memory_order_relaxed);
+    if (blocking() && !allowed) {
+        g_xinput_caps_blocked.fetch_add(1, std::memory_order_relaxed);
+        note_blocked_caller(caller);
+        if (index != 0) {
+            return ERROR_DEVICE_NOT_CONNECTED;
+        }
+        fill_virtual_caps(caps);
+        return ERROR_SUCCESS;
+    }
+    const DWORD result = g_real_xinput_get_capabilities != nullptr
+                             ? g_real_xinput_get_capabilities(index, flags, caps)
+                             : ERROR_DEVICE_NOT_CONNECTED;
+    if (result != ERROR_SUCCESS && !allowed && index == 0 && virtual_pad_active()) {
+        fill_virtual_caps(caps);
+        return ERROR_SUCCESS;
+    }
+    return result;
+}
+
+bool hook_export(HMODULE module, const char* name, void* detour, void** original) {
+    if (module == nullptr) {
+        return false;
+    }
+    void* target = reinterpret_cast<void*>(GetProcAddress(module, name));
+    if (target == nullptr) {
+        log("advance_control: 找不到 %s", name);
+        return false;
+    }
+    const MH_STATUS status = MH_CreateHook(target, detour, original);
+    if (status != MH_OK) {
+        log("advance_control: 挂钩 %s 失败（MinHook %d）", name, static_cast<int>(status));
+        return false;
+    }
+    if (g_hook_target_count < 24) {
+        g_hook_targets[g_hook_target_count++] = target;
+    }
+    return true;
+}
+
+bool ensure_minhook() {
+    const MH_STATUS init = MH_Initialize();
+    if (init == MH_OK) {
+        g_minhook_owner = true;
+        return true;
+    }
+    if (init == MH_ERROR_ALREADY_INITIALIZED) {
+        return true;
+    }
+    log("advance_control: MinHook 初始化失败（%d）", static_cast<int>(init));
+    return false;
+}
+
+bool install_hooks() {
+    if (g_rt.hooks_ok) {
+        return true;
+    }
+    if (g_rt.hooks_failed) {
+        return false;
+    }
+
+    if (!ensure_minhook()) {
+        g_rt.hooks_failed = true;
+        return false;
+    }
+
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    const bool keys_async = hook_export(user32, "GetAsyncKeyState",
+                                        reinterpret_cast<void*>(&detour_get_async_key_state),
+                                        reinterpret_cast<void**>(&g_real_get_async_key));
+    const bool keys_state = hook_export(user32, "GetKeyState",
+                                        reinterpret_cast<void*>(&detour_get_key_state),
+                                        reinterpret_cast<void**>(&g_real_get_key_state));
+    const bool keyboard = hook_export(user32, "GetKeyboardState",
+                                      reinterpret_cast<void*>(&detour_get_keyboard_state),
+                                      reinterpret_cast<void**>(&g_real_get_keyboard_state));
+    const bool raw_data = hook_export(user32, "GetRawInputData",
+                                      reinterpret_cast<void*>(&detour_get_raw_input_data),
+                                      reinterpret_cast<void**>(&g_real_get_raw_input_data));
+    const bool raw_buffer = hook_export(user32, "GetRawInputBuffer",
+                                        reinterpret_cast<void*>(&detour_get_raw_input_buffer),
+                                        reinterpret_cast<void**>(&g_real_get_raw_input_buffer));
+
+    HMODULE xinput = GetModuleHandleW(L"xinput1_4.dll");
+    if (xinput == nullptr) {
+        xinput = LoadLibraryW(L"xinput1_4.dll");
+    }
+    bool pad_state = false;
+    bool pad_state_ex = false;
+    bool pad_keys = false;
+    bool pad_caps = false;
+    if (xinput != nullptr) {
+        pad_state = hook_export(xinput, "XInputGetState",
+                                reinterpret_cast<void*>(&detour_xinput_get_state),
+                                reinterpret_cast<void**>(&g_real_xinput_get_state));
+        const auto* ordinal = reinterpret_cast<const char*>(MAKEINTRESOURCEA(100));
+        void* target = reinterpret_cast<void*>(GetProcAddress(xinput, ordinal));
+        if (target != nullptr &&
+            MH_CreateHook(target, reinterpret_cast<void*>(&detour_xinput_get_state_ex),
+                          reinterpret_cast<void**>(&g_real_xinput_get_state_ex)) == MH_OK) {
+            if (g_hook_target_count < 24) {
+                g_hook_targets[g_hook_target_count++] = target;
+            }
+            pad_state_ex = true;
+        }
+        pad_keys = hook_export(xinput, "XInputGetKeystroke",
+                               reinterpret_cast<void*>(&detour_xinput_get_keystroke),
+                               reinterpret_cast<void**>(&g_real_xinput_get_keystroke));
+        pad_caps = hook_export(xinput, "XInputGetCapabilities",
+                               reinterpret_cast<void*>(&detour_xinput_get_capabilities),
+                               reinterpret_cast<void**>(&g_real_xinput_get_capabilities));
+    }
+
+    // 有些游戏 / 启动器还在用老接口；加载了就顺手挂上。
+    HMODULE xinput_old = GetModuleHandleW(L"xinput9_1_0.dll");
+    bool pad_old = false;
+    if (xinput_old != nullptr) {
+        pad_old = hook_export(xinput_old, "XInputGetState",
+                              reinterpret_cast<void*>(&detour_xinput_get_state),
+                              reinterpret_cast<void**>(&g_real_xinput_get_state));
+        hook_export(xinput_old, "XInputGetCapabilities",
+                    reinterpret_cast<void*>(&detour_xinput_get_capabilities),
+                    reinterpret_cast<void**>(&g_real_xinput_get_capabilities));
+    }
+
+    // 少数老游戏直接链 xinput1_3；已经加载了就一起挂（同一张 detour，真实函数语义相同）。
+    HMODULE xinput_13 = GetModuleHandleW(L"xinput1_3.dll");
+    bool pad_13 = false;
+    if (xinput_13 != nullptr) {
+        pad_13 = hook_export(xinput_13, "XInputGetState",
+                             reinterpret_cast<void*>(&detour_xinput_get_state),
+                             reinterpret_cast<void**>(&g_real_xinput_get_state));
+        hook_export(xinput_13, "XInputGetCapabilities",
+                    reinterpret_cast<void*>(&detour_xinput_get_capabilities),
+                    reinterpret_cast<void**>(&g_real_xinput_get_capabilities));
+    }
+
+    const bool any_key = keys_async || keys_state || keyboard || raw_data || raw_buffer;
+    const bool any_pad = pad_state || pad_state_ex || pad_keys || pad_old || pad_13;
+    if (!any_key && !any_pad) {
+        g_rt.hooks_failed = true;
+        log("advance_control: 输入钩子全部安装失败");
+        return false;
+    }
+
+    for (int i = 0; i < g_hook_target_count; ++i) {
+        MH_EnableHook(g_hook_targets[i]);
+    }
+    g_rt.hooks_ok = true;
+    g_rt.hooks_failed = false;
+    ac_keymap::set_key_state_fn(g_real_get_async_key);
+    log("advance_control: 输入钩子已安装（键鼠 %d/5，手柄 %d/5，能力钩子=%d）",
+        (keys_async ? 1 : 0) + (keys_state ? 1 : 0) + (keyboard ? 1 : 0) + (raw_data ? 1 : 0) +
+            (raw_buffer ? 1 : 0),
+        (pad_state ? 1 : 0) + (pad_state_ex ? 1 : 0) + (pad_keys ? 1 : 0) + (pad_old ? 1 : 0) +
+            (pad_13 ? 1 : 0),
+        pad_caps ? 1 : 0);
+    // 判断游戏到底走哪条手柄输入路径：GameInput / dinput8 也在，就不是纯 XInput。
+    log("advance_control: 手柄相关模块 xinput1_4=%d xinput1_3=%d xinput9_1_0=%d "
+        "GameInput=%d dinput8=%d",
+        GetModuleHandleW(L"xinput1_4.dll") != nullptr ? 1 : 0,
+        GetModuleHandleW(L"xinput1_3.dll") != nullptr ? 1 : 0,
+        GetModuleHandleW(L"xinput9_1_0.dll") != nullptr ? 1 : 0,
+        GetModuleHandleW(L"GameInput.dll") != nullptr ? 1 : 0,
+        GetModuleHandleW(L"dinput8.dll") != nullptr ? 1 : 0);
+    return true;
+}
+
+void uninstall_hooks() {
+    if (!g_rt.hooks_ok) {
+        return;
+    }
+    g_rt.block.store(false, std::memory_order_relaxed);
+    g_rt.hooks_ok = false;
+    // 只拆卸输入钩子：相机钩子独立存在，MH_DisableHook(MH_ALL_HOOKS) 会把它一起关掉。
+    for (int i = 0; i < g_hook_target_count; ++i) {
+        MH_DisableHook(g_hook_targets[i]);
+        MH_RemoveHook(g_hook_targets[i]);
+    }
+    g_hook_target_count = 0;
+}
+
+// ---------------------------------------------------------------------------
+// GameInput 鼠标屏蔽 + 输入路径探测
+//
+// 1.0.2.1 的 game_scarlett_master.exe 静态导入 GameInput.dll（唯一导入项是
+// ordinal 1 = GameInputCreate），所以游戏的手柄/鼠标读数大概率走 GameInput，
+// 不是 XInput，也不是 user32 的 GetRawInputData（这两个路径都已经拦住，但用户
+// 实测鼠标左右键仍能开火/瞄准）。DirectInput8Create 也挂一个计数器，用来确认
+// 是不是 dinput8 那条路（诊断里 dinput8=1）。
+//
+// 做法：自己调一次 GameInputCreate 拿到 IGameInput，取鼠标/键盘/手柄三种读数，
+// 每种读数的 vtable 都直接改指针（不用 MinHook 去改代码，vtable 在 .rdata 里，
+// 改指针最稳）：GetMouseState（第 16 槽）→ 屏蔽时 buttons 清零，光标位置与滚轮
+// 保留；GetKeyState（第 15 槽）→ 剔掉 VK_LBUTTON 一类的条目；GetRawReport（第 7
+// 槽）→ 只计数，用来判断游戏是不是自己解析 HID 报文；IGameInput::GetCurrentReading
+// （第 4 槽）→ 按 kind 计数，判断游戏到底读不读鼠标读数。
+// ---------------------------------------------------------------------------
+
+using GameInputCreateFn = HRESULT(WINAPI*)(IGameInput** game_input);
+using GameInputMouseStateFn = bool(STDMETHODCALLTYPE*)(IGameInputReading*, GameInputMouseState*);
+using GameInputKeyStateFn = std::uint32_t(STDMETHODCALLTYPE*)(IGameInputReading*, std::uint32_t,
+                                                              GameInputKeyState*);
+using GameInputRawReportFn = bool(STDMETHODCALLTYPE*)(IGameInputReading*,
+                                                      IGameInputRawDeviceReport**);
+using GameInputCurrentReadingFn = HRESULT(STDMETHODCALLTYPE*)(IGameInput*, GameInputKind,
+                                                              IGameInputDevice*,
+                                                              IGameInputReading**);
+
+// IGameInputReading 槽位：IUnknown(3) + GetInputKind/GetSequenceNumber/GetTimestamp/GetDevice(7)/
+// GetRawReport(7)/…/GetKeyCount(14) → GetKeyState 15、GetMouseState 16。
+constexpr std::size_t kGameInputRawReportSlot = 7;
+constexpr std::size_t kGameInputKeyStateSlot = 15;
+constexpr std::size_t kGameInputMouseStateSlot = 16;
+
+// 每种 reading 实例（vtable）单独记原函数：鼠标读数与键盘读数可能是不同的 C++ 类。
+constexpr int kGameInputVtableCount = 8;
+struct GameInputVtableEntry {
+    void** vtable = nullptr;
+    GameInputMouseStateFn mouse_state = nullptr;
+    GameInputKeyStateFn key_state = nullptr;
+    GameInputRawReportFn raw_report = nullptr;
+};
+GameInputVtableEntry g_gi_vtables[kGameInputVtableCount];
+std::atomic<int> g_gi_vtable_count{0};
+GameInputCurrentReadingFn g_real_gi_current_reading = nullptr;
+
+std::atomic<bool> g_gi_hooked{false};
+std::atomic<unsigned long long> g_gi_mouse_calls{0};
+std::atomic<unsigned long long> g_gi_mouse_zeroed{0};
+std::atomic<unsigned long long> g_gi_key_calls{0};
+std::atomic<unsigned long long> g_gi_key_trimmed{0};
+std::atomic<unsigned long long> g_gi_raw_calls{0};
+std::atomic<unsigned long long> g_gi_read_mouse{0};
+std::atomic<unsigned long long> g_gi_read_gamepad{0};
+std::atomic<unsigned long long> g_gi_read_keyboard{0};
+std::atomic<unsigned long long> g_dinput8_calls{0};
+std::once_flag g_dinput_log_once;
+
+GameInputVtableEntry* gi_entry_for(const void* self) {
+    if (self == nullptr) {
+        return nullptr;
+    }
+    void** vtable = *reinterpret_cast<void***>(const_cast<void*>(self));
+    const int count = g_gi_vtable_count.load(std::memory_order_acquire);
+    for (int i = 0; i < count && i < kGameInputVtableCount; ++i) {
+        if (g_gi_vtables[i].vtable == vtable) {
+            return &g_gi_vtables[i];
+        }
+    }
+    return nullptr;
+}
+
+bool STDMETHODCALLTYPE detour_gi_mouse_state(IGameInputReading* self, GameInputMouseState* state) {
+    GameInputVtableEntry* entry = gi_entry_for(self);
+    if (entry == nullptr || entry->mouse_state == nullptr) {
+        return false;
+    }
+    const bool ok = entry->mouse_state(self, state);
+    g_gi_mouse_calls.fetch_add(1, std::memory_order_relaxed);
+    if (ok && state != nullptr && blocking()) {
+        state->buttons = GameInputMouseNone;
+        g_gi_mouse_zeroed.fetch_add(1, std::memory_order_relaxed);
+    }
+    return ok;
+}
+
+std::uint32_t STDMETHODCALLTYPE detour_gi_key_state(IGameInputReading* self, std::uint32_t count,
+                                                    GameInputKeyState* states) {
+    GameInputVtableEntry* entry = gi_entry_for(self);
+    if (entry == nullptr || entry->key_state == nullptr) {
+        return 0;
+    }
+    const std::uint32_t written = entry->key_state(self, count, states);
+    g_gi_key_calls.fetch_add(1, std::memory_order_relaxed);
+    if (states == nullptr || written == 0 || !blocking()) {
+        return written;
+    }
+    // 部分游戏把鼠标键也塞进键盘读数里（VK_LBUTTON/RBUTTON/MBUTTON/XBUTTON1/2）。
+    const std::uint32_t limit = written < count ? written : count;
+    std::uint32_t kept = 0;
+    for (std::uint32_t i = 0; i < limit; ++i) {
+        const std::uint8_t vk = states[i].virtualKey;
+        const bool mouse_button = vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON ||
+                                  vk == VK_XBUTTON1 || vk == VK_XBUTTON2;
+        if (!mouse_button) {
+            if (kept != i) {
+                states[kept] = states[i];
+            }
+            ++kept;
+        }
+    }
+    if (kept != written) {
+        g_gi_key_trimmed.fetch_add(1, std::memory_order_relaxed);
+    }
+    return kept;
+}
+
+bool STDMETHODCALLTYPE detour_gi_raw_report(IGameInputReading* self,
+                                            IGameInputRawDeviceReport** report) {
+    GameInputVtableEntry* entry = gi_entry_for(self);
+    if (entry == nullptr || entry->raw_report == nullptr) {
+        return false;
+    }
+    g_gi_raw_calls.fetch_add(1, std::memory_order_relaxed);
+    return entry->raw_report(self, report);
+}
+
+HRESULT STDMETHODCALLTYPE detour_gi_current_reading(IGameInput* self, GameInputKind kind,
+                                                    IGameInputDevice* device,
+                                                    IGameInputReading** reading) {
+    if (g_real_gi_current_reading == nullptr) {
+        return E_FAIL;
+    }
+    if ((kind & GameInputKindMouse) != 0) {
+        g_gi_read_mouse.fetch_add(1, std::memory_order_relaxed);
+    }
+    if ((kind & GameInputKindGamepad) != 0) {
+        g_gi_read_gamepad.fetch_add(1, std::memory_order_relaxed);
+    }
+    if ((kind & GameInputKindKeyboard) != 0) {
+        g_gi_read_keyboard.fetch_add(1, std::memory_order_relaxed);
+    }
+    return g_real_gi_current_reading(self, kind, device, reading);
+}
+
+bool patch_vtable_slot(void** slot, void* replacement, void** original) {
+    if (slot == nullptr) {
+        return false;
+    }
+    DWORD old = 0;
+    if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) {
+        return false;
+    }
+    if (original != nullptr) {
+        *original = *slot;
+    }
+    *slot = replacement;
+    VirtualProtect(slot, sizeof(void*), old, &old);
+    FlushInstructionCache(GetCurrentProcess(), slot, sizeof(void*));
+    return true;
+}
+
+bool register_gi_reading(IGameInputReading* reading) {
+    if (reading == nullptr) {
+        return false;
+    }
+    void** vtable = *reinterpret_cast<void***>(reading);
+    const int count = g_gi_vtable_count.load(std::memory_order_acquire);
+    for (int i = 0; i < count && i < kGameInputVtableCount; ++i) {
+        if (g_gi_vtables[i].vtable == vtable) {
+            return true;
+        }
+    }
+    if (count >= kGameInputVtableCount) {
+        return false;
+    }
+    GameInputVtableEntry& entry = g_gi_vtables[count];
+    entry.vtable = vtable;
+    entry.mouse_state = reinterpret_cast<GameInputMouseStateFn>(vtable[kGameInputMouseStateSlot]);
+    entry.key_state = reinterpret_cast<GameInputKeyStateFn>(vtable[kGameInputKeyStateSlot]);
+    entry.raw_report = reinterpret_cast<GameInputRawReportFn>(vtable[kGameInputRawReportSlot]);
+    g_gi_vtable_count.store(count + 1, std::memory_order_release);
+    patch_vtable_slot(&vtable[kGameInputMouseStateSlot],
+                      reinterpret_cast<void*>(&detour_gi_mouse_state), nullptr);
+    patch_vtable_slot(&vtable[kGameInputKeyStateSlot],
+                      reinterpret_cast<void*>(&detour_gi_key_state), nullptr);
+    if (entry.raw_report != nullptr) {
+        patch_vtable_slot(&vtable[kGameInputRawReportSlot],
+                          reinterpret_cast<void*>(&detour_gi_raw_report), nullptr);
+    }
+    return true;
+}
+
+bool install_gameinput_hook() {
+    if (g_gi_hooked.load(std::memory_order_acquire)) {
+        return true;
+    }
+    static std::atomic<bool> no_module_logged{false};
+    HMODULE module = GetModuleHandleW(L"GameInput.dll");
+    if (module == nullptr) {
+        if (!no_module_logged.exchange(true, std::memory_order_relaxed)) {
+            log("输入: 进程里没有 GameInput.dll，鼠标屏蔽改走其它路径（诊断看 modules:）");
+        }
+        return false;
+    }
+    auto create = reinterpret_cast<GameInputCreateFn>(GetProcAddress(module, "GameInputCreate"));
+    if (create == nullptr) {
+        log("输入: GameInput.dll 里找不到 GameInputCreate");
+        return false;
+    }
+    IGameInput* input = nullptr;
+    const HRESULT create_hr = create(&input);
+    if (FAILED(create_hr) || input == nullptr) {
+        log("输入: GameInputCreate 失败（0x%08X），鼠标屏蔽不可用", static_cast<unsigned>(create_hr));
+        return false;
+    }
+    int registered = 0;
+    const GameInputKind kinds[] = {GameInputKindMouse, GameInputKindKeyboard, GameInputKindGamepad};
+    for (GameInputKind kind : kinds) {
+        IGameInputReading* reading = nullptr;
+        if (SUCCEEDED(input->GetCurrentReading(kind, nullptr, &reading)) && reading != nullptr) {
+            if (register_gi_reading(reading)) {
+                ++registered;
+            }
+            reading->Release();
+        }
+    }
+    // IGameInput 自己的 vtable：IUnknown(3) + GetCurrentTimestamp(3) → GetCurrentReading 第 4 槽。
+    void** input_vtable = *reinterpret_cast<void***>(input);
+    if (input_vtable != nullptr) {
+        patch_vtable_slot(&input_vtable[4], reinterpret_cast<void*>(&detour_gi_current_reading),
+                          reinterpret_cast<void**>(&g_real_gi_current_reading));
+    }
+    input->Release();
+    if (registered == 0) {
+        log("输入: 拿不到任何 GameInput 读数，鼠标屏蔽未装（游戏可能还没初始化输入）");
+        return false;
+    }
+    g_gi_hooked.store(true, std::memory_order_release);
+    log("输入: 已接管 GameInput 读数（%d 个 vtable）—— 高级控制打开时鼠标左右键不触发游戏动作",
+        registered);
+    return true;
+}
+
+// DirectInput8Create 计数：只用来确认鼠标是不是走 dinput8（dinput8.dll 在游戏里加载了）。
+using DirectInput8CreateFn = HRESULT(WINAPI*)(HINSTANCE, DWORD, const IID&, void**, IUnknown*);
+DirectInput8CreateFn g_real_dinput8_create = nullptr;
+
+HRESULT WINAPI detour_dinput8_create(HINSTANCE instance, DWORD version, const IID& iid,
+                                     void** out, IUnknown* outer) {
+    g_dinput8_calls.fetch_add(1, std::memory_order_relaxed);
+    std::call_once(g_dinput_log_once, []() {
+        log("输入: 游戏调用了 DirectInput8Create（鼠标/手柄可能走 dinput8）");
+    });
+    if (g_real_dinput8_create == nullptr) {
+        return E_FAIL;
+    }
+    return g_real_dinput8_create(instance, version, iid, out, outer);
+}
+
+bool install_dinput_probe() {
+    HMODULE module = GetModuleHandleW(L"dinput8.dll");
+    if (module == nullptr) {
+        return false;
+    }
+    auto create = reinterpret_cast<DirectInput8CreateFn>(GetProcAddress(module, "DirectInput8Create"));
+    if (create == nullptr || !ensure_minhook()) {
+        return false;
+    }
+    if (g_real_dinput8_create != nullptr) {
+        return true;
+    }
+    if (MH_CreateHook(reinterpret_cast<void*>(create),
+                      reinterpret_cast<void*>(&detour_dinput8_create),
+                      reinterpret_cast<void**>(&g_real_dinput8_create)) != MH_OK) {
+        g_real_dinput8_create = nullptr;
+        return false;
+    }
+    MH_EnableHook(reinterpret_cast<void*>(create));
+    log("输入: 已挂 DirectInput8Create 计数器");
+    return true;
+}

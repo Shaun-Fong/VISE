@@ -1,0 +1,330 @@
+// advance_control.asi 的共享声明：公共类型、全局运行状态、跨文件函数。
+//
+// 拆分的约定：所有 .cpp 都包含这个头；全局状态只在 advance_control.cpp 里定义一次，
+// 这里只放 extern；辅助函数（log / plugin_path / utf8_from_wide / ini）在 ac_util.cpp。
+#pragma once
+
+#include <vise.hpp>
+
+#include <Windows.h>
+#include <psapi.h>
+#include <wincodec.h>
+#include <xinput.h>
+#include <GameInput.h>
+
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "ole32.lib")
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "player_state.hpp"
+#include "advance_abc.hpp"
+#include "keymap.hpp"
+
+#ifndef MH_STATIC
+#define MH_STATIC
+#endif
+#include "MinHook.h"
+
+#include <intrin.h>
+
+// ---------------------------------------------------------------------------
+// vise-menu.asi C ABI（与 plugins/vise-menu/src/plugin_menu_registry.hpp 对齐）
+// ---------------------------------------------------------------------------
+
+using ext_handle = std::uint64_t;
+using ext_action_fn = void(VISE_CALL*)(void* user);
+using ext_toggle_fn = void(VISE_CALL*)(void* user, std::int32_t enabled);
+
+struct ExtAbi {
+    std::uint32_t size;
+    std::uint16_t abi_major;
+    std::uint16_t abi_minor;
+
+    vise_status_t(VISE_CALL* register_submenu)(const char* page_id, const char* title,
+                                               const char* description, ext_handle* out_handle);
+    vise_status_t(VISE_CALL* unregister_submenu)(ext_handle handle);
+    vise_status_t(VISE_CALL* register_action)(const char* page_id, const char* label,
+                                              const char* description, ext_action_fn fn,
+                                              void* user, ext_handle* out_handle);
+    vise_status_t(VISE_CALL* register_toggle)(const char* page_id, const char* label,
+                                              const char* description, std::int32_t initial_value,
+                                              ext_toggle_fn fn, void* user,
+                                              ext_handle* out_handle);
+    vise_status_t(VISE_CALL* unregister_item)(ext_handle handle);
+    vise_status_t(VISE_CALL* set_toggle_state)(ext_handle handle, std::int32_t enabled);
+    std::int32_t(VISE_CALL* is_menu_open)(void);
+};
+
+using ext_get_fn = const ExtAbi*(VISE_CALL*)(void);
+
+constexpr const char* kPageId = "advance_control";
+constexpr const char* kPageTitle = "高级控制";
+constexpr const char* kPageDesc = "开启后屏蔽启动器与游戏的键鼠 / 手柄输入，只保留 VISE 菜单";
+
+// ---------------------------------------------------------------------------
+// 运行状态
+// ---------------------------------------------------------------------------
+
+// 相机上下文：0x00B69900 同时服务步行、地面载具、飞机/直升机、船/潜艇四套
+// 相机（larp/vodka 用 model type 的 0x62 / 0x0E00 掩码区分驾驶座）。
+enum VehicleKind : int {
+    kKindWalking = 0,
+    kKindGround = 1,
+    kKindAircraft = 2,
+    kKindBoat = 3,
+    kKindCount = 4,
+};
+
+const char* kind_name(int kind);
+
+struct Runtime {
+    const vise_host_api_v1* host = nullptr;
+    vise_handle_t tick_handle{};
+
+    std::atomic<bool> block{false};
+    std::atomic<bool> debug{true};
+    std::atomic<int> pending{0};  // 1 = 请求开启，-1 = 请求关闭（菜单回调在渲染线程）
+    // 图标屏蔽（菜单开关已移除）：跟随 enabled —— 高级控制一开就生效。变量保留给图标代码用。
+    std::atomic<bool> icon_block{false};
+    // 虚拟手柄常驻：游戏只在启动时枚举设备，中途打开高级控制它不会再认。开着这一项时，
+    // 0 号槽对游戏永远报“已连接”，高级控制关着就喂中立状态，打开就喂映射表。
+    std::atomic<bool> virtual_pad{true};
+    std::atomic<int> icon_pending{0};
+    // 【图标替换测试】：把按键图标换成 “TEST”，用来验证动态替换通路。
+    std::atomic<bool> icon_test{false};
+    std::atomic<int> icon_test_pending{0};
+    std::atomic<HMODULE> menu_module{nullptr};
+    std::atomic<HMODULE> core_module{nullptr};
+
+    // 相机：0x00B69900 同时服务步行 / 地面 / 飞机 / 船四套相机，detour 按
+    // vehicle_kind 选开关。
+    std::atomic<bool> camera_walk_disable{true};
+    std::atomic<bool> camera_ground_disable{true};
+    std::atomic<bool> camera_air_disable{true};
+    std::atomic<bool> camera_boat_disable{true};
+    std::atomic<int> vehicle_kind{kKindWalking};
+    std::atomic<bool> context_known{false};
+    std::atomic<int> camera_pending[kKindCount]{};
+    std::atomic<std::uint32_t> camera_holds[kKindCount]{};
+    std::uint32_t reported_holds[kKindCount]{};
+    std::int64_t reported_getdef_calls = 0;
+    std::int64_t reported_getdef_hits = 0;
+    std::int64_t reported_test_served = 0;
+    double next_icon_test_log = 0.0;
+    bool native_error_logged = false;
+    bool context_source_logged = false;
+    bool ped_zero_logged = false;
+    bool ecs_diag_logged = false;
+    bool ecs_fail_logged = false;
+
+    bool hooks_ok = false;
+    bool hooks_failed = false;
+
+    bool menu_ready = false;
+    const ExtAbi* ext = nullptr;
+    ext_handle submenu = 0;
+    ext_handle toggle_item = 0;
+    ext_handle icon_toggle = 0;
+    ext_handle icon_test_toggle = 0;
+    ext_handle camera_toggle[kKindCount]{};
+    ext_handle state_row = 0;
+    ext_handle keymap_reload_item = 0;
+    std::string state_label;
+    vise_ps::Reader state_reader;
+    double next_state_poll = 0.0;
+
+    // 按键映射：当前生效的状态表、采样节奏、热重载与日志节流。
+    ac_keymap::State keymap_state = ac_keymap::State::OnFoot;
+    double next_keymap_state_poll = 0.0;
+    double next_keymap_reload = 0.0;
+    double next_keymap_log = 0.0;
+    double next_keymap_diag = 0.0;
+    double next_look_retry = 0.0;
+    double next_gi_retry = 0.0;
+
+    double clock = 0.0;
+    double next_menu_check = 0.0;
+    double next_status = 0.0;
+    double next_hotkey = 0.0;
+    double next_context = 0.0;
+    double next_icon_check = 0.0;
+    bool combo_was_down = false;
+};
+
+extern Runtime g_rt;
+extern HMODULE g_self_module;
+extern std::wstring g_ini_path;
+
+// 图标 / 状态相关的开关（定义在 ac_util.cpp，ini 与菜单、图标代码共用）。
+extern std::atomic<bool> g_trace_enabled;
+extern std::atomic<bool> g_test_inplace;
+extern std::atomic<bool> g_icon_keep_original;
+extern std::atomic<int> g_test_image_mode;
+extern std::atomic<int> g_test_cell_override;
+extern std::atomic<bool> g_state_debug;
+
+// ---------------------------------------------------------------------------
+// 跨文件函数
+// ---------------------------------------------------------------------------
+
+std::atomic<bool>* camera_flag(int kind);
+
+// SEH 隔离的内存读取（定义在 ac_util.cpp）：扫描 / 读游戏内存时代码页可能刚好
+// 被改保护或卸载，读失败就当作不匹配，不炸进程。
+bool read_guarded(const void* source, void* destination, std::size_t size) noexcept;
+
+// 游戏镜像的 PE 头（相机 / 图标 / 原生瞄准的扫描共用）。
+struct PeIdentity {
+    std::uint32_t image_size = 0;
+    std::uint32_t timestamp = 0;
+};
+bool is_readable_protection(DWORD protect);
+bool read_pe_identity(const std::uint8_t* base, PeIdentity* out);
+std::uint8_t* find_mapped_game_image(bool* exact_out, PeIdentity* identity_out);
+
+// 1.0.2.1 的相机坐标（auto_centre_update）与镜像指纹。
+constexpr std::uintptr_t kAutoCentreRva = 0x00B69900;
+inline constexpr std::uint8_t kAutoCentrePrologue[7] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20};
+inline constexpr std::uint32_t kGameImageSize = 184995840u;
+inline constexpr std::uint32_t kGameTimestamp = 0x6AF783D4u;
+
+// MinHook 初始化（在 ac_input.cpp）：钩子装第一个之前调用一次即可。
+bool ensure_minhook();
+
+// SEH 隔离的模板读（失败返回 false，不清目标）。
+template <typename T>
+bool read_mem(const void* address, T& out) noexcept {
+    return read_guarded(address, &out, sizeof(T));
+}
+
+void log(const char* fmt, ...);
+std::string utf8_from_wide(const std::wstring& text);
+std::wstring plugin_path(const wchar_t* leaf);
+
+void resolve_ini_path();
+void load_config();
+void save_config();
+
+bool blocking();
+bool is_allowed_caller(void* caller);
+
+// ---------------------------------------------------------------------------
+// 输入钩子（ac_input.cpp）：键盘 / 原始输入 / XInput / GameInput / dinput8
+// ---------------------------------------------------------------------------
+
+using GetAsyncKeyStateFn = SHORT(WINAPI*)(int);
+using GetKeyStateFn = SHORT(WINAPI*)(int);
+using GetKeyboardStateFn = BOOL(WINAPI*)(PBYTE);
+using GetRawInputDataFn = UINT(WINAPI*)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
+using GetRawInputBufferFn = UINT(WINAPI*)(PRAWINPUT, PUINT, UINT);
+using XInputGetStateFn = DWORD(WINAPI*)(DWORD, void*);
+using XInputGetKeystrokeFn = DWORD(WINAPI*)(DWORD, UINT, void*);
+using XInputGetCapabilitiesFn = DWORD(WINAPI*)(DWORD, DWORD, void*);
+
+extern GetAsyncKeyStateFn g_real_get_async_key;
+extern GetKeyStateFn g_real_get_key_state;
+extern GetKeyboardStateFn g_real_get_keyboard_state;
+extern GetRawInputDataFn g_real_get_raw_input_data;
+extern GetRawInputBufferFn g_real_get_raw_input_buffer;
+extern XInputGetStateFn g_real_xinput_get_state;
+extern XInputGetStateFn g_real_xinput_get_state_ex;
+extern XInputGetKeystrokeFn g_real_xinput_get_keystroke;
+extern XInputGetCapabilitiesFn g_real_xinput_get_capabilities;
+
+extern std::atomic<unsigned long long> g_xinput_block_calls;
+extern std::atomic<unsigned long long> g_xinput_state_ex_calls;
+extern std::atomic<unsigned long long> g_xinput_caps_calls;
+extern std::atomic<unsigned long long> g_xinput_caps_blocked;
+extern std::atomic<unsigned long long> g_keymap_applied;
+extern std::atomic<unsigned long long> g_kb_block_calls;
+extern std::atomic<unsigned long long> g_raw_kbd_calls;
+extern std::atomic<unsigned long long> g_raw_mouse_calls;
+extern std::atomic<unsigned long long> g_raw_hid_calls;
+extern std::atomic<unsigned long long> g_raw_buffer_calls;
+extern std::atomic<unsigned long long> g_gi_mouse_calls;
+extern std::atomic<unsigned long long> g_gi_mouse_zeroed;
+extern std::atomic<unsigned long long> g_gi_key_calls;
+extern std::atomic<unsigned long long> g_gi_key_trimmed;
+extern std::atomic<unsigned long long> g_gi_raw_calls;
+extern std::atomic<unsigned long long> g_gi_read_mouse;
+extern std::atomic<unsigned long long> g_gi_read_gamepad;
+extern std::atomic<unsigned long long> g_gi_read_keyboard;
+extern std::atomic<unsigned long long> g_dinput8_calls;
+extern std::atomic<bool> g_gi_hooked;
+extern bool g_minhook_owner;
+
+// 屏蔽中到底是谁在读手柄：最多记 8 个调用点（诊断用）。
+struct CallerSlot {
+    std::atomic<void*> address{nullptr};
+    std::atomic<unsigned long long> count{0};
+    char module[64]{};
+};
+extern CallerSlot g_callers[8];
+
+bool install_hooks();
+void uninstall_hooks();
+void feed_wheel_from_raw(const RAWINPUT* input);
+void feed_native_mouse(int dx, int dy);
+
+// ---------------------------------------------------------------------------
+// 相机（ac_camera.cpp）
+// ---------------------------------------------------------------------------
+
+using AutoCentreFn = void(VISE_CALL*)(void* ac, std::uint8_t flag);
+extern AutoCentreFn g_real_auto_centre;
+extern void* g_cam_target;
+extern bool g_cam_hooked;
+extern std::atomic<std::uintptr_t> g_game_base;
+
+// profiles/natives.1.0.2.1.json
+inline constexpr std::uint64_t kHashPlayerPedId = 0x6471F11FF69D8A77ull;
+inline constexpr std::uint64_t kHashIsPedInAnyVehicle = 0xE2DA35F466854298ull;
+
+// 原生 1:1 鼠标瞄准（look_pull）
+constexpr std::uintptr_t kLookPullRva = 0x00E4E3D0;
+inline constexpr std::uint8_t kLookPullPrologue[8] = {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53};
+extern std::atomic<bool> g_look_hooked;
+extern std::atomic<int> g_look_src;
+extern std::atomic<int> g_look_mh_status;
+extern std::atomic<std::uint64_t> g_look_calls;
+extern std::atomic<std::uint64_t> g_look_applied;
+
+HMODULE find_auto_centre_module(std::uint8_t** target_out);
+bool install_camera_hook();
+void uninstall_camera_hook();
+bool install_look_hook();
+bool install_gameinput_hook();
+bool install_dinput_probe();
+
+// ---------------------------------------------------------------------------
+// 玩家状态 / ECS（ac_state.cpp）
+// ---------------------------------------------------------------------------
+
+// known=false：读不到 LOCAL_PLAYER / 句柄（游戏还没进场景），调用方保留上一次结果。
+struct EcsDiag {
+    std::uint64_t player = 0;
+    std::uint32_t handle = 0;
+    std::uint64_t comp_vehicle = 0;
+    std::uint32_t flags = 0;
+    std::uint64_t vehicle = 0;
+    std::uint32_t model_type = 0;
+    bool comp_found = false;
+};
+
+int ecs_vehicle_kind(const std::uint8_t* base, bool* known, EcsDiag* diag);

@@ -131,7 +131,7 @@ private:
     }
 };
 
-const char* vehicle_kind_name(VehicleKind kind) noexcept {
+inline const char* vehicle_kind_name(VehicleKind kind) noexcept {
     switch (kind) {
     case VehicleKind::None: return "无";
     case VehicleKind::Ground: return "地面";
