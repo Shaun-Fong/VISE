@@ -1,0 +1,97 @@
+// 按键映射（键盘 → Xbox 手柄）的解析与采样。
+//
+// keymap.ini 把每个 Xbox 按钮/摇杆方向映射到一组键盘按键（逗号分隔，可写多个）。
+// 表格按游戏状态分成 8 张：步行、瞄准、近战、地面载具（含水）、空中载具、自行车、
+// 游泳、降落伞；同一时刻只有一张生效。输入钩子每帧调用 update() 采样键盘，把结果
+// 打包成 PadFrame，再把手柄状态叠加进去。
+//
+// 这个模块不依赖 SDK，也不打日志：调用方用 take_log() 取走待输出的提示。
+
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <string>
+
+namespace ac_keymap {
+
+enum class State : int {
+    OnFoot = 0,
+    Aiming,
+    Melee,
+    VehicleLand,
+    VehicleAir,
+    Bicycle,
+    Swimming,
+    Parachute,
+    Count
+};
+
+constexpr int kStateCount = static_cast<int>(State::Count);
+
+// 与 XINPUT_GAMEPAD_* 一致的按钮顺序。
+enum Button : int {
+    kA = 0,
+    kB,
+    kX,
+    kY,
+    kLeftShoulder,
+    kRightShoulder,
+    kLeftTrigger,
+    kRightTrigger,
+    kLeftThumb,
+    kRightThumb,
+    kDpadUp,
+    kDpadDown,
+    kDpadLeft,
+    kDpadRight,
+    kView,
+    kMenu,
+    kButtonCount
+};
+
+struct PadFrame {
+    std::uint16_t buttons = 0;
+    std::uint8_t left_trigger = 0;
+    std::uint8_t right_trigger = 0;
+    std::int16_t left_x = 0;
+    std::int16_t left_y = 0;
+    std::int16_t right_x = 0;
+    std::int16_t right_y = 0;
+    bool stick_active = false;
+
+    bool empty() const {
+        return buttons == 0 && left_trigger == 0 && right_trigger == 0 && !stick_active;
+    }
+};
+
+// 真实的 GetAsyncKeyState（绕过我们自己的钩子）。
+using KeyStateFn = short(__stdcall*)(int);
+
+void set_key_state_fn(KeyStateFn fn);
+
+// 读取并解析 keymap.ini；失败时保留上一次成功的表格。
+bool load(const std::wstring& path);
+
+// 文件修改后自动重载（按修改时间判断，每帧调用开销很小）。
+bool reload_if_changed();
+void force_reload();
+
+bool loaded();
+std::size_t binding_count();
+const std::wstring& path();
+
+void set_state(State state);
+State state();
+const char* state_name(State state);
+
+// 采样当前状态表，刷新 PadFrame。
+void update();
+
+// 最近一次采样结果（可在任意线程读）。
+PadFrame frame();
+
+// 取走一条待写日志的提示（没有则为空字符串）。
+std::string take_log();
+
+}  // namespace ac_keymap

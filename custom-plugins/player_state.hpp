@@ -35,6 +35,7 @@ enum class VehicleKind : std::uint8_t {
     Aircraft = 2,
     Boat = 3,
     Unknown = 4,
+    Bicycle = 5, // 脚踏自行车（摩托 / 电动车仍算 Ground）
 };
 
 const char* vehicle_kind_name(VehicleKind kind) noexcept;
@@ -59,7 +60,7 @@ enum PFlag : std::uint32_t {
     kTargeting = 1u << 15,         // 锁定目标
     kCombat = 1u << 16,            // 战斗中
     kMelee = 1u << 17,             // 近战
-    kActionMode = 1u << 18,        // 潜行 / 动作模式（IS_PED_USING_ACTION_MODE，1.0.2.1 返回值取反）
+    kActionMode = 1u << 18,        // 潜行 / 动作模式（PED::_GET_PED_MODE，非 0 = 潜行）
     kEnteringCover = 1u << 19,     // 正在进入掩体
     kAimingFromCover = 1u << 20,   // 在掩体里瞄准
     kCarrying = 1u << 21,          // 手里搬着东西
@@ -86,6 +87,10 @@ struct PlayerState {
     Entity ped;                         // PLAYER_PED_ID（128 位实体 id）
     Entity vehicle;                     // 当前使用的载具（invalid = 没有）
     int vehicle_class = -1;             // GET_VEHICLE_CLASS 原始值
+    std::uint32_t vehicle_model = 0u;   // GET_ENTITY_MODEL(载具) 原始哈希
+    bool is_bicycle = false;            // VEHICLE::IS_THIS_MODEL_A_BICYCLE
+    bool is_motorcycle = false;         // VEHICLE::IS_THIS_MODEL_A_BIKE
+    int parachute_state = -1;           // GET_PED_PARACHUTE_STATE 原始值
     VehicleKind vehicle_kind = VehicleKind::None;
     std::uint32_t flags = 0u;           // PFlag 位掩码
     Entity interaction;                 // 当前可交互 / 拾取目标（invalid = 没有）
@@ -132,6 +137,7 @@ const char* vehicle_kind_name(VehicleKind kind) noexcept {
     case VehicleKind::Ground: return "地面";
     case VehicleKind::Aircraft: return "飞机";
     case VehicleKind::Boat: return "船";
+    case VehicleKind::Bicycle: return "自行车";
     default: return "未知";
     }
 }
@@ -142,6 +148,9 @@ namespace detail {
 inline constexpr std::uint64_t kNPlayerPedId = 0x6471F11FF69D8A77ull;
 inline constexpr std::uint64_t kNGetVehiclePedIsUsing = 0xE5D157829F6B52FEull;
 inline constexpr std::uint64_t kNGetVehicleClass = 0xB9A1D69F41F0839Eull;
+inline constexpr std::uint64_t kNGetEntityModel = 0x6DEF2C9A2589560Cull;
+inline constexpr std::uint64_t kNIsThisModelABicycle = 0xD7CA5AE9D45F5198ull;
+inline constexpr std::uint64_t kNIsThisModelABike = 0xDEDA33888CCE42E0ull;
 inline constexpr std::uint64_t kNIsPedInAnyVehicle = 0xE2DA35F466854298ull;
 inline constexpr std::uint64_t kNIsPedSittingInAnyVehicle = 0x124601077D955A79ull;
 inline constexpr std::uint64_t kNIsPedSprinting = 0xD3F03E97A81BA832ull;
@@ -151,6 +160,7 @@ inline constexpr std::uint64_t kNIsPedClimbing = 0xB74019DCAC1734B0ull;
 inline constexpr std::uint64_t kNIsPedSwimming = 0xED6A4B3D621CD89Cull;
 inline constexpr std::uint64_t kNIsPedDiving = 0x901064EEAAD847DBull;
 inline constexpr std::uint64_t kNIsPedSwimmingUnderWater = 0xAC66D0CB3FDB7965ull;
+inline constexpr std::uint64_t kNGetPedParachuteState = 0x833686498630267Dull;
 inline constexpr std::uint64_t kNIsPedInParachuteFreeFall = 0xF0E3EDFF82317425ull;
 inline constexpr std::uint64_t kNIsPedRagdoll = 0xA7E3A4AAB81B1688ull;
 inline constexpr std::uint64_t kNIsPedDeadOrDying = 0x7736AFC7CCE82124ull;
@@ -161,12 +171,17 @@ inline constexpr std::uint64_t kNIsPedTargettingAnything = 0x15E6BC7F1F299128ull
 inline constexpr std::uint64_t kNIsPedInCombat = 0x9959D871B7A60E03ull;
 inline constexpr std::uint64_t kNIsPedInMeleeCombat = 0xE152AEA6B1DF64D3ull;
 inline constexpr std::uint64_t kNIsPedUsingActionMode = 0x2F7A08BAFF18CB97ull;
+// 1.0.2.1 的 IS_PED_USING_ACTION_MODE 对玩家恒为 false，改用 PED::_GET_PED_MODE：
+// 实测站立/蹲下会给出不同值（0 = 普通，非 0 = 潜行/动作模式）。
+inline constexpr std::uint64_t kNPedMode = 0xC70D608404473FE8ull;
 inline constexpr std::uint64_t kNIsPedGoingIntoCover = 0xC81A652A609A243Aull;
 inline constexpr std::uint64_t kNIsPedAimingFromCover = 0x95CCFF1AC6674ED8ull;
 inline constexpr std::uint64_t kNIsPedJumpingOutOfVehicle = 0xDFBB49C9BCC22001ull;
 inline constexpr std::uint64_t kNGetIsCarryingSomething = 0xC422CF44DBFC497Full;
 inline constexpr std::uint64_t kNGetEntityPedIsInteractingWith = 0x060CE1CFB5EC3AE0ull;
 
+inline constexpr int kVehicleClassMotorcycle = 8; // GTA 类号：摩托
+inline constexpr int kVehicleClassBicycle = 13;    // GTA 类号：脚踏自行车
 inline constexpr int kVehicleClassBoat = 14;
 inline constexpr int kVehicleClassHelicopter = 15;
 inline constexpr int kVehicleClassPlane = 16;
@@ -268,14 +283,8 @@ inline bool Reader::poll(PlayerState& out) noexcept {
         }
     };
 
-    // 1.0.2.1 的 IS_PED_USING_ACTION_MODE 返回值和实际潜行状态相反：
-    // 0x4BD1C70 -> 0x4BE6E30 -> 0x394FA0 最终是 `[state + 0x14] != 1` 的布尔值，
-    // 实机确认 state==1 才是在潜行（站着时原生返回 true，蹲伏潜行时返回 false）。
-    auto set_inverted = [&out, &bool_native](std::uint64_t hash, PFlag flag, int extra = 0) {
-        if (bool_native(hash, extra) == 0) {
-            out.flags |= static_cast<std::uint32_t>(flag);
-        }
-    };
+    // 1.0.2.1 的 IS_PED_USING_ACTION_MODE 对玩家恒为 false（站立、蹲下都是 0），
+    // 所以潜行改用 PED::_GET_PED_MODE：非 0 视为处于潜行/动作模式。
 
     set(detail::kNIsPedInAnyVehicle, kInVehicle, 1);
     set(detail::kNIsPedSittingInAnyVehicle, kSittingInVehicle);
@@ -295,7 +304,15 @@ inline bool Reader::poll(PlayerState& out) noexcept {
     set(detail::kNIsPedTargettingAnything, kTargeting);
     set(detail::kNIsPedInCombat, kCombat, 2);
     set(detail::kNIsPedInMeleeCombat, kMelee);
-    set_inverted(detail::kNIsPedUsingActionMode, kActionMode);
+    // 潜行：_GET_PED_MODE 的 1 才当潜行。跳伞时该值是 4（另有原生同时为 1），
+    // 用 ==1 避免把跳伞误判成潜行。
+    {
+        vise::NativeCall c;
+        push_entity(c, out.ped);
+        if (api.invoke_native(detail::kNPedMode, c) == VISE_OK && c.return_i32(0) == 1) {
+            out.flags |= static_cast<std::uint32_t>(kActionMode);
+        }
+    }
     set(detail::kNIsPedGoingIntoCover, kEnteringCover);
     set(detail::kNIsPedAimingFromCover, kAimingFromCover);
     set(detail::kNIsPedJumpingOutOfVehicle, kJumpingOutOfVehicle);
@@ -329,8 +346,37 @@ inline bool Reader::poll(PlayerState& out) noexcept {
                 out.vehicle_kind = VehicleKind::Unknown;
             }
         }
+
+        // 自行车 / 摩托用类号区分（实测 1.0.2.1：自行车 = 13、摩托 = 8）。
+        // IS_THIS_MODEL_A_BICYCLE 对玩家自行车返回 false，所以模型哈希只留作日志。
+        if (out.vehicle_class == detail::kVehicleClassBicycle) {
+            out.is_bicycle = true;
+            out.vehicle_kind = VehicleKind::Bicycle;
+        } else if (out.vehicle_class == detail::kVehicleClassMotorcycle) {
+            out.is_motorcycle = true;
+        }
+        {
+            vise::NativeCall model_call;
+            push_entity(model_call, out.vehicle);
+            if (api.invoke_native(detail::kNGetEntityModel, model_call) == VISE_OK) {
+                out.vehicle_model = model_call.return_u32(0);
+            }
+        }
     } else {
         out.vehicle_kind = VehicleKind::None;
+    }
+
+    // 降落伞：只靠 FREE_FALL 抓不到开伞后的滑翔，用状态原生补齐。
+    // 0 = 没有伞，1 = 自由落体，2 = 正在开伞，3 = 伞已张开。
+    {
+        vise::NativeCall c;
+        push_entity(c, out.ped);
+        if (api.invoke_native(detail::kNGetPedParachuteState, c) == VISE_OK) {
+            out.parachute_state = c.return_i32(0);
+            if (out.parachute_state >= 1 && out.parachute_state <= 2) {
+                out.flags |= static_cast<std::uint32_t>(kParachute);
+            }
+        }
     }
 
     // 搬运 / 交互目标。

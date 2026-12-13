@@ -46,6 +46,7 @@
 
 #include "player_state.hpp"
 #include "advance_abc.hpp"
+#include "keymap.hpp"
 
 #ifndef MH_STATIC
 #define MH_STATIC
@@ -124,8 +125,7 @@ struct Runtime {
     std::atomic<bool> block{false};
     std::atomic<bool> debug{true};
     std::atomic<int> pending{0};  // 1 = 请求开启，-1 = 请求关闭（菜单回调在渲染线程）
-    // 独立的图标屏蔽开关：只决定“游戏加载按键提示影片时走原版还是走启动器重画”，
-    // 和输入屏蔽无关，这样可以在正常游玩时验证图标。ini 的 icon_block=1 表示启动即为开。
+    // 图标屏蔽（菜单开关已移除）：跟随 enabled —— 高级控制一开就生效。变量保留给图标代码用。
     std::atomic<bool> icon_block{false};
     std::atomic<int> icon_pending{0};
     // 【图标替换测试】：把按键图标换成 “TEST”，用来验证动态替换通路。
@@ -166,9 +166,16 @@ struct Runtime {
     ext_handle icon_test_toggle = 0;
     ext_handle camera_toggle[kKindCount]{};
     ext_handle state_row = 0;
+    ext_handle keymap_reload_item = 0;
     std::string state_label;
     vise_ps::Reader state_reader;
     double next_state_poll = 0.0;
+
+    // 按键映射：当前生效的状态表、采样节奏、热重载与日志节流。
+    ac_keymap::State keymap_state = ac_keymap::State::OnFoot;
+    double next_keymap_state_poll = 0.0;
+    double next_keymap_reload = 0.0;
+    double next_keymap_log = 0.0;
 
     double clock = 0.0;
     double next_menu_check = 0.0;
@@ -325,31 +332,78 @@ UINT WINAPI detour_get_raw_input_buffer(PRAWINPUT data, PUINT size, UINT header)
                : 0;
 }
 
+// 把 keymap 采样到的虚拟按键叠到真实手柄状态上（XINPUT_STATE：包序号 4 字节，
+// 之后依次是 buttons(u16)/LT/RT/LX/LY/RX/RY）。
+void apply_keymap_state(void* state) {
+    const ac_keymap::PadFrame pad = ac_keymap::frame();
+    if (pad.empty() || state == nullptr) {
+        return;
+    }
+    auto* bytes = static_cast<std::uint8_t*>(state);
+    auto* buttons = reinterpret_cast<std::uint16_t*>(bytes + 4);
+    *buttons = static_cast<std::uint16_t>(*buttons | pad.buttons);
+    if (bytes[6] < pad.left_trigger) {
+        bytes[6] = pad.left_trigger;
+    }
+    if (bytes[7] < pad.right_trigger) {
+        bytes[7] = pad.right_trigger;
+    }
+    if (pad.stick_active) {
+        auto* axes = reinterpret_cast<std::int16_t*>(bytes + 8);
+        axes[0] = pad.left_x;
+        axes[1] = pad.left_y;
+        axes[2] = pad.right_x;
+        axes[3] = pad.right_y;
+    }
+}
+
 // 屏蔽时返回“已连接但全中立”的手柄状态，包序号必须递增：启动器靠它判断有没有新状态。
 DWORD WINAPI detour_xinput_get_state(DWORD index, void* state) {
     void* caller = _ReturnAddress();
-    if (blocking() && !is_allowed_caller(caller)) {
+    const bool allowed = is_allowed_caller(caller);
+    if (blocking() && !allowed) {
         if (state != nullptr) {
             std::memset(state, 0, 16);  // XINPUT_STATE
             *static_cast<DWORD*>(state) = g_packet.fetch_add(1, std::memory_order_relaxed) + 1;
         }
         return ERROR_SUCCESS;
     }
-    return g_real_xinput_get_state != nullptr ? g_real_xinput_get_state(index, state)
-                                               : ERROR_DEVICE_NOT_CONNECTED;
+    DWORD result = g_real_xinput_get_state != nullptr ? g_real_xinput_get_state(index, state)
+                                                      : ERROR_DEVICE_NOT_CONNECTED;
+    if (!allowed && index == 0 && state != nullptr && ac_keymap::loaded() &&
+        !ac_keymap::frame().empty()) {
+        if (result != ERROR_SUCCESS) {
+            std::memset(state, 0, 16);
+        }
+        apply_keymap_state(state);
+        *static_cast<DWORD*>(state) = g_packet.fetch_add(1, std::memory_order_relaxed) + 1;
+        result = ERROR_SUCCESS;
+    }
+    return result;
 }
 
 DWORD WINAPI detour_xinput_get_state_ex(DWORD index, void* state) {
     void* caller = _ReturnAddress();
-    if (blocking() && !is_allowed_caller(caller)) {
+    const bool allowed = is_allowed_caller(caller);
+    if (blocking() && !allowed) {
         if (state != nullptr) {
             std::memset(state, 0, 16);
             *static_cast<DWORD*>(state) = g_packet.fetch_add(1, std::memory_order_relaxed) + 1;
         }
         return ERROR_SUCCESS;
     }
-    return g_real_xinput_get_state_ex != nullptr ? g_real_xinput_get_state_ex(index, state)
-                                                  : ERROR_DEVICE_NOT_CONNECTED;
+    DWORD result = g_real_xinput_get_state_ex != nullptr ? g_real_xinput_get_state_ex(index, state)
+                                                          : ERROR_DEVICE_NOT_CONNECTED;
+    if (!allowed && index == 0 && state != nullptr && ac_keymap::loaded() &&
+        !ac_keymap::frame().empty()) {
+        if (result != ERROR_SUCCESS) {
+            std::memset(state, 0, 16);
+        }
+        apply_keymap_state(state);
+        *static_cast<DWORD*>(state) = g_packet.fetch_add(1, std::memory_order_relaxed) + 1;
+        result = ERROR_SUCCESS;
+    }
+    return result;
 }
 
 DWORD WINAPI detour_xinput_get_keystroke(DWORD index, UINT flags, void* stroke) {
@@ -476,6 +530,7 @@ bool install_hooks() {
     }
     g_rt.hooks_ok = true;
     g_rt.hooks_failed = false;
+    ac_keymap::set_key_state_fn(g_real_get_async_key);
     log("advance_control: 输入钩子已安装（键鼠 %d/5，手柄 %d/4）",
         (keys_async ? 1 : 0) + (keys_state ? 1 : 0) + (keyboard ? 1 : 0) + (raw_data ? 1 : 0) +
             (raw_buffer ? 1 : 0),
@@ -3438,6 +3493,8 @@ namespace {
 
 std::atomic<bool> g_test_enabled{false};
 std::atomic<bool> g_test_ready{false};
+// 1 = 状态行附带潜行两个原生的原始返回值，用来确认潜行判定（排查完置 0）。
+std::atomic<bool> g_state_debug{true};
 // 崩溃追踪只在这个开关打开时写文件：debug=1 或【图标替换测试】打开时写。
 std::atomic<bool> g_trace_enabled{false};
 std::atomic<std::int64_t> g_test_served{0};
@@ -4734,6 +4791,9 @@ void load_config() {
             const int cell = std::atoi(value.c_str());
             g_test_cell_override.store(
                 (cell > 0 && cell <= 4096) ? cell : 0, std::memory_order_relaxed);
+        } else if (key == "state_debug") {
+            // 1 = 状态行显示潜行原生的原始返回值（默认开，排查完关掉）。
+            g_state_debug.store(value != "0", std::memory_order_relaxed);
         } else if (key == "camera_walk_disable") {
             g_rt.camera_walk_disable.store(value == "1", std::memory_order_relaxed);
         } else if (key == "camera_ground_disable") {
@@ -4783,6 +4843,7 @@ void save_config() {
                                       : 3)
         << "\n";
     out << "icon_test_cell=" << g_test_cell_override.load(std::memory_order_relaxed) << "\n";
+    out << "state_debug=" << (g_state_debug.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
     out << "camera_walk_disable="
         << (g_rt.camera_walk_disable.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
     out << "camera_ground_disable="
@@ -4864,6 +4925,9 @@ void drop_registration(bool unregister_items) {
         if (g_rt.state_row != 0u) {
             ext->unregister_item(g_rt.state_row);
         }
+        if (g_rt.keymap_reload_item != 0u) {
+            ext->unregister_item(g_rt.keymap_reload_item);
+        }
         if (g_rt.toggle_item != 0u) {
             ext->unregister_item(g_rt.toggle_item);
         }
@@ -4882,6 +4946,7 @@ void drop_registration(bool unregister_items) {
     g_rt.icon_toggle = 0u;
     g_rt.icon_test_toggle = 0u;
     g_rt.state_row = 0u;
+    g_rt.keymap_reload_item = 0u;
     g_rt.state_label.clear();
     for (int kind = 0; kind < kKindCount; ++kind) {
         g_rt.camera_toggle[kind] = 0u;
@@ -4900,6 +4965,10 @@ void apply_blocking(bool on, bool save) {
         }
     }
     g_rt.block.store(on, std::memory_order_relaxed);
+    // 【屏蔽启动器按键图标】已经从菜单移除：高级控制一打开就立刻屏蔽（用游戏原版 Xbox
+    // 图标），关闭时恢复启动器的图标。变量保留，ini 里仍可写 icon_block。
+    g_rt.icon_block.store(on, std::memory_order_relaxed);
+    g_icon_block.store(on, std::memory_order_relaxed);
     sync_toggle_state();
     if (save) {
         save_config();
@@ -5040,6 +5109,10 @@ void VISE_CALL on_state_action(void*) {
     // 状态行只用于显示，按下不做任何事。
 }
 
+void VISE_CALL on_keymap_reload_action(void*) {
+    ac_keymap::force_reload();
+}
+
 std::string compact_state(const vise_ps::PlayerState& st) {
     std::string out;
     if (st.in_vehicle()) {
@@ -5088,6 +5161,41 @@ void refresh_state_row() {
     if (g_rt.state_reader.poll(st)) {
         label = "状态：";
         label += compact_state(st);
+        if (g_state_debug.load(std::memory_order_relaxed) && g_rt.host != nullptr &&
+            st.ped.valid()) {
+            const auto raw_int = [&st](std::uint64_t hash) -> int {
+                vise::NativeCall call;
+                call.push_u64(st.ped.lo);
+                call.push_u64(st.ped.hi);
+                if (vise::Host(g_rt.host).invoke_native(hash, call) != VISE_OK) {
+                    return -1;
+                }
+                return call.return_i32(0);
+            };
+            const int stealth_raw = raw_int(0x2F7A08BAFF18CB97ull);
+            const int stealth_want = raw_int(0x518ED3FC144DF729ull);
+            const int ped_mode = raw_int(0xC70D608404473FE8ull);
+            const int combat_mov = raw_int(0x03514C0A2156DBEDull);
+            const int combat_stance = raw_int(0xE986E78B94B9F40Full);
+            char debug_text[256] = {};
+            std::snprintf(debug_text, sizeof debug_text,
+                          "潜行原生=%d 想潜=%d 模式=%d 战斗=%d 姿态=%d 载具类=%d "
+                          "模型=0x%X 自行车=%d 摩托=%d 伞=%d flags=0x%X",
+                          stealth_raw, stealth_want, ped_mode, combat_mov, combat_stance,
+                          st.vehicle_class, static_cast<unsigned>(st.vehicle_model),
+                          st.is_bicycle ? 1 : 0, st.is_motorcycle ? 1 : 0,
+                          st.parachute_state, static_cast<unsigned>(st.flags));
+            label += " [";
+            label += debug_text;
+            label += "]";
+
+            // 每 1 秒把同一组值写进日志，用户不用盯着菜单里的小字抄。
+            static double last_debug_log = 0.0;
+            if (g_rt.clock - last_debug_log >= 1.0) {
+                last_debug_log = g_rt.clock;
+                log("状态调试: %s", debug_text);
+            }
+        }
     }
     if (label == g_rt.state_label) {
         return;
@@ -5124,20 +5232,6 @@ bool register_menu() {
                   g_rt.block.load(std::memory_order_relaxed) ? 1 : 0, &on_toggle, nullptr,
                   &g_rt.toggle_item) == VISE_OK;
     if (!ok) {
-        g_rt.ext = ext;
-        g_rt.menu_ready = true;
-        drop_registration(true);
-        return false;
-    }
-
-    if (ext->register_toggle(
-            kPageId, "屏蔽启动器按键图标",
-            "打开后游戏加载按键提示影片时走原版（Xbox 图标），绕过启动器（vodka 等）的重画；"
-            "关闭时影片请求原样交给启动器，图标由启动器自己渲染（插件只在启动器交回的影片上"
-            "追加看不见的测试类，不改图标外观，这样之后打开屏蔽/测试也能对已加载的影片生效）。"
-            "和上面的输入屏蔽无关，可以边正常游玩边验证。默认关闭。",
-            g_rt.icon_block.load(std::memory_order_relaxed) ? 1 : 0, &on_icon_toggle, nullptr,
-            &g_rt.icon_toggle) != VISE_OK) {
         g_rt.ext = ext;
         g_rt.menu_ready = true;
         drop_registration(true);
@@ -5196,6 +5290,15 @@ bool register_menu() {
         return false;
     }
     g_rt.state_label = "状态：读取中…";
+    if (ext->register_action(kPageId, "热重载按键绑定（keymap.ini）",
+                             "改完 keymap.ini 存盘即可自动生效（插件每秒检查一次文件时间）；"
+                             "点这一行也可以立即重载。按键支持 A-Z、0-9、F1-F24、Space、Shift、"
+                             "Ctrl、Alt、鼠标 Mouse1-Mouse5 等，多个键用逗号隔开。",
+                             &on_keymap_reload_action, nullptr,
+                             &g_rt.keymap_reload_item) != VISE_OK) {
+        drop_registration(true);
+        return false;
+    }
     log("advance_control: 高级控制菜单已注册（vise-menu ABI 1.%u）",
         static_cast<unsigned>(ext->abi_minor));
     return true;
@@ -5362,6 +5465,44 @@ void update_vehicle_kind() {
     set_vehicle_kind(call.return_bool(0) ? kKindGround : kKindWalking, true);
 }
 
+// ---------------------------------------------------------------------------
+// 按键映射：把玩家状态折算成 8 张键位表里的一张。
+// 优先级：跳伞 > 游泳 > 自行车 > 载具（空中 / 地面）> 瞄准 > 近战 > 步行。
+// 瞄准 / 近战只在步行时生效：坐在载具里按 LT 仍然是载具那一套。
+// ---------------------------------------------------------------------------
+ac_keymap::State keymap_state_for(const vise_ps::PlayerState& st) {
+    const auto has = [&st](vise_ps::PFlag flag) { return st.has(flag); };
+    if (has(vise_ps::kParachute) || st.parachute_state == 1 || st.parachute_state == 2) {
+        return ac_keymap::State::Parachute;
+    }
+    if (has(vise_ps::kSwim) || has(vise_ps::kDive) || has(vise_ps::kUnderwater)) {
+        return ac_keymap::State::Swimming;
+    }
+    if (st.is_bicycle || st.vehicle_kind == vise_ps::VehicleKind::Bicycle) {
+        return ac_keymap::State::Bicycle;
+    }
+    if (st.in_vehicle()) {
+        return st.vehicle_kind == vise_ps::VehicleKind::Aircraft ? ac_keymap::State::VehicleAir
+                                                                 : ac_keymap::State::VehicleLand;
+    }
+    if (has(vise_ps::kAiming) || has(vise_ps::kTargeting)) {
+        return ac_keymap::State::Aiming;
+    }
+    if (has(vise_ps::kMelee)) {
+        return ac_keymap::State::Melee;
+    }
+    return ac_keymap::State::OnFoot;
+}
+
+void poll_keymap_state() {
+    vise_ps::PlayerState st;
+    if (!g_rt.state_reader.poll(st)) {
+        ac_keymap::set_state(ac_keymap::State::OnFoot);
+        return;
+    }
+    ac_keymap::set_state(keymap_state_for(st));
+}
+
 void VISE_CALL on_tick(void*, double dt_seconds) {
     if (dt_seconds > 0.0) {
         g_rt.clock += dt_seconds;
@@ -5397,6 +5538,29 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         }
     }
 
+    // 每帧采样键盘，手柄 detour 直接读这份结果；状态表 150ms 更新一次。
+    ac_keymap::update();
+    if (g_rt.clock >= g_rt.next_keymap_state_poll) {
+        g_rt.next_keymap_state_poll = g_rt.clock + 0.15;
+        poll_keymap_state();
+        const ac_keymap::State current = ac_keymap::state();
+        if (current != g_rt.keymap_state) {
+            g_rt.keymap_state = current;
+            if (g_rt.clock >= g_rt.next_keymap_log) {
+                g_rt.next_keymap_log = g_rt.clock + 2.0;
+                log("按键映射: 状态表 → %s", ac_keymap::state_name(current));
+            }
+        }
+    }
+    if (g_rt.clock >= g_rt.next_keymap_reload) {
+        g_rt.next_keymap_reload = g_rt.clock + 1.0;
+        ac_keymap::reload_if_changed();
+    }
+    const std::string keymap_log = ac_keymap::take_log();
+    if (!keymap_log.empty()) {
+        log("%s", keymap_log.c_str());
+    }
+
     if (g_rt.clock >= g_rt.next_context) {
         g_rt.next_context = g_rt.clock + 0.25;
         update_vehicle_kind();
@@ -5421,6 +5585,7 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
             g_rt.icon_toggle = 0u;
             g_rt.icon_test_toggle = 0u;
             g_rt.state_row = 0u;
+            g_rt.keymap_reload_item = 0u;
             g_rt.state_label.clear();
             for (int kind = 0; kind < kKindCount; ++kind) {
                 g_rt.camera_toggle[kind] = 0u;
@@ -5529,8 +5694,23 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
 // 插件入口
 // ---------------------------------------------------------------------------
 
+// 按键映射文件：优先 keymap.ini；没有人改过名字时也接受仓库里的 keymap.template.ini。
+void load_keymap_file() {
+    const std::wstring primary = plugin_path(L"keymap.ini");
+    if (!primary.empty() && GetFileAttributesW(primary.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        ac_keymap::load(primary);
+        return;
+    }
+    const std::wstring fallback = plugin_path(L"keymap.template.ini");
+    if (!fallback.empty() && GetFileAttributesW(fallback.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        ac_keymap::load(fallback);
+        return;
+    }
+    log("按键映射: 插件目录里没有 keymap.ini，按键映射未启用");
+}
+
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.11.6", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.12.0", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
@@ -5550,8 +5730,13 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     reset_trace_file();
     refresh_module_cache();
     load_config();
-    // 独立的图标屏蔽开关：ini 里 icon_block=1 时启动即为开，第一次加载图标影片就用原版。
+    // 图标屏蔽没有独立开关了：高级控制一开就必须立刻生效，ini 里的 icon_block 只作兼容保留。
+    g_rt.icon_block.store(g_rt.block.load(std::memory_order_relaxed), std::memory_order_relaxed);
     g_icon_block.store(g_rt.icon_block.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    // 按键映射要一直可用：输入钩子本身不屏蔽任何输入（屏蔽只由 g_rt.block 决定），
+    // 先装上才能拿到真实的 GetAsyncKeyState，再读 keymap.ini。
+    install_hooks();
+    load_keymap_file();
     // 【图标替换测试】：改写器先自检（纯内存，不需要游戏），失败就永远不启用。
     ensure_test_image();
     g_test_ready.store(gfx_self_test(), std::memory_order_relaxed);
@@ -5559,15 +5744,15 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     if (g_rt.icon_test.load(std::memory_order_relaxed) &&
         !g_icon_block.load(std::memory_order_relaxed)) {
         g_rt.icon_test.store(false, std::memory_order_relaxed);
-        log("图标测试: ini 里 icon_test=1 但 icon_block=0，已按关闭处理（测试要配合图标屏蔽）");
+        log("图标测试: ini 里 icon_test=1 但高级控制没开，已按关闭处理（测试要配合高级控制）");
     }
     g_test_enabled.store(g_rt.icon_test.load(std::memory_order_relaxed) &&
                              g_test_ready.load(std::memory_order_relaxed),
                          std::memory_order_relaxed);
     install_icon_hook();  // 接管指针槽 + getDefinition；是否屏蔽/替换由两个开关决定
     if (g_rt.icon_block.load(std::memory_order_relaxed)) {
-        log("图标: ini 里 icon_block=1，启动即屏蔽启动器图标（可以正常游玩时验证；"
-            "要恢复启动器图标请改成 0 并重启）");
+        log("图标: 高级控制已开启（ini enabled=1），启动即屏蔽启动器图标；"
+            "要恢复启动器图标请把 enabled 改成 0 并重启");
     }
     if (g_rt.icon_test.load(std::memory_order_relaxed)) {
         log("图标测试: ini 里 icon_test=1，启动即把按键图标换成测试图片（只影响图标影片）");

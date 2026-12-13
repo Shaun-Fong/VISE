@@ -21,20 +21,20 @@
 
 | 菜单项 | ini 键 | 默认 | 作用 |
 |---|---|---|---|
-| 开启高级控制 | `enabled` | 关 | 屏蔽非白名单调用方的键盘 / 鼠标 / 手柄读取 |
-| 屏蔽启动器按键图标 | `icon_block` | 关 | 不把图标影片请求交给启动器，改调游戏原构建函数 |
-| 图标替换测试（全换成测试图片） | `icon_test` | 关 | 把按键提示图标换成测试图片；**必须配合图标屏蔽** |
+| 开启高级控制 | `enabled` | 关 | 屏蔽非白名单调用方的键盘 / 鼠标 / 手柄读取；**图标屏蔽跟随本开关**（`icon_block` 变量保留、自动同步） |
+| 图标替换测试（全换成测试图片） | `icon_test` | 关 | 把按键提示图标换成测试图片；**必须配合开启高级控制** |
 | 关闭步行摄像机自动回正 | `camera_walk_disable` | 开 | 见下 |
 | 关闭地面载具摄像机自动回正 | `camera_ground_disable` | 开 | 见下 |
 | 关闭飞机摄像机自动回正 | `camera_air_disable` | 开 | 见下 |
 | 关闭船/潜艇摄像机自动回正 | `camera_boat_disable` | 开 | 见下 |
+| 热重载按键绑定（keymap.ini） | — | — | 立即重读 `keymap.ini`（平时也每秒自动检查） |
 | 状态：…（只读） | — | — | 每 0.5 秒刷新玩家状态 |
 
 紧急关闭：**Ctrl+Alt+Shift+F12**。开关状态写回 `.asi` 同目录的 `advance_control.ini`。
 
 ### 开关矩阵（图标部分）
 
-| `icon_block` | `icon_test` | 新加载的图标影片（含设置页） | 已加载界面里**新建**的提示 |
+| 高级控制（`icon_block`） | `icon_test` | 新加载的图标影片（含设置页） | 已加载界面里**新建**的提示 |
 |---|---|---|---|
 | 0 | 0 | 启动器影片（原样追加两套类，视觉=启动器美术） | 启动器美术（不重定向） |
 | 1 | 0 | 游戏原版构建函数 → 游戏原版影片 | `getDefinition` → `vise_orig.*`（游戏原版美术） |
@@ -43,8 +43,8 @@
 注意：
 
 - 已经**画在屏幕上**的提示不会自己重画，要等界面重新加载图标影片（例如退出设置再进）。
-- `icon_test=1` 但 `icon_block=0`：启动时强制关测试并写日志；菜单里点测试也会被拒绝。
-- 关掉 `icon_block` 时测试自动关（它依赖屏蔽才有意义）。
+- `icon_test=1` 但高级控制关着：启动时强制关测试并写日志；菜单里点测试也会被拒绝。
+- 关掉高级控制时测试自动关（它依赖图标屏蔽才有意义）。
 
 ---
 
@@ -138,15 +138,26 @@
 
 所以第一次以 `icon_block=1` 启动后，`plugins/` 目录里会出现这个文件；之后重定向能用上真正的 Xbox 图标美术。
 
+### 2.6 按键映射（keymap.ini）
+
+键盘 → Xbox 手柄的重映射，和输入屏蔽共用同一批钩子：
+
+- 只在**高级控制关闭**时生效（正常游玩）；高级控制打开时输入被屏蔽，`update()` 不进、`frame()` 为空，映射暂停。钩子仍装着，只为了拿到真实 `GetAsyncKeyState`。
+- 每帧在 tick 线程跑 `ac_keymap::update()`：按当前状态表把按键状态打包成按钮位 / 扳机 / 摇杆（`std::atomic`），XInput detour 里再把这一帧叠加到真实手柄状态（按钮按位或、摇杆键盘优先）；白名单调用方（菜单 / 启动器 / 本插件）读到的是真实状态，不叠加。
+- 状态每 0.15 秒从 `player_state.hpp` 采一次：`parachute(伞 1..2) > swimming > bicycle > vehicle_air > vehicle_land > aiming > melee > on_foot`；坐载具时瞄准 / 近战不单独算状态。
+- `keymap.ini` 在 `.asi` 同目录，格式是 `[sticks]` + 八个状态段 + `按钮 = 键1, 键2`；解析器容忍 BOM、注释（`;` / `#` / `//`）、大小写、段名下划线；未知按钮 / 键名会让整份文件**加载失败并保留上一份**（避免手滑清空绑定），未知段只告警。
+- 热重载：tick 每秒比较文件时间（`GetFileAttributesExW` 的 `ftLastWriteTime`），变化就重读；菜单【热重载按键绑定】调 `force_reload()`；成功后日志 `按键映射: 已加载 keymap.ini，共 N 条绑定`。
+- 状态切换日志 `按键映射: 状态表 → …`，同一状态 2 秒内不重复；解析告警随加载日志一起打。
+
 ---
 
 ## 3. `advance_control.ini`
 
 ```ini
-enabled=1              ; 输入屏蔽
+enabled=1              ; 输入屏蔽；图标屏蔽跟随它
 debug=0                ; 详细日志 + trace
-icon_block=0           ; 屏蔽启动器按键图标
-icon_test=0            ; 图标替换测试（需要 icon_block=1）
+icon_block=0           ; 兼容键：启动时被 enabled 覆盖，只影响图标部分
+icon_test=0            ; 图标替换测试（需要高级控制打开）
 icon_test_inplace=0    ; 强制所有加载都用原地替换变体
 icon_test_keep_original=0 ; 只重定向、绝不动原字符定义
 icon_test_image=3      ; 测试图呈现方式，见下
@@ -156,6 +167,8 @@ camera_ground_disable=1
 camera_air_disable=1
 camera_boat_disable=1
 ```
+
+按键映射不在 `advance_control.ini` 里，而是单独的 `keymap.ini`（见 2.6 节）。
 
 `icon_test_image`：
 
@@ -220,11 +233,15 @@ custom-plugins\advance_control.asi
 
 # 菜单注册探针
 .\build-zhc\ac-e2e\ac_probe.exe custom-plugins\advance_control.asi build-zhc\ac-e2e\fake\vise-menu.asi
+
+# keymap 解析 / 多键 / 状态切换 / 摇杆 / 热重载自测
+build-zhc\tmp\build_keymap_test.cmd
+build-zhc\tmp\keymap_test.exe
 ```
 
 测试前设 `$env:AV_SHOW='0'`、`$env:LEGACY_WORKING_MODE='1'`；camtest 两种模式之间要删掉工作目录里的 `advance_control.ini`（模块模式会留下 `camera_walk_disable=0`，导致电影模式的默认值断言失败）。
 
-`--movie` 段覆盖的六步：屏蔽关→交追加变体；屏蔽关点测试被拒；屏蔽开+测试关→走假原版构建函数；屏蔽+测试→kind 0 只缓存、kind 3 交 `memory:$…,<新长度>,0:darner:…`；关测试→回原版构建函数；关屏蔽→回追加变体。
+`--movie` 段覆盖的六步：高级控制关→交追加变体；高级控制关点测试被拒；高级控制开+测试关→走假原版构建函数；高级控制+测试→kind 0 只缓存、kind 3 交 `memory:$…,<新长度>,0:darner:…`；关测试→回原版构建函数；关高级控制→回追加变体。菜单断言是 `submenus=1 items=8 toggles=6`。
 
 ---
 
@@ -253,3 +270,4 @@ custom-plugins\advance_control.asi
 | 0.11.4 | 无条件重定向（为修“关测试后旧界面回不来”），副作用：两个开关都关也显示原版 |
 | 0.11.5 | 截获游戏原版图标影片 `advance_control-original-icons.gfx`，`vise_orig` 用它做美术来源 |
 | 0.11.6 | 重定向只在 `icon_block` 打开时执行；`kind 0` 始终缓存；屏蔽开+测试关 bypass 回游戏原版构建函数。**当前行为见第 1 节矩阵** |
+| 0.12.0 | 添加键盘→Xbox 映射：`keymap.ini`（`[sticks]` + 八个状态表、一键多绑、每秒热重载 + 菜单动作）；`XInputGetState/Ex` detour 叠加映射；移除【屏蔽启动器按键图标】菜单开关（`icon_block` 变量保留，跟随 `enabled`）；新增 `keymap_test.exe` 离线自测 |

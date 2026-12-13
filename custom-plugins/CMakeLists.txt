@@ -65,6 +65,7 @@ vise_custom_asi(crime_profile_asi crime_profile)
 # advance_control/ folder, so the paths below step out of custom-plugins/.
 add_library(advance_control_asi SHARED
     ../advance_control/advance_control.cpp
+    ../advance_control/keymap.cpp
     third_party/minhook/src/hook.c
     third_party/minhook/src/trampoline.c
     third_party/minhook/src/buffer.c

@@ -1,0 +1,651 @@
+// keymap.cpp —— keymap.ini 的解析与键盘采样。实现说明见 keymap.hpp。
+
+#include "keymap.hpp"
+
+#include <windows.h>
+
+#include <array>
+#include <cstddef>
+#include <cstring>
+#include <fstream>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace ac_keymap {
+namespace {
+
+using std::size_t;
+
+constexpr std::uint16_t kButtonBits[kButtonCount] = {
+    0x1000,  // A
+    0x2000,  // B
+    0x4000,  // X
+    0x8000,  // Y
+    0x0100,  // LB
+    0x0200,  // RB
+    0x0000,  // LT（走扳机，不用位）
+    0x0000,  // RT
+    0x0040,  // LS
+    0x0080,  // RS
+    0x0001,  // DpadUp
+    0x0002,  // DpadDown
+    0x0004,  // DpadLeft
+    0x0008,  // DpadRight
+    0x0020,  // View
+    0x0010,  // Menu
+};
+
+struct Binding {
+    std::vector<int> keys;
+
+    bool empty() const { return keys.empty(); }
+};
+
+struct Table {
+    Binding bindings[kButtonCount];
+};
+
+constexpr int kStickCount = 8;
+
+struct Layout {
+    Table tables[kStateCount];
+    Binding sticks[kStickCount];
+};
+
+std::mutex g_mutex;
+Layout g_layout;
+std::atomic<bool> g_loaded{false};
+std::wstring g_loaded_path;
+FILETIME g_loaded_stamp{};
+
+std::atomic<int> g_state{0};
+KeyStateFn g_key_state = nullptr;
+
+std::atomic<std::uint32_t> g_pad_bits{0};
+std::atomic<std::uint64_t> g_pad_axes{0};
+std::atomic<bool> g_stick_active{false};
+
+std::mutex g_log_mutex;
+std::string g_log;
+
+void set_log(std::string message) {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    g_log = std::move(message);
+}
+
+const char kStateNames[kStateCount][16] = {
+    "步行", "瞄准", "近战", "地面载具", "空中载具", "自行车", "游泳", "降落伞",
+};
+
+const char kStateKeys[kStateCount][16] = {
+    "on_foot", "aiming", "melee", "vehicle_land", "vehicle_air", "bicycle", "swimming", "parachute",
+};
+
+std::string trim(const std::string& text) {
+    size_t begin = 0;
+    size_t end = text.size();
+    while (begin < end) {
+        const unsigned char c = static_cast<unsigned char>(text[begin]);
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+            break;
+        }
+        ++begin;
+    }
+    while (end > begin) {
+        const unsigned char c = static_cast<unsigned char>(text[end - 1]);
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+            break;
+        }
+        --end;
+    }
+    return text.substr(begin, end - begin);
+}
+
+std::string upper(std::string text) {
+    for (char& c : text) {
+        if (c >= 'a' && c <= 'z') {
+            c = static_cast<char>(c - 'a' + 'A');
+        }
+    }
+    return text;
+}
+
+int parse_number(const std::string& text) {
+    int value = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9') {
+            return -1;
+        }
+        value = value * 10 + (c - '0');
+        if (value > 9999) {
+            return -1;
+        }
+    }
+    return value;
+}
+
+int key_from_name(const std::string& raw) {
+    const std::string name = upper(trim(raw));
+    if (name.empty()) {
+        return 0;
+    }
+    if (name.size() == 1) {
+        const char c = name[0];
+        if (c >= 'A' && c <= 'Z') {
+            return c;
+        }
+        if (c >= '0' && c <= '9') {
+            return c;
+        }
+        switch (c) {
+            case ';': return VK_OEM_1;
+            case '=': return VK_OEM_PLUS;
+            case ',': return VK_OEM_COMMA;
+            case '-': return VK_OEM_MINUS;
+            case '.': return VK_OEM_PERIOD;
+            case '/': return VK_OEM_2;
+            case '`': return VK_OEM_3;
+            case '[': return VK_OEM_4;
+            case '\\': return VK_OEM_5;
+            case ']': return VK_OEM_6;
+            case '\'': return VK_OEM_7;
+            default: return 0;
+        }
+    }
+    if (name.size() >= 2 && name.size() <= 4 && name[0] == 'F') {
+        const int number = parse_number(name.substr(1));
+        if (number >= 1 && number <= 24) {
+            return VK_F1 + number - 1;
+        }
+    }
+    if (name.rfind("NUMPAD", 0) == 0) {
+        const int number = parse_number(name.substr(6));
+        if (number >= 0 && number <= 9) {
+            return VK_NUMPAD0 + number;
+        }
+    }
+    struct NamedKey {
+        const char* name;
+        int vk;
+    };
+    static const NamedKey kNamed[] = {
+        {"BACKSPACE", VK_BACK},      {"BKSP", VK_BACK},         {"TAB", VK_TAB},
+        {"ENTER", VK_RETURN},        {"RETURN", VK_RETURN},     {"SHIFT", VK_SHIFT},
+        {"LSHIFT", VK_LSHIFT},       {"RSHIFT", VK_RSHIFT},     {"CTRL", VK_CONTROL},
+        {"CONTROL", VK_CONTROL},     {"LCTRL", VK_LCONTROL},    {"RCTRL", VK_RCONTROL},
+        {"ALT", VK_MENU},            {"LALT", VK_LMENU},        {"RALT", VK_RMENU},
+        {"PAUSE", VK_PAUSE},         {"CAPSLOCK", VK_CAPITAL},  {"ESC", VK_ESCAPE},
+        {"ESCAPE", VK_ESCAPE},       {"SPACE", VK_SPACE},       {"PGUP", VK_PRIOR},
+        {"PAGEUP", VK_PRIOR},        {"PGDN", VK_NEXT},         {"PAGEDOWN", VK_NEXT},
+        {"END", VK_END},             {"HOME", VK_HOME},         {"LEFT", VK_LEFT},
+        {"UP", VK_UP},               {"RIGHT", VK_RIGHT},       {"DOWN", VK_DOWN},
+        {"INSERT", VK_INSERT},       {"INS", VK_INSERT},        {"DELETE", VK_DELETE},
+        {"DEL", VK_DELETE},          {"LWIN", VK_LWIN},         {"RWIN", VK_RWIN},
+        {"APPS", VK_APPS},           {"MULTIPLY", VK_MULTIPLY}, {"ADD", VK_ADD},
+        {"SUBTRACT", VK_SUBTRACT},   {"DECIMAL", VK_DECIMAL},   {"DIVIDE", VK_DIVIDE},
+        {"SEMICOLON", VK_OEM_1},     {"PLUS", VK_OEM_PLUS},     {"COMMA", VK_OEM_COMMA},
+        {"MINUS", VK_OEM_MINUS},     {"PERIOD", VK_OEM_PERIOD}, {"SLASH", VK_OEM_2},
+        {"TILDE", VK_OEM_3},         {"GRAVE", VK_OEM_3},       {"LBRACKET", VK_OEM_4},
+        {"BACKSLASH", VK_OEM_5},     {"RBRACKET", VK_OEM_6},    {"QUOTE", VK_OEM_7},
+        {"APOSTROPHE", VK_OEM_7},    {"MOUSE1", VK_LBUTTON},    {"LMB", VK_LBUTTON},
+        {"MOUSE2", VK_RBUTTON},      {"RMB", VK_RBUTTON},       {"MOUSE3", VK_MBUTTON},
+        {"MMB", VK_MBUTTON},         {"MOUSE4", VK_XBUTTON1},   {"MOUSE5", VK_XBUTTON2},
+    };
+    for (const NamedKey& entry : kNamed) {
+        if (name == entry.name) {
+            return entry.vk;
+        }
+    }
+    return 0;
+}
+
+int button_from_name(const std::string& raw) {
+    const std::string name = upper(trim(raw));
+    if (name == "A") return kA;
+    if (name == "B") return kB;
+    if (name == "X") return kX;
+    if (name == "Y") return kY;
+    if (name == "LB" || name == "L1") return kLeftShoulder;
+    if (name == "RB" || name == "R1") return kRightShoulder;
+    if (name == "LT" || name == "L2") return kLeftTrigger;
+    if (name == "RT" || name == "R2") return kRightTrigger;
+    if (name == "LS" || name == "L3") return kLeftThumb;
+    if (name == "RS" || name == "R3") return kRightThumb;
+    if (name == "DPADUP" || name == "UP") return kDpadUp;
+    if (name == "DPADDOWN" || name == "DOWN") return kDpadDown;
+    if (name == "DPADLEFT" || name == "LEFT") return kDpadLeft;
+    if (name == "DPADRIGHT" || name == "RIGHT") return kDpadRight;
+    if (name == "VIEW" || name == "BACK" || name == "SELECT") return kView;
+    if (name == "MENU" || name == "START") return kMenu;
+    return -1;
+}
+
+int stick_from_name(const std::string& raw) {
+    const std::string name = upper(trim(raw));
+    if (name == "LSUP") return 0;
+    if (name == "LSDOWN") return 1;
+    if (name == "LSLEFT") return 2;
+    if (name == "LSRIGHT") return 3;
+    if (name == "RSUP") return 4;
+    if (name == "RSDOWN") return 5;
+    if (name == "RSLEFT") return 6;
+    if (name == "RSRIGHT") return 7;
+    return -1;
+}
+
+int state_from_name(const std::string& raw) {
+    // 段名允许 on_foot / ONFOOT / on-foot / "on foot" 这些写法：先把分隔符去掉。
+    std::string name;
+    for (const char c : upper(trim(raw))) {
+        if (c != '_' && c != '-' && c != ' ') {
+            name.push_back(c);
+        }
+    }
+    for (int i = 0; i < kStateCount; ++i) {
+        std::string key;
+        for (const char c : std::string(kStateKeys[i])) {
+            if (c != '_' && c != '-' && c != ' ') {
+                key.push_back(static_cast<char>(c - 'a' + 'A'));
+            }
+        }
+        if (name == key) {
+            return i;
+        }
+    }
+    if (name == "FOOT" || name == "ONFOOT") return static_cast<int>(State::OnFoot);
+    if (name == "AIM") return static_cast<int>(State::Aiming);
+    if (name == "VEHICLE" || name == "GROUND" || name == "VEHICLEWATER" || name == "VEHICLELAND") {
+        return static_cast<int>(State::VehicleLand);
+    }
+    if (name == "AIR" || name == "PLANE" || name == "HELI") return static_cast<int>(State::VehicleAir);
+    if (name == "BIKE") return static_cast<int>(State::Bicycle);
+    if (name == "SWIM") return static_cast<int>(State::Swimming);
+    if (name == "CHUTE" || name == "PARACHUTE") return static_cast<int>(State::Parachute);
+    return -1;
+}
+
+std::string to_utf8(const std::wstring& text) {
+    if (text.empty()) {
+        return {};
+    }
+    const int length = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
+                                           nullptr, 0, nullptr, nullptr);
+    if (length <= 0) {
+        return {};
+    }
+    std::string result(static_cast<size_t>(length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), result.data(), length,
+                        nullptr, nullptr);
+    return result;
+}
+
+bool split_values(const std::string& text, int& vk) {
+    vk = key_from_name(text);
+    return vk != 0;
+}
+
+bool parse_text(const std::string& text, Layout& layout, size_t& count, std::string& warnings) {
+    bool ok = true;
+    int section = -1;  // -1 无、-2 sticks、>=0 状态表
+    int line_number = 0;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t end = text.find('\n', pos);
+        if (end == std::string::npos) {
+            end = text.size();
+        }
+        std::string line = text.substr(pos, end - pos);
+        pos = end + 1;
+        ++line_number;
+
+        const size_t hash = line.find_first_of("#;");
+        if (hash != std::string::npos) {
+            line.resize(hash);
+        }
+        const size_t slash = line.find("//");
+        if (slash != std::string::npos) {
+            line.resize(slash);
+        }
+        line = trim(line);
+        if (line.empty()) {
+            continue;
+        }
+        if (line.front() == '[') {
+            const size_t close = line.find(']');
+            if (close == std::string::npos) {
+                warnings += "第 " + std::to_string(line_number) + " 行：段名缺少 ]；";
+                section = -1;
+                continue;
+            }
+            const std::string name = line.substr(1, close - 1);
+            if (upper(trim(name)) == "STICKS") {
+                section = -2;
+            } else {
+                section = state_from_name(name);
+                if (section < 0) {
+                    warnings += "第 " + std::to_string(line_number) + " 行：未知段 [" + name + "]；";
+                }
+            }
+            continue;
+        }
+        if (section == -1) {
+            continue;
+        }
+        const size_t equal = line.find('=');
+        if (equal == std::string::npos) {
+            warnings += "第 " + std::to_string(line_number) + " 行：缺少 =；";
+            continue;
+        }
+        const std::string left = trim(line.substr(0, equal));
+        const std::string right = trim(line.substr(equal + 1));
+
+        Binding* binding = nullptr;
+        if (section == -2) {
+            const int index = stick_from_name(left);
+            if (index < 0) {
+                warnings += "第 " + std::to_string(line_number) + " 行：未知摇杆方向 " + left + "；";
+                continue;
+            }
+            binding = &layout.sticks[index];
+        } else {
+            const int index = button_from_name(left);
+            if (index < 0) {
+                warnings += "第 " + std::to_string(line_number) + " 行：未知按钮 " + left + "；";
+                ok = false;
+                continue;
+            }
+            binding = &layout.tables[section].bindings[index];
+        }
+        if (right.empty()) {
+            continue;  // 留空 = 不映射
+        }
+        size_t at = 0;
+        while (at <= right.size()) {
+            size_t comma = right.find(',', at);
+            if (comma == std::string::npos) {
+                comma = right.size();
+            }
+            const std::string token = trim(right.substr(at, comma - at));
+            at = comma + 1;
+            if (token.empty()) {
+                continue;
+            }
+            int vk = 0;
+            if (!split_values(token, vk)) {
+                warnings += "第 " + std::to_string(line_number) + " 行：未知按键 " + token + "；";
+                ok = false;
+                continue;
+            }
+            bool exists = false;
+            for (const int have : binding->keys) {
+                if (have == vk) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                binding->keys.push_back(vk);
+                ++count;
+            }
+        }
+    }
+    return ok;
+}
+
+bool read_file(const std::wstring& path, std::string& out) {
+    std::ifstream file(path.c_str(), std::ios::binary);
+    if (!file) {
+        return false;
+    }
+    file.seekg(0, std::ios::end);
+    const std::streamoff size = file.tellg();
+    if (size < 0 || size > 1024 * 1024) {
+        return false;
+    }
+    file.seekg(0, std::ios::beg);
+    out.resize(static_cast<size_t>(size));
+    if (size > 0) {
+        file.read(out.data(), size);
+    }
+    return true;
+}
+
+bool fetch_stamp(const std::wstring& path, FILETIME& stamp) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) {
+        return false;
+    }
+    stamp = data.ftLastWriteTime;
+    return true;
+}
+
+std::size_t count_layout(const Layout& layout) {
+    size_t count = 0;
+    for (const Table& table : layout.tables) {
+        for (const Binding& binding : table.bindings) {
+            count += binding.keys.size();
+        }
+    }
+    for (const Binding& binding : layout.sticks) {
+        count += binding.keys.size();
+    }
+    return count;
+}
+
+}  // namespace
+
+void set_key_state_fn(KeyStateFn fn) {
+    g_key_state = fn;
+}
+
+bool load(const std::wstring& path) {
+    std::string text;
+    if (!read_file(path, text)) {
+        set_log("按键映射: 读不到 " + to_utf8(path));
+        return false;
+    }
+    if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
+        static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF) {
+        text.erase(0, 3);
+    }
+    Layout layout;
+    size_t count = 0;
+    std::string warnings;
+    if (!parse_text(text, layout, count, warnings)) {
+        set_log("按键映射: keymap.ini 有错，保留上一份；" + warnings);
+        return false;
+    }
+
+    FILETIME stamp{};
+    fetch_stamp(path, stamp);
+
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_layout = std::move(layout);
+        g_loaded.store(true, std::memory_order_relaxed);
+        g_loaded_path = path;
+        g_loaded_stamp = stamp;
+    }
+    std::string message = "按键映射: 已加载 keymap.ini，共 " + std::to_string(count) + " 条绑定";
+    if (count == 0) {
+        message += "（还没有填写任何按键）";
+    }
+    if (!warnings.empty()) {
+        message += "；";
+        message += warnings;
+    }
+    set_log(std::move(message));
+    return true;
+}
+
+bool reload_if_changed() {
+    std::wstring path;
+    FILETIME stamp{};
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (!g_loaded.load(std::memory_order_relaxed)) {
+            return false;
+        }
+        path = g_loaded_path;
+        stamp = g_loaded_stamp;
+    }
+    FILETIME current{};
+    if (!fetch_stamp(path, current)) {
+        return false;
+    }
+    if (current.dwLowDateTime == stamp.dwLowDateTime && current.dwHighDateTime == stamp.dwHighDateTime) {
+        return false;
+    }
+    return load(path);
+}
+
+void force_reload() {
+    std::wstring path;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        path = g_loaded_path;
+    }
+    if (path.empty()) {
+        set_log("按键映射: 还没加载过 keymap.ini");
+        return;
+    }
+    load(path);
+}
+
+bool loaded() {
+    return g_loaded.load(std::memory_order_relaxed);
+}
+
+std::size_t binding_count() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return count_layout(g_layout);
+}
+
+const std::wstring& path() {
+    return g_loaded_path;
+}
+
+void set_state(State state) {
+    const int next = static_cast<int>(state);
+    g_state.store(next, std::memory_order_relaxed);
+}
+
+State state() {
+    return static_cast<State>(g_state.load());
+}
+
+const char* state_name(State state) {
+    const int index = static_cast<int>(state);
+    if (index < 0 || index >= kStateCount) {
+        return "未知";
+    }
+    return kStateNames[index];
+}
+
+void update() {
+    PadFrame frame_data;
+    int current = g_state.load();
+    if (current < 0 || current >= kStateCount) {
+        current = 0;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_loaded.load(std::memory_order_relaxed) && g_key_state != nullptr) {
+            std::array<signed char, 256> cache{};
+            cache.fill(-1);
+            const auto down = [&cache](int vk) -> bool {
+                if (vk <= 0 || vk > 255) {
+                    return false;
+                }
+                signed char& slot = cache[static_cast<size_t>(vk)];
+                if (slot < 0) {
+                    slot = (g_key_state(vk) & 0x8000) != 0 ? 1 : 0;
+                }
+                return slot != 0;
+            };
+            const Table& table = g_layout.tables[current];
+            for (int button = 0; button < kButtonCount; ++button) {
+                const Binding& binding = table.bindings[button];
+                bool pressed = false;
+                for (const int vk : binding.keys) {
+                    if (down(vk)) {
+                        pressed = true;
+                        break;
+                    }
+                }
+                if (!pressed) {
+                    continue;
+                }
+                if (button == kLeftTrigger) {
+                    frame_data.left_trigger = 255;
+                } else if (button == kRightTrigger) {
+                    frame_data.right_trigger = 255;
+                } else {
+                    frame_data.buttons = static_cast<std::uint16_t>(frame_data.buttons | kButtonBits[button]);
+                }
+            }
+            bool ls_left = false;
+            bool ls_right = false;
+            bool ls_up = false;
+            bool ls_down = false;
+            bool rs_left = false;
+            bool rs_right = false;
+            bool rs_up = false;
+            bool rs_down = false;
+            for (const int vk : g_layout.sticks[0].keys) ls_up = ls_up || down(vk);
+            for (const int vk : g_layout.sticks[1].keys) ls_down = ls_down || down(vk);
+            for (const int vk : g_layout.sticks[2].keys) ls_left = ls_left || down(vk);
+            for (const int vk : g_layout.sticks[3].keys) ls_right = ls_right || down(vk);
+            for (const int vk : g_layout.sticks[4].keys) rs_up = rs_up || down(vk);
+            for (const int vk : g_layout.sticks[5].keys) rs_down = rs_down || down(vk);
+            for (const int vk : g_layout.sticks[6].keys) rs_left = rs_left || down(vk);
+            for (const int vk : g_layout.sticks[7].keys) rs_right = rs_right || down(vk);
+            if (ls_left) frame_data.left_x = -32767;
+            if (ls_right) frame_data.left_x = 32767;
+            if (ls_up) frame_data.left_y = 32767;
+            if (ls_down) frame_data.left_y = -32767;
+            if (rs_left) frame_data.right_x = -32767;
+            if (rs_right) frame_data.right_x = 32767;
+            if (rs_up) frame_data.right_y = 32767;
+            if (rs_down) frame_data.right_y = -32767;
+            frame_data.stick_active =
+                ls_left || ls_right || ls_up || ls_down || rs_left || rs_right || rs_up || rs_down;
+        }
+    }
+    const std::uint32_t bits = static_cast<std::uint32_t>(frame_data.buttons) |
+                               (static_cast<std::uint32_t>(frame_data.left_trigger) << 16) |
+                               (static_cast<std::uint32_t>(frame_data.right_trigger) << 24);
+    const std::uint64_t axes =
+        (static_cast<std::uint64_t>(static_cast<std::uint16_t>(frame_data.left_x))) |
+        (static_cast<std::uint64_t>(static_cast<std::uint16_t>(frame_data.left_y)) << 16) |
+        (static_cast<std::uint64_t>(static_cast<std::uint16_t>(frame_data.right_x)) << 32) |
+        (static_cast<std::uint64_t>(static_cast<std::uint16_t>(frame_data.right_y)) << 48);
+    g_pad_bits.store(bits, std::memory_order_relaxed);
+    g_pad_axes.store(axes, std::memory_order_relaxed);
+    g_stick_active.store(frame_data.stick_active, std::memory_order_relaxed);
+}
+
+PadFrame frame() {
+    PadFrame result;
+    const std::uint32_t bits = g_pad_bits.load(std::memory_order_relaxed);
+    const std::uint64_t axes = g_pad_axes.load(std::memory_order_relaxed);
+    result.buttons = static_cast<std::uint16_t>(bits);
+    result.left_trigger = static_cast<std::uint8_t>(bits >> 16);
+    result.right_trigger = static_cast<std::uint8_t>(bits >> 24);
+    result.left_x = static_cast<std::int16_t>(axes & 0xFFFFu);
+    result.left_y = static_cast<std::int16_t>((axes >> 16) & 0xFFFFu);
+    result.right_x = static_cast<std::int16_t>((axes >> 32) & 0xFFFFu);
+    result.right_y = static_cast<std::int16_t>((axes >> 48) & 0xFFFFu);
+    result.stick_active = g_stick_active.load(std::memory_order_relaxed);
+    return result;
+}
+
+std::string take_log() {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    std::string result;
+    result.swap(g_log);
+    return result;
+}
+
+}  // namespace ac_keymap
