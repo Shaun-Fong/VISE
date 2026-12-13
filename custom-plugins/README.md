@@ -124,6 +124,7 @@ cmake --build build-zhc/custom-plugins --config Release
 - 键名不区分大小写：`A-Z 0-9`、`F1-F24`、`Space Enter Tab Esc Backspace Delete Insert Home End PageUp PageDown Up Down Left Right Shift Ctrl Alt CapsLock`、`Mouse1-Mouse5`（左/右/中/4/5）、`WheelUp`/`WheelDown`（滚轮，raw input 钩子累计）。`;` 或 `//` 之后是注释。
 - **热重载**：改完存盘自动生效（插件每秒比较文件时间）；菜单里的【热重载按键绑定】可以立刻重读。文件有拼写错误时**保留上一份映射**，并在日志里写 `按键映射: keymap.ini 有错，保留上一份；第 N 行：未知按键 XXX；`。
 - 日志：启动时 `按键映射: 已加载 keymap.ini，共 N 条绑定`；状态切换 `按键映射: 状态表 → 地面载具`（2 秒内不重复刷）；找不到文件写 `按键映射: 读不到 …`（插件目录里没有 `keymap.ini` 时映射保持关闭，其余功能不受影响）。
+- 诊断文件：`.asi` 同目录的 `advance_control-keymap.txt`，每 0.5 秒追加一次（`block=1` 表示屏蔽打开、`calls=` 是游戏读手柄次数、`applied=` 是真正叠上映射的次数，后面是 `state=`、`table=`、`pad:` 合成结果和每条绑定按键的 `(1)/(0)`）；超过 1 MB 自动清空。
 - 注入方式：在 `XInputGetState` / `XInputGetStateEx` 的 detour 里把映射出来的按钮 / 扳机 / 摇杆值**叠加**到真实手柄状态上（真实手柄本身仍可用，两者按位或、摇杆以键盘优先）；白名单调用方（`vise-menu.asi` / `vise_core.dll` / 本插件）读到的是真实状态，不被叠加。
 
 ### 实现要点

@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -575,6 +576,161 @@ void feed_wheel(int delta) {
     if (delta != 0) {
         g_wheel_accum.fetch_add(delta, std::memory_order_relaxed);
     }
+}
+
+const char kButtonNames[kButtonCount][10] = {
+    "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "LS", "RS", "DpadUp", "DpadDown", "DpadLeft", "DpadRight", "View", "Menu",
+};
+
+std::string key_label(int key) {
+    if (key == kWheelUp) {
+        return "WheelUp";
+    }
+    if (key == kWheelDown) {
+        return "WheelDown";
+    }
+    if (key >= 'A' && key <= 'Z') {
+        return std::string(1, static_cast<char>(key));
+    }
+    if (key >= '0' && key <= '9') {
+        return std::string(1, static_cast<char>(key));
+    }
+    if (key >= VK_F1 && key <= VK_F24) {
+        char buffer[8];
+        std::snprintf(buffer, sizeof(buffer), "F%d", key - VK_F1 + 1);
+        return buffer;
+    }
+    switch (key) {
+        case VK_SPACE: return "Space";
+        case VK_RETURN: return "Enter";
+        case VK_TAB: return "Tab";
+        case VK_ESCAPE: return "Esc";
+        case VK_BACK: return "Backspace";
+        case VK_DELETE: return "Delete";
+        case VK_INSERT: return "Insert";
+        case VK_HOME: return "Home";
+        case VK_END: return "End";
+        case VK_PRIOR: return "PageUp";
+        case VK_NEXT: return "PageDown";
+        case VK_UP: return "Up";
+        case VK_DOWN: return "Down";
+        case VK_LEFT: return "Left";
+        case VK_RIGHT: return "Right";
+        case VK_SHIFT: return "Shift";
+        case VK_CONTROL: return "Ctrl";
+        case VK_MENU: return "Alt";
+        case VK_CAPITAL: return "CapsLock";
+        case VK_LBUTTON: return "Mouse1";
+        case VK_RBUTTON: return "Mouse2";
+        case VK_MBUTTON: return "Mouse3";
+        case VK_XBUTTON1: return "Mouse4";
+        case VK_XBUTTON2: return "Mouse5";
+        default: break;
+    }
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "VK%02X", key & 0xFF);
+    return buffer;
+}
+
+std::string describe() {
+    const PadFrame pad = frame();
+    int current = g_state.load();
+    if (current < 0 || current >= kStateCount) {
+        current = 0;
+    }
+    std::string out = std::string("state=") + kStateKeys[current] + " (" + kStateNames[current] + ")";
+    if (!g_loaded.load(std::memory_order_relaxed) || g_key_state == nullptr) {
+        out += " loaded=0";
+        return out;
+    }
+
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::array<signed char, 256> cache{};
+    cache.fill(-1);
+    const long long wheel = g_wheel_accum.load(std::memory_order_relaxed);
+    const auto down = [&cache, wheel](int vk) -> bool {
+        if (vk == kWheelUp) {
+            return wheel > 0;
+        }
+        if (vk == kWheelDown) {
+            return wheel < 0;
+        }
+        if (vk <= 0 || vk > 255) {
+            return false;
+        }
+        signed char& slot = cache[static_cast<size_t>(vk)];
+        if (slot < 0) {
+            slot = (g_key_state(vk) & 0x8000) != 0 ? 1 : 0;
+        }
+        return slot != 0;
+    };
+
+    int table_index = current;
+    while (!g_layout.present[table_index] && kFallback[table_index] != table_index) {
+        table_index = kFallback[table_index];
+    }
+    out += " table=";
+    out += kStateKeys[table_index];
+
+    out += "\n  pad:";
+    bool any_button = false;
+    for (int i = 0; i < kButtonCount; ++i) {
+        if (kButtonBits[i] != 0 && (pad.buttons & kButtonBits[i]) != 0) {
+            out += ' ';
+            out += kButtonNames[i];
+            any_button = true;
+        }
+    }
+    if (pad.left_trigger != 0) out += " LT";
+    if (pad.right_trigger != 0) out += " RT";
+    if (!any_button && pad.left_trigger == 0 && pad.right_trigger == 0) out += " (无)";
+    out += " LS=(";
+    out += std::to_string(pad.left_x);
+    out += ",";
+    out += std::to_string(pad.left_y);
+    out += ") RS=(";
+    out += std::to_string(pad.right_x);
+    out += ",";
+    out += std::to_string(pad.right_y);
+    out += ")";
+
+    out += "\n  bind:";
+    for (int i = 0; i < kButtonCount; ++i) {
+        const Binding& binding = g_layout.tables[table_index].bindings[i];
+        if (binding.empty()) {
+            continue;
+        }
+        out += "\n    ";
+        out += kButtonNames[i];
+        out += " <- ";
+        bool first = true;
+        for (const int vk : binding.keys) {
+            if (!first) out += ", ";
+            first = false;
+            out += key_label(vk);
+            out += down(vk) ? "(1)" : "(0)";
+        }
+    }
+
+    static const char* const kStickNames[8] = {"LSUp", "LSDown", "LSLeft", "LSRight",
+                                               "RSUp", "RSDown", "RSLeft", "RSRight"};
+    out += "\n  sticks:";
+    for (int i = 0; i < 8; ++i) {
+        if (g_layout.sticks[i].empty()) {
+            continue;
+        }
+        out += "\n    ";
+        out += kStickNames[i];
+        out += " <- ";
+        bool first = true;
+        for (const int vk : g_layout.sticks[i].keys) {
+            if (!first) out += ", ";
+            first = false;
+            out += key_label(vk);
+            out += down(vk) ? "(1)" : "(0)";
+        }
+    }
+    return out;
 }
 
 void update() {

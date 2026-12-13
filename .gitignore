@@ -74,3 +74,8 @@ ui_kit_font_game.luau
 
 # Icon-movie dumps written by advance_control for inspection
 custom-plugins/*.gfx
+
+# Runtime files the plugin writes next to advance_control.asi
+custom-plugins/keymap.ini
+custom-plugins/advance_control-keymap.ini
+custom-plugins/advance_control-keymap.txt

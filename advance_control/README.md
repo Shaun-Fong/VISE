@@ -151,6 +151,7 @@
 - 键名支持 A-Z、0-9、F1-F24、Space/Enter/Tab/Esc/方向键/Shift/Ctrl/Alt 等、`Mouse1`-`Mouse5`、`WheelUp`/`WheelDown`（滚轮由 raw input 钩子累计后每帧取走）。
 - 热重载：tick 每秒比较文件时间（`GetFileAttributesExW` 的 `ftLastWriteTime`），变化就重读；菜单【热重载按键绑定】调 `force_reload()`；成功后日志 `按键映射: 已加载 keymap.ini，共 N 条绑定`。
 - 状态切换日志 `按键映射: 状态表 → …`，同一状态 2 秒内不重复；解析告警随加载日志一起打。
+- 诊断文件：`.asi` 同目录的 `advance_control-keymap.txt`，每 0.5 秒追加一块，包含 `block=`（屏蔽是否打开）、`loaded=`、`calls=`（游戏在屏蔽中读手柄的次数）、`applied=`（真正叠上映射的次数），以及当前状态 / 生效的表 / 合成出的按钮与摇杆 / 每条绑定按键的 `(1)`、`(0)`。文件超过 1 MB 会自动清空重写。
 
 ---
 
@@ -274,4 +275,4 @@ build-zhc\tmp\keymap_test.exe
 | 0.11.5 | 截获游戏原版图标影片 `advance_control-original-icons.gfx`，`vise_orig` 用它做美术来源 |
 | 0.11.6 | 重定向只在 `icon_block` 打开时执行；`kind 0` 始终缓存；屏蔽开+测试关 bypass 回游戏原版构建函数。**当前行为见第 1 节矩阵** |
 | 0.12.0 | 添加键盘→Xbox 映射：`keymap.ini`（`[sticks]` + 八个状态表、一键多绑、每秒热重载 + 菜单动作）；`XInputGetState/Ex` detour 叠加映射；移除【屏蔽启动器按键图标】菜单开关（`icon_block` 变量保留，跟随 `enabled`）；新增 `keymap_test.exe` 离线自测 |
-| 0.12.1 | 映射改成**只在高级控制（屏蔽）打开时生效**：屏蔽挡掉其它启动器/键盘输入后，XInput 只返回这张表合成的按键；高级控制关闭时完全不干预。顺带让屏蔽期间滚轮仍能喂给映射 |
+| 0.12.1 | 映射改成**只在高级控制（屏蔽）打开时生效**：屏蔽挡掉其它启动器/键盘输入后，XInput 只返回这张表合成的按键；高级控制关闭时完全不干预。顺带让屏蔽期间滚轮仍能喂给映射；新增诊断文件 `advance_control-keymap.txt`（合成结果、调用/叠加计数、每条绑定的按键状态） |

@@ -176,6 +176,7 @@ struct Runtime {
     double next_keymap_state_poll = 0.0;
     double next_keymap_reload = 0.0;
     double next_keymap_log = 0.0;
+    double next_keymap_diag = 0.0;
 
     double clock = 0.0;
     double next_menu_check = 0.0;
@@ -214,6 +215,8 @@ void log(const char* fmt, ...) {
         api.log(VISE_LOG_INFO, buf);
     }
 }
+
+void write_keymap_diag(const char* reason);
 
 // %ls 在 "C" locale 下转中文会失败并输出空串（Windows CRT 的 wcstombs），
 // 日志里的宽字符串统一先转成 UTF-8 再用 %s。
@@ -255,6 +258,9 @@ XInputGetStateFn g_real_xinput_get_state_ex = nullptr;
 XInputGetKeystrokeFn g_real_xinput_get_keystroke = nullptr;
 
 std::atomic<std::uint32_t> g_packet{1};
+// 诊断计数：游戏（非白名单调用方）在屏蔽中读手柄的次数，以及真正叠上映射的次数。
+std::atomic<unsigned long long> g_xinput_block_calls{0};
+std::atomic<unsigned long long> g_keymap_applied{0};
 void* g_hook_targets[24]{};
 int g_hook_target_count = 0;
 bool g_minhook_owner = false;
@@ -356,6 +362,7 @@ void apply_keymap_state(void* state) {
     if (pad.empty() || state == nullptr) {
         return;
     }
+    g_keymap_applied.fetch_add(1, std::memory_order_relaxed);
     auto* bytes = static_cast<std::uint8_t*>(state);
     auto* buttons = reinterpret_cast<std::uint16_t*>(bytes + 4);
     *buttons = static_cast<std::uint16_t>(*buttons | pad.buttons);
@@ -380,6 +387,7 @@ DWORD WINAPI detour_xinput_get_state(DWORD index, void* state) {
     void* caller = _ReturnAddress();
     const bool allowed = is_allowed_caller(caller);
     if (blocking() && !allowed) {
+        g_xinput_block_calls.fetch_add(1, std::memory_order_relaxed);
         if (state != nullptr) {
             std::memset(state, 0, 16);  // XINPUT_STATE
             apply_keymap_state(state);
@@ -395,6 +403,7 @@ DWORD WINAPI detour_xinput_get_state_ex(DWORD index, void* state) {
     void* caller = _ReturnAddress();
     const bool allowed = is_allowed_caller(caller);
     if (blocking() && !allowed) {
+        g_xinput_block_calls.fetch_add(1, std::memory_order_relaxed);
         if (state != nullptr) {
             std::memset(state, 0, 16);
             apply_keymap_state(state);
@@ -4975,6 +4984,7 @@ void apply_blocking(bool on, bool save) {
     }
     log("advance_control: %s", on ? "高级控制已开启（游戏与启动器读不到输入）"
                                     : "高级控制已关闭（输入已恢复）");
+    write_keymap_diag("block");
 }
 
 // 图标屏蔽是独立开关：只切换 detour 走原函数还是走启动器，和输入屏蔽互不影响。
@@ -5505,6 +5515,39 @@ void poll_keymap_state() {
     ac_keymap::set_state(keymap_state_for(st));
 }
 
+// 按键映射诊断：把“当前状态表 / 合成出来的手柄状态 / 每条绑定按键的按下情况”
+// 追加写到 advance_control-keymap.txt，不用猜日志就能确认映射有没有生效。
+void write_keymap_diag(const char* reason) {
+    const std::wstring path = plugin_path(L"advance_control-keymap.txt");
+    if (path.empty()) {
+        return;
+    }
+    // 文件超过 1 MB 就清空重来，避免长时间游玩把磁盘写满。
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info) != 0 &&
+        info.nFileSizeHigh == 0 && info.nFileSizeLow > 1024u * 1024u) {
+        std::FILE* truncate = nullptr;
+        if (_wfopen_s(&truncate, path.c_str(), L"wb") == 0 && truncate != nullptr) {
+            std::fclose(truncate);
+        }
+    }
+    std::FILE* file = nullptr;
+    if (_wfopen_s(&file, path.c_str(), L"ab") != 0 || file == nullptr) {
+        return;
+    }
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    const unsigned long long calls = g_xinput_block_calls.load(std::memory_order_relaxed);
+    const unsigned long long applied = g_keymap_applied.load(std::memory_order_relaxed);
+    std::fprintf(file, "[%02u:%02u:%02u.%03u] %s block=%d loaded=%d calls=%llu applied=%llu\n",
+                 static_cast<unsigned>(now.wHour), static_cast<unsigned>(now.wMinute),
+                 static_cast<unsigned>(now.wSecond), static_cast<unsigned>(now.wMilliseconds),
+                 reason, blocking() ? 1 : 0, ac_keymap::loaded() ? 1 : 0, calls, applied);
+    const std::string body = ac_keymap::describe();
+    std::fprintf(file, "%s\n", body.c_str());
+    std::fclose(file);
+}
+
 void VISE_CALL on_tick(void*, double dt_seconds) {
     if (dt_seconds > 0.0) {
         g_rt.clock += dt_seconds;
@@ -5551,12 +5594,17 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
             if (g_rt.clock >= g_rt.next_keymap_log) {
                 g_rt.next_keymap_log = g_rt.clock + 2.0;
                 log("按键映射: 状态表 → %s", ac_keymap::state_name(current));
+                write_keymap_diag("state");
             }
         }
     }
     if (g_rt.clock >= g_rt.next_keymap_reload) {
         g_rt.next_keymap_reload = g_rt.clock + 1.0;
         ac_keymap::reload_if_changed();
+    }
+    if (g_rt.clock >= g_rt.next_keymap_diag) {
+        g_rt.next_keymap_diag = g_rt.clock + 0.5;
+        write_keymap_diag("tick");
     }
     const std::string keymap_log = ac_keymap::take_log();
     if (!keymap_log.empty()) {
@@ -5705,6 +5753,7 @@ void load_keymap_file() {
         const std::wstring path = plugin_path(leaf);
         if (!path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
             ac_keymap::load(path);
+            write_keymap_diag("load");
             return;
         }
     }

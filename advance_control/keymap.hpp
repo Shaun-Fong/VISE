@@ -94,6 +94,10 @@ void update();
 // 最近一次采样结果（可在任意线程读）。
 PadFrame frame();
 
+// 诊断用：当前状态、生效的表、合成结果、每条绑定的按键按下情况（多行）。写入
+// advance_control-keymap.txt，方便不猜日志就能确认映射有没有生效。
+std::string describe();
+
 // 取走一条待写日志的提示（没有则为空字符串）。
 std::string take_log();
 
