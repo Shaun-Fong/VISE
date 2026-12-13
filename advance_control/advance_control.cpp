@@ -25,6 +25,7 @@
 #include <psapi.h>
 #include <wincodec.h>
 #include <xinput.h>
+#include <GameInput.h>
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
@@ -182,6 +183,7 @@ struct Runtime {
     double next_keymap_log = 0.0;
     double next_keymap_diag = 0.0;
     double next_look_retry = 0.0;
+    double next_gi_retry = 0.0;
 
     double clock = 0.0;
     double next_menu_check = 0.0;
@@ -1507,6 +1509,141 @@ bool install_look_hook() {
         static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(target)),
         identity.image_size, identity.timestamp,
         exact ? "，与 1.0.2.1 一致" : "，prologue 匹配但镜像版本不同");
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// GameInput 鼠标屏蔽
+//
+// 1.0.2.1 的 game_scarlett_master.exe 静态导入 GameInput.dll（唯一的导入项是
+// ordinal 1 = GameInputCreate）。游戏的手柄/鼠标读数走 GameInput，不是 XInput，
+// 也不是 user32 的 GetRawInputData —— 所以 XInput 钩子和 raw input 屏蔽都拦不到
+// 鼠标左/右键（用户实测屏蔽打开时它们仍能开火/瞄准）。
+//
+// 做法：自己调一次 GameInputCreate 拿到 IGameInput，再取一个 reading 的 vtable，
+// 把 IGameInputReading::GetMouseState 的槽位（IUnknown 3 个 + 13 个方法 → 第 16 槽）
+// 换成 detour。所有 reading 实例共用同一份实现，游戏拿到的读数也会经过这里。
+// [高级控制] 打开时把 buttons 清零（位置与滚轮保留），鼠标左右键就不再触发游戏
+// 动作，只有 keymap.ini 里绑定的键生效。
+// ---------------------------------------------------------------------------
+
+using GameInputCreateFn = HRESULT(WINAPI*)(IGameInput** game_input);
+using GameInputMouseStateFn = bool(STDMETHODCALLTYPE*)(IGameInputReading*, GameInputMouseState*);
+using GameInputKeyStateFn = std::uint32_t(STDMETHODCALLTYPE*)(IGameInputReading*, std::uint32_t,
+                                                              GameInputKeyState*);
+
+// IGameInputReading：IUnknown(3) + GetInputKind/GetSequenceNumber/GetTimestamp/GetDevice/
+// GetRawReport/GetControllerAxisCount/GetControllerAxisState/GetControllerButtonCount/
+// GetControllerButtonState/GetControllerSwitchCount/GetControllerSwitchState/GetKeyCount
+// = 15 → GetKeyState 在 15，GetMouseState 在 16。
+constexpr std::size_t kGameInputKeyStateSlot = 15;
+constexpr std::size_t kGameInputMouseStateSlot = 16;
+
+GameInputMouseStateFn g_real_gi_mouse_state = nullptr;
+GameInputKeyStateFn g_real_gi_key_state = nullptr;
+std::atomic<bool> g_gi_hooked{false};
+std::atomic<unsigned long long> g_gi_mouse_calls{0};
+std::atomic<unsigned long long> g_gi_key_calls{0};
+
+bool STDMETHODCALLTYPE detour_gi_mouse_state(IGameInputReading* self, GameInputMouseState* state) {
+    if (g_real_gi_mouse_state == nullptr) {
+        return false;
+    }
+    const bool ok = g_real_gi_mouse_state(self, state);
+    g_gi_mouse_calls.fetch_add(1, std::memory_order_relaxed);
+    if (ok && state != nullptr && blocking()) {
+        state->buttons = GameInputMouseNone;
+    }
+    return ok;
+}
+
+std::uint32_t STDMETHODCALLTYPE detour_gi_key_state(IGameInputReading* self, std::uint32_t count,
+                                                    GameInputKeyState* states) {
+    if (g_real_gi_key_state == nullptr) {
+        return 0;
+    }
+    const std::uint32_t written = g_real_gi_key_state(self, count, states);
+    g_gi_key_calls.fetch_add(1, std::memory_order_relaxed);
+    if (states == nullptr || written == 0 || !blocking()) {
+        return written;
+    }
+    // 部分游戏把鼠标键也塞进键盘读数里（VK_LBUTTON/RBUTTON/MBUTTON/XBUTTON1/2）。
+    // 屏蔽时把这些条目剔掉，其余按键保持原有顺序。
+    const std::uint32_t limit = written < count ? written : count;
+    std::uint32_t kept = 0;
+    for (std::uint32_t i = 0; i < limit; ++i) {
+        const std::uint8_t vk = states[i].virtualKey;
+        const bool mouse_button = vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON ||
+                                  vk == VK_XBUTTON1 || vk == VK_XBUTTON2;
+        if (!mouse_button) {
+            if (kept != i) {
+                states[kept] = states[i];
+            }
+            ++kept;
+        }
+    }
+    return kept;
+}
+
+bool install_gameinput_hook() {
+    if (g_gi_hooked.load(std::memory_order_acquire)) {
+        return true;
+    }
+    HMODULE module = GetModuleHandleW(L"GameInput.dll");
+    if (module == nullptr) {
+        return false;
+    }
+    auto create = reinterpret_cast<GameInputCreateFn>(
+        GetProcAddress(module, "GameInputCreate"));
+    if (create == nullptr) {
+        return false;
+    }
+    IGameInput* input = nullptr;
+    if (FAILED(create(&input)) || input == nullptr) {
+        log("输入: GameInputCreate 失败，鼠标屏蔽不可用");
+        return false;
+    }
+    IGameInputReading* reading = nullptr;
+    HRESULT hr = input->GetCurrentReading(GameInputKindMouse, nullptr, &reading);
+    if (FAILED(hr) || reading == nullptr) {
+        hr = input->GetCurrentReading(GameInputKindKeyboard, nullptr, &reading);
+    }
+    void** vtable = nullptr;
+    if (SUCCEEDED(hr) && reading != nullptr) {
+        vtable = *reinterpret_cast<void***>(reading);
+        reading->Release();
+    }
+    input->Release();
+    if (vtable == nullptr || vtable[kGameInputMouseStateSlot] == nullptr) {
+        return false;
+    }
+    if (!ensure_minhook()) {
+        return false;
+    }
+    bool mouse_ok = false;
+    const MH_STATUS mouse_status = MH_CreateHook(
+        vtable[kGameInputMouseStateSlot], reinterpret_cast<void*>(&detour_gi_mouse_state),
+        reinterpret_cast<void**>(&g_real_gi_mouse_state));
+    if (mouse_status == MH_OK) {
+        MH_EnableHook(vtable[kGameInputMouseStateSlot]);
+        mouse_ok = true;
+    }
+    if (vtable[kGameInputKeyStateSlot] != nullptr) {
+        const MH_STATUS key_status = MH_CreateHook(
+            vtable[kGameInputKeyStateSlot], reinterpret_cast<void*>(&detour_gi_key_state),
+            reinterpret_cast<void**>(&g_real_gi_key_state));
+        if (key_status != MH_OK) {
+            g_real_gi_key_state = nullptr;
+        } else {
+            MH_EnableHook(vtable[kGameInputKeyStateSlot]);
+        }
+    }
+    if (!mouse_ok) {
+        log("输入: 挂钩 GameInput GetMouseState 失败（MinHook %d）", static_cast<int>(mouse_status));
+        return false;
+    }
+    g_gi_hooked.store(true, std::memory_order_release);
+    log("输入: 已挂钩 GameInput GetMouseState —— 高级控制打开时鼠标左右键不触发游戏动作");
     return true;
 }
 
@@ -6052,6 +6189,13 @@ void write_keymap_diag(const char* reason) {
                  static_cast<double>(ac_keymap::aim_sensitivity_x()),
                  static_cast<double>(ac_keymap::aim_sensitivity_y()),
                  ac_keymap::mouse_invert_y() ? 1 : 0);
+    // GameInput 鼠标：hooked=1 说明 GetMouseState 已接管；mouse 是游戏每帧读鼠标的次数，
+    // key 是 GameInput 键盘读数的次数（鼠标键有时混在键盘读数里）。
+    std::fprintf(file, "  gameinput: hooked=%d mouse=%llu key=%llu block=%d\n",
+                 g_gi_hooked.load(std::memory_order_relaxed) ? 1 : 0,
+                 g_gi_mouse_calls.load(std::memory_order_relaxed),
+                 g_gi_key_calls.load(std::memory_order_relaxed),
+                 g_rt.block.load(std::memory_order_relaxed) ? 1 : 0);
     const std::string body = ac_keymap::describe();
     std::fprintf(file, "%s\n", body.c_str());
     std::fclose(file);
@@ -6129,6 +6273,11 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         install_look_hook();
     }
     ac_keymap::set_native_aim_active(g_look_hooked.load(std::memory_order_acquire) && blocking());
+    // GameInput 是静态导入，插件加载时它已经在；万一没加载就每 3 秒重试。
+    if (!g_gi_hooked.load(std::memory_order_acquire) && g_rt.clock >= g_rt.next_gi_retry) {
+        g_rt.next_gi_retry = g_rt.clock + 3.0;
+        install_gameinput_hook();
+    }
     const std::string keymap_log = ac_keymap::take_log();
     if (!keymap_log.empty()) {
         log("%s", keymap_log.c_str());
@@ -6288,7 +6437,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.13.1", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.13.2", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
@@ -6314,6 +6463,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     // 按键映射要一直可用：输入钩子本身不屏蔽任何输入（屏蔽只由 g_rt.block 决定），
     // 先装上才能拿到真实的 GetAsyncKeyState，再读 keymap.ini。
     install_hooks();
+    // 游戏的鼠标读数走 GameInput（XInput/raw input 都拦不到左右键），尽早接管。
+    install_gameinput_hook();
     load_keymap_file();
     // 【图标替换测试】：改写器先自检（纯内存，不需要游戏），失败就永远不启用。
     ensure_test_image();
