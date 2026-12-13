@@ -142,7 +142,7 @@
 
 键盘 → Xbox 手柄的重映射，和输入屏蔽共用同一批钩子：
 
-- 只在**高级控制关闭**时生效（正常游玩）；高级控制打开时输入被屏蔽，`update()` 不进、`frame()` 为空，映射暂停。钩子仍装着，只为了拿到真实 `GetAsyncKeyState`。
+- 只在**高级控制打开**时生效：屏蔽把其它启动器/键盘输入挡掉，XInput 给游戏的是这张表合成的按键——所以“屏蔽打开 = 用本 mod 的映射”。高级控制关闭时完全不干预，走原生键盘/手柄。钩子始终装着，读真实按键状态给映射用。
 - 每帧在 tick 线程跑 `ac_keymap::update()`：按当前状态表把按键状态打包成按钮位 / 扳机 / 摇杆（`std::atomic`），XInput detour 里再把这一帧叠加到真实手柄状态（按钮按位或、摇杆键盘优先）；白名单调用方（菜单 / 启动器 / 本插件）读到的是真实状态，不叠加。
 - 状态每 0.15 秒从 `player_state.hpp` 采一次：`parachute(伞 1..2) > swimming > bicycle > vehicle_air > vehicle_land > aiming > melee > on_foot`；坐载具时瞄准 / 近战不单独算状态。
 - 文件名：优先 `keymap.ini`，其次模板里写的 `advance_control-keymap.ini`，都没有时退回 `keymap.template.ini`；三者都放 `.asi` 同目录。
@@ -274,3 +274,4 @@ build-zhc\tmp\keymap_test.exe
 | 0.11.5 | 截获游戏原版图标影片 `advance_control-original-icons.gfx`，`vise_orig` 用它做美术来源 |
 | 0.11.6 | 重定向只在 `icon_block` 打开时执行；`kind 0` 始终缓存；屏蔽开+测试关 bypass 回游戏原版构建函数。**当前行为见第 1 节矩阵** |
 | 0.12.0 | 添加键盘→Xbox 映射：`keymap.ini`（`[sticks]` + 八个状态表、一键多绑、每秒热重载 + 菜单动作）；`XInputGetState/Ex` detour 叠加映射；移除【屏蔽启动器按键图标】菜单开关（`icon_block` 变量保留，跟随 `enabled`）；新增 `keymap_test.exe` 离线自测 |
+| 0.12.1 | 映射改成**只在高级控制（屏蔽）打开时生效**：屏蔽挡掉其它启动器/键盘输入后，XInput 只返回这张表合成的按键；高级控制关闭时完全不干预。顺带让屏蔽期间滚轮仍能喂给映射 |

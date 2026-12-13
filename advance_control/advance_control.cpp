@@ -319,18 +319,19 @@ void feed_wheel_from_raw(const RAWINPUT* input) {
 UINT WINAPI detour_get_raw_input_data(HRAWINPUT raw, UINT command, LPVOID data, PUINT size,
                                       UINT header) {
     void* caller = _ReturnAddress();
+    if (g_real_get_raw_input_data == nullptr) {
+        return 0;
+    }
+    const UINT result = g_real_get_raw_input_data(raw, command, data, size, header);
+    // 滚轮是物理输入，先喂给按键映射（屏蔽时也要喂，不然轮盘键会失灵）。
+    if (result != static_cast<UINT>(-1) && command == RID_INPUT && data != nullptr) {
+        feed_wheel_from_raw(static_cast<const RAWINPUT*>(data));
+    }
     if (blocking() && !is_allowed_caller(caller)) {
         if (size != nullptr) {
             *size = 0;
         }
         return 0;
-    }
-    if (g_real_get_raw_input_data == nullptr) {
-        return 0;
-    }
-    const UINT result = g_real_get_raw_input_data(raw, command, data, size, header);
-    if (result != static_cast<UINT>(-1) && command == RID_INPUT && data != nullptr) {
-        feed_wheel_from_raw(static_cast<const RAWINPUT*>(data));
     }
     return result;
 }
@@ -374,28 +375,20 @@ void apply_keymap_state(void* state) {
 }
 
 // 屏蔽时返回“已连接但全中立”的手柄状态，包序号必须递增：启动器靠它判断有没有新状态。
+// 屏蔽状态下其它输入被挡掉，游戏只拿到这张表合成的按键（映射因此只在高级控制打开时生效）。
 DWORD WINAPI detour_xinput_get_state(DWORD index, void* state) {
     void* caller = _ReturnAddress();
     const bool allowed = is_allowed_caller(caller);
     if (blocking() && !allowed) {
         if (state != nullptr) {
             std::memset(state, 0, 16);  // XINPUT_STATE
+            apply_keymap_state(state);
             *static_cast<DWORD*>(state) = g_packet.fetch_add(1, std::memory_order_relaxed) + 1;
         }
         return ERROR_SUCCESS;
     }
-    DWORD result = g_real_xinput_get_state != nullptr ? g_real_xinput_get_state(index, state)
-                                                      : ERROR_DEVICE_NOT_CONNECTED;
-    if (!allowed && index == 0 && state != nullptr && ac_keymap::loaded() &&
-        !ac_keymap::frame().empty()) {
-        if (result != ERROR_SUCCESS) {
-            std::memset(state, 0, 16);
-        }
-        apply_keymap_state(state);
-        *static_cast<DWORD*>(state) = g_packet.fetch_add(1, std::memory_order_relaxed) + 1;
-        result = ERROR_SUCCESS;
-    }
-    return result;
+    return g_real_xinput_get_state != nullptr ? g_real_xinput_get_state(index, state)
+                                              : ERROR_DEVICE_NOT_CONNECTED;
 }
 
 DWORD WINAPI detour_xinput_get_state_ex(DWORD index, void* state) {
@@ -404,22 +397,13 @@ DWORD WINAPI detour_xinput_get_state_ex(DWORD index, void* state) {
     if (blocking() && !allowed) {
         if (state != nullptr) {
             std::memset(state, 0, 16);
+            apply_keymap_state(state);
             *static_cast<DWORD*>(state) = g_packet.fetch_add(1, std::memory_order_relaxed) + 1;
         }
         return ERROR_SUCCESS;
     }
-    DWORD result = g_real_xinput_get_state_ex != nullptr ? g_real_xinput_get_state_ex(index, state)
-                                                          : ERROR_DEVICE_NOT_CONNECTED;
-    if (!allowed && index == 0 && state != nullptr && ac_keymap::loaded() &&
-        !ac_keymap::frame().empty()) {
-        if (result != ERROR_SUCCESS) {
-            std::memset(state, 0, 16);
-        }
-        apply_keymap_state(state);
-        *static_cast<DWORD*>(state) = g_packet.fetch_add(1, std::memory_order_relaxed) + 1;
-        result = ERROR_SUCCESS;
-    }
-    return result;
+    return g_real_xinput_get_state_ex != nullptr ? g_real_xinput_get_state_ex(index, state)
+                                                 : ERROR_DEVICE_NOT_CONNECTED;
 }
 
 DWORD WINAPI detour_xinput_get_keystroke(DWORD index, UINT flags, void* stroke) {
@@ -5308,7 +5292,9 @@ bool register_menu() {
     g_rt.state_label = "状态：读取中…";
     if (ext->register_action(kPageId, "热重载按键绑定（keymap.ini）",
                              "改完 keymap.ini 存盘即可自动生效（插件每秒检查一次文件时间）；"
-                             "点这一行也可以立即重载。按键支持 A-Z、0-9、F1-F24、Space、Shift、"
+                             "点这一行也可以立即重载。映射只在【高级控制】打开时生效："
+                             "屏蔽其它启动器的输入，游戏只收到这张表合成的按键。"
+                             "按键支持 A-Z、0-9、F1-F24、Space、Shift、"
                              "Ctrl、Alt、鼠标 Mouse1-Mouse5、滚轮 WheelUp/WheelDown 等，多个键用逗号隔开。",
                              &on_keymap_reload_action, nullptr,
                              &g_rt.keymap_reload_item) != VISE_OK) {
@@ -5726,7 +5712,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.12.0", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.12.1", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

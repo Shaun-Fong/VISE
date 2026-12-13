@@ -117,7 +117,7 @@ cmake --build build-zhc/custom-plugins --config Release
 
 ### 按键映射（0.12.0，keymap.ini）
 
-把 `keymap.template.ini` 复制到 `.asi` 同目录并改名 `keymap.ini` 或 `advance_control-keymap.ini` 即可（模板里每个格子都有用户自己的注释）；两个名字都没有时插件会直接读 `keymap.template.ini`。映射只在**高级控制关闭**时生效；打开高级控制后输入被屏蔽，映射暂停（钩子仍装着，只用来读真实按键状态，F4 菜单照常）。左值固定是 Xbox 手柄键，右值是键盘 / 鼠标键，**逗号分隔表示多个键都映射到同一个手柄键**（例如 `A = Space, Enter`），留空或 `none` 表示该状态下这个键不映射。
+把 `keymap.template.ini` 复制到 `.asi` 同目录并改名 `keymap.ini` 或 `advance_control-keymap.ini` 即可（模板里每个格子都有用户自己的注释）；两个名字都没有时插件会直接读 `keymap.template.ini`。映射只在**高级控制打开**时生效：屏蔽会把其它启动器/键盘输入挡掉，XInput 交给游戏的是这张表合成的按键，所以“屏蔽打开 = 强制用本 mod 的映射”；高级控制关闭时完全不干预，走原生键盘/手柄（钩子仍装着，只用来读真实按键状态，F4 菜单照常）。左值固定是 Xbox 手柄键，右值是键盘 / 鼠标键，**逗号分隔表示多个键都映射到同一个手柄键**（例如 `A = Space, Enter`），留空或 `none` 表示该状态下这个键不映射。
 
 - 八个状态各一张**完整**表：`[on_foot] [aiming] [melee] [vehicle_land] [vehicle_air] [bicycle] [swimming] [parachute]`；`[vehicle_land]` 同时管汽车、摩托、船、潜水艇。状态按 ECS（载具类别 / 座位 / 游泳 / 伞 / 瞄准 / 近战）判定，多个条件同时满足时优先级 `parachute > swimming > bicycle > vehicle_air > vehicle_land > aiming > melee > on_foot`；坐在载具里时瞄准 / 近战不单独算状态，仍用载具那张表。某段没写时按模板注释回退：`[aiming]`/`[melee]`/`[swimming]`/`[parachute]` 用 `[on_foot]`，`[bicycle]`/`[vehicle_water]` 用 `[vehicle_land]`。
 - 左右摇杆是单独一组 `[sticks]`（`LSUp/LSDown/LSLeft/LSRight/RSUp/RSDown/RSLeft/RSRight`），不分状态、所有状态共用；摇杆按下（`LS`/`RS` 键）仍写在状态表里。键盘是数字量，按下即满偏（±32767）、松开回中；`LT`/`RT` 按下即满值 255。
