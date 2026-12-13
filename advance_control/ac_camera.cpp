@@ -163,7 +163,8 @@ constexpr std::uintptr_t kLookMagnitudeOff = 0x8C;
 LookPullFn g_real_look_pull = nullptr;
 void* g_look_target = nullptr;
 std::atomic<bool> g_look_hooked{false};
-std::atomic<int> g_look_src{0};          // 0=未挂 1=RVA 直挂 2=特征码兜底
+std::atomic<std::uintptr_t> g_look_jump{0};  // base+RVA 处若是 E9，这里是它跳去的地址（0=没有）
+std::atomic<int> g_look_src{0};          // 0=未挂 1=RVA 直挂 2=特征码兜底 3=E9 跳转跟随
 std::atomic<int> g_look_mh_status{0};    // 最近一次 MH_CreateHook 的返回值
 std::atomic<std::uint64_t> g_look_calls{0};
 std::atomic<std::uint64_t> g_look_applied{0};
@@ -478,13 +479,40 @@ bool install_look_hook() {
     }
     g_game_base.store(reinterpret_cast<std::uintptr_t>(base), std::memory_order_release);
     void* target = nullptr;
-    bool exact = false;
+    int source = 0;
+    std::uint8_t* candidate = base + kLookPullRva;
     std::uint8_t head[sizeof(kLookPullPrologue)]{};
-    if (read_guarded(base + kLookPullRva, head, sizeof(head)) &&
+    if (read_guarded(candidate, head, sizeof(head)) &&
         std::memcmp(head, kLookPullPrologue, sizeof(head)) == 0) {
-        target = base + kLookPullRva;
-        exact = true;
-    } else {
+        target = candidate;
+        source = 1;
+    }
+    // 有的整合包（比如 vodka）在游戏镜像里把这个函数原地改成了 E9 jmp rel32。
+    // 直接挂 E9 会和对方的钩子打架，所以跟到跳转目标；目标处的 prologue 对得上，
+    // 就说明真函数被搬到了那里（重定位/热补丁），挂它即可。
+    if (target == nullptr && read_guarded(candidate, head, 1) && head[0] == 0xE9) {
+        std::int32_t rel = 0;
+        if (read_guarded(candidate + 1, &rel, sizeof(rel))) {
+            auto* dest = candidate + 5 + rel;
+            g_look_jump.store(reinterpret_cast<std::uintptr_t>(dest), std::memory_order_relaxed);
+            std::uint8_t dest_head[sizeof(kLookPullPrologue)]{};
+            if (read_guarded(dest, dest_head, sizeof(dest_head)) &&
+                std::memcmp(dest_head, kLookPullPrologue, sizeof(dest_head)) == 0) {
+                target = dest;
+                source = 3;
+                log("瞄准: RVA 0x%llX 处被改成了 E9 跳转，跟到 0x%llX，prologue 匹配，挂目标",
+                    static_cast<unsigned long long>(kLookPullRva),
+                    static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(dest)));
+            } else {
+                log("瞄准: RVA 0x%llX 处是 E9 跳转，目标 0x%llX 的 prologue 也不匹配"
+                    "（%02X %02X %02X %02X），不在那里挂",
+                    static_cast<unsigned long long>(kLookPullRva),
+                    static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(dest)),
+                    dest_head[0], dest_head[1], dest_head[2], dest_head[3]);
+            }
+        }
+    }
+    if (target == nullptr) {
         std::size_t hits = 0;
         std::uint8_t* found = scan_game_image(base, image_size, kLookPullSignature,
                                               sizeof(kLookPullSignature), &hits);
@@ -494,6 +522,7 @@ bool install_look_hook() {
             (before == 0xCC || before == 0x90 || before == 0x00);
         if (found != nullptr && hits == 1 && aligned) {
             target = found;
+            source = 2;
             log("瞄准: RVA 0x%llX 的 prologue 不匹配，镜像内按 24 字节特征码唯一定位到 "
                 "look_pull @ 0x%llX",
                 static_cast<unsigned long long>(kLookPullRva),
@@ -519,14 +548,15 @@ bool install_look_hook() {
     }
     MH_EnableHook(target);
     g_look_target = target;
-    g_look_src.store(exact ? 1 : 2, std::memory_order_relaxed);
+    g_look_src.store(source, std::memory_order_relaxed);
     g_look_hooked.store(true, std::memory_order_release);
     log("瞄准: 已挂钩 look_pull @ 0x%llX（游戏镜像 0x%llX + 0x%llX，%s），原生 1:1 可用",
         static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(target)),
         static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(base)),
         static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(target) -
                                         reinterpret_cast<std::uintptr_t>(base)),
-        exact ? "prologue 与 1.0.2.1 一致" : "特征码唯一定位");
+        source == 1 ? "prologue 与 1.0.2.1 一致"
+                    : (source == 2 ? "特征码唯一定位" : "跟随 E9 跳转"));
     return true;
 }
 

@@ -387,7 +387,7 @@ void write_keymap_diag(const char* reason) {
     }
     if (need_header) {
         std::fputs("\xEF\xBB\xBF", file);
-        std::fputs("# advance_control 0.13.5 按键映射诊断（UTF-8，记事本可直接打开）\n"
+        std::fputs("# advance_control 0.13.6 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
                    "# gameinput: read_m=游戏读鼠标次数 mouse=真正读鼠标状态次数 zeroed=被清掉按键的帧数\n"
                    "#            若 read_m 不涨说明游戏根本没请求鼠标读数，要另找输入路径\n"
@@ -455,7 +455,7 @@ void write_keymap_diag(const char* reason) {
             game_base != nullptr && read_guarded(game_base + kLookPullRva, game_look, sizeof(game_look));
         std::fprintf(file,
                      "  game: base=0x%llX look=%s look_bytes=%02X%02X%02X%02X hooked=%d "
-                     "src=%d calls=%llu applied=%llu\n",
+                     "src=%d calls=%llu applied=%llu jump=0x%llX\n",
                      static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(game_base)),
                      (game_look_read &&
                       std::memcmp(game_look, kLookPullPrologue, sizeof(game_look)) == 0)
@@ -464,7 +464,8 @@ void write_keymap_diag(const char* reason) {
                      g_look_hooked.load(std::memory_order_relaxed) ? 1 : 0,
                      g_look_src.load(std::memory_order_relaxed),
                      g_look_calls.load(std::memory_order_relaxed),
-                     g_look_applied.load(std::memory_order_relaxed));
+                     g_look_applied.load(std::memory_order_relaxed),
+                     static_cast<unsigned long long>(g_look_jump.load(std::memory_order_relaxed)));
     }
     std::fprintf(file, "  modules: xinput1_4=%d xinput1_3=%d xinput9_1_0=%d GameInput=%d "
                        "dinput8=%d\n",
@@ -474,10 +475,14 @@ void write_keymap_diag(const char* reason) {
                  GetModuleHandleW(L"GameInput.dll") != nullptr ? 1 : 0,
                  GetModuleHandleW(L"dinput8.dll") != nullptr ? 1 : 0);
     // 游戏有没有读键盘 / 原始输入：全 0 说明它根本不走这些 API（可能直接读 HID 或 DirectInput）。
-    std::fprintf(file, "  input: kb=%llu raw_kbd=%llu raw_mouse=%llu raw_hid=%llu raw_buf=%llu\n",
+    // raw_pass=鼠标位移被原样放行的次数（look_pull 钩子挂不上时的 1:1 备用通路）。
+    std::fprintf(file,
+                 "  input: kb=%llu raw_kbd=%llu raw_mouse=%llu raw_pass=%llu raw_hid=%llu "
+                 "raw_buf=%llu\n",
                  g_kb_block_calls.load(std::memory_order_relaxed),
                  g_raw_kbd_calls.load(std::memory_order_relaxed),
                  g_raw_mouse_calls.load(std::memory_order_relaxed),
+                 g_raw_mouse_pass.load(std::memory_order_relaxed),
                  g_raw_hid_calls.load(std::memory_order_relaxed),
                  g_raw_buffer_calls.load(std::memory_order_relaxed));
     std::fprintf(file, "  mods: %s\n", input_module_list().c_str());
@@ -587,7 +592,11 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         g_rt.next_look_retry = g_rt.clock + 3.0;
         install_look_hook();
     }
-    ac_keymap::set_native_aim_active(g_look_hooked.load(std::memory_order_acquire) && blocking());
+    // 钩子挂不上时走另一条路：屏蔽里把鼠标位移原样放行（只清按键），让游戏自己的
+    // 视角计算去吃这段位移，这也是 1:1。两种情况都要让 RightStick 让路，免得双份。
+    ac_keymap::set_native_aim_active(blocking() &&
+                                     (g_look_hooked.load(std::memory_order_acquire) ||
+                                      ac_keymap::native_aim()));
     // GameInput 是静态导入，插件加载时它已经在；万一没加载就每 3 秒重试。
     if (!g_gi_hooked.load(std::memory_order_acquire) && g_rt.clock >= g_rt.next_gi_retry) {
         g_rt.next_gi_retry = g_rt.clock + 3.0;
@@ -752,7 +761,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.13.5", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.13.6", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

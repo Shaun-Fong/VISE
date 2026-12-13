@@ -27,6 +27,7 @@ std::atomic<unsigned long long> g_keymap_applied{0};
 std::atomic<unsigned long long> g_kb_block_calls{0};
 std::atomic<unsigned long long> g_raw_kbd_calls{0};
 std::atomic<unsigned long long> g_raw_mouse_calls{0};
+std::atomic<unsigned long long> g_raw_mouse_pass{0};
 std::atomic<unsigned long long> g_raw_hid_calls{0};
 std::atomic<unsigned long long> g_raw_buffer_calls{0};
 
@@ -176,6 +177,16 @@ UINT WINAPI detour_get_raw_input_data(HRAWINPUT raw, UINT command, LPVOID data, 
                 g_raw_kbd_calls.fetch_add(1, std::memory_order_relaxed);
             } else if (type == RIM_TYPEMOUSE) {
                 g_raw_mouse_calls.fetch_add(1, std::memory_order_relaxed);
+                // 原生 1:1 的备用通路：look_pull 挂不上时，把鼠标位移原样放行（只清按键和
+                // 滚轮），让游戏自己的视角计算去吃这段位移；按键屏蔽照旧，摇杆不再重复推。
+                if (ac_keymap::native_aim() &&
+                    !g_look_hooked.load(std::memory_order_acquire)) {
+                    auto* mouse_raw = static_cast<RAWINPUT*>(data);
+                    mouse_raw->data.mouse.usButtonFlags = 0;
+                    mouse_raw->data.mouse.usButtonData = 0;
+                    g_raw_mouse_pass.fetch_add(1, std::memory_order_relaxed);
+                    return result;
+                }
             } else if (type == RIM_TYPEHID) {
                 g_raw_hid_calls.fetch_add(1, std::memory_order_relaxed);
             }
@@ -203,6 +214,24 @@ UINT WINAPI detour_get_raw_input_buffer(PRAWINPUT data, PUINT size, UINT header)
         feed_raw_inputs(data, *size);
     }
     if (blocked) {
+        // 同 GetRawInputData：原生 1:1 备用通路——鼠标位移放行，只清按键/滚轮。
+        if (ac_keymap::native_aim() && !g_look_hooked.load(std::memory_order_acquire) &&
+            data != nullptr && size != nullptr && *size > 0 && *size <= 128) {
+            auto* at = reinterpret_cast<unsigned char*>(data);
+            for (UINT i = 0; i < *size; ++i) {
+                auto* input = reinterpret_cast<RAWINPUT*>(at);
+                if (input->header.dwSize < sizeof(RAWINPUTHEADER)) {
+                    break;
+                }
+                if (input->header.dwType == RIM_TYPEMOUSE) {
+                    input->data.mouse.usButtonFlags = 0;
+                    input->data.mouse.usButtonData = 0;
+                }
+                at += input->header.dwSize;
+            }
+            g_raw_mouse_pass.fetch_add(*size, std::memory_order_relaxed);
+            return result;
+        }
         if (size != nullptr) {
             *size = 0;
         }
