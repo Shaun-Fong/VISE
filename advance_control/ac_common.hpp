@@ -305,6 +305,7 @@ extern std::atomic<int> g_look_mh_status;
 extern std::atomic<std::uint64_t> g_look_calls;
 extern std::atomic<std::uint64_t> g_look_applied;
 
+std::uint8_t* find_game_image_base(std::size_t* image_size_out);
 HMODULE find_auto_centre_module(std::uint8_t** target_out);
 bool install_camera_hook();
 void uninstall_camera_hook();

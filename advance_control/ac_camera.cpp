@@ -169,6 +169,7 @@ std::atomic<std::uint64_t> g_look_calls{0};
 std::atomic<std::uint64_t> g_look_applied{0};
 std::atomic<int> g_aim_dx{0};
 std::atomic<int> g_aim_dy{0};
+std::atomic<int> g_look_attempts{0};
 
 void __fastcall detour_look_pull(void* block, int mode, void* a3, void* a4);
 
@@ -364,36 +365,146 @@ void __fastcall detour_look_pull(void* block, int mode, void* a3, void* a4) {
     native_aim_apply(block);
 }
 
+// 游戏本体不一定就是进程主模块：vodka 这类启动器会把游戏装进
+// cache\images\larp-image-<build>.dll。用相机那份的 auto_centre prologue 认它，
+// 逐个模块比对 base + kAutoCentreRva，取镜像最大的那个。
+std::uint8_t* find_game_image_base(std::size_t* image_size_out) {
+    if (image_size_out != nullptr) {
+        *image_size_out = 0;
+    }
+    HANDLE process = GetCurrentProcess();
+    HMODULE modules[512]{};
+    DWORD needed = 0;
+    if (EnumProcessModules(process, modules, sizeof(modules), &needed) == FALSE) {
+        return nullptr;
+    }
+    const DWORD count = needed / static_cast<DWORD>(sizeof(HMODULE));
+    std::uint8_t* best = nullptr;
+    std::size_t best_size = 0;
+    for (DWORD i = 0; i < count && i < 512; ++i) {
+        MODULEINFO info{};
+        if (GetModuleInformation(process, modules[i], &info, sizeof(info)) == FALSE ||
+            info.lpBaseOfDll == nullptr ||
+            info.SizeOfImage <= kAutoCentreRva + sizeof(kAutoCentrePrologue)) {
+            continue;
+        }
+        auto* base = static_cast<std::uint8_t*>(info.lpBaseOfDll);
+        std::uint8_t bytes[sizeof(kAutoCentrePrologue)]{};
+        if (!read_guarded(base + kAutoCentreRva, bytes, sizeof(bytes)) ||
+            std::memcmp(bytes, kAutoCentrePrologue, sizeof(bytes)) != 0) {
+            continue;
+        }
+        if (best == nullptr || info.SizeOfImage > best_size) {
+            best = base;
+            best_size = info.SizeOfImage;
+        }
+    }
+    if (best != nullptr && image_size_out != nullptr) {
+        *image_size_out = best_size;
+    }
+    return best;
+}
+
+// 只在游戏镜像自己的可执行区里找函数头，绝不跨进程乱扫：命中多处就放弃，
+// 宁可这次不启用原生瞄准，也不能挂错函数把游戏带崩。
+std::uint8_t* scan_game_image(std::uint8_t* base, std::size_t image_size,
+                              const std::uint8_t* pattern, std::size_t size,
+                              std::size_t* hits_out) {
+    if (hits_out != nullptr) {
+        *hits_out = 0;
+    }
+    if (base == nullptr || pattern == nullptr || size < 8 || image_size <= size) {
+        return nullptr;
+    }
+    std::uint8_t* first = nullptr;
+    std::size_t hits = 0;
+    MEMORY_BASIC_INFORMATION mbi{};
+    for (std::size_t offset = 0; offset + size < image_size;) {
+        if (VirtualQuery(base + offset, &mbi, sizeof(mbi)) != sizeof(mbi)) {
+            break;
+        }
+        const auto region_base = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
+        const auto region_size = static_cast<std::uintptr_t>(mbi.RegionSize);
+        if (region_size == 0) {
+            break;
+        }
+        if (mbi.State == MEM_COMMIT && (mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ |
+                                                      PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0 &&
+            (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0) {
+            const auto* begin = reinterpret_cast<const std::uint8_t*>(region_base);
+            const auto* region_end = begin + region_size - size;
+            for (const std::uint8_t* cursor = begin; cursor <= region_end; ++cursor) {
+                if (cursor[0] != pattern[0]) {
+                    continue;
+                }
+                if (std::memcmp(cursor, pattern, size) == 0) {
+                    ++hits;
+                    if (first == nullptr) {
+                        first = const_cast<std::uint8_t*>(cursor);
+                    }
+                    if (hits > 4) {
+                        break;
+                    }
+                }
+            }
+        }
+        const std::uintptr_t next = region_base + region_size;
+        if (next <= reinterpret_cast<std::uintptr_t>(base + offset)) {
+            break;
+        }
+        offset = next - reinterpret_cast<std::uintptr_t>(base);
+    }
+    if (hits_out != nullptr) {
+        *hits_out = hits;
+    }
+    return first;
+}
+
 bool install_look_hook() {
     if (g_look_hooked.load(std::memory_order_acquire)) {
         return true;
     }
-    bool exact = false;
-    PeIdentity identity{};
-    std::uint8_t* image = find_game_image_for(kLookPullRva, kLookPullPrologue,
-                                              sizeof(kLookPullPrologue), &exact, &identity);
+    if (g_look_attempts.fetch_add(1, std::memory_order_relaxed) >= 3) {
+        return false;
+    }
+    std::size_t image_size = 0;
+    std::uint8_t* base = find_game_image_base(&image_size);
+    if (base == nullptr) {
+        static std::atomic<bool> warned{false};
+        if (!warned.exchange(true, std::memory_order_relaxed)) {
+            log("瞄准: 没找到游戏镜像（auto_centre prologue 不匹配任何模块），原生 1:1 关闭");
+        }
+        return false;
+    }
+    g_game_base.store(reinterpret_cast<std::uintptr_t>(base), std::memory_order_release);
     void* target = nullptr;
-    if (image != nullptr) {
-        target = image + kLookPullRva;
+    bool exact = false;
+    std::uint8_t head[sizeof(kLookPullPrologue)]{};
+    if (read_guarded(base + kLookPullRva, head, sizeof(head)) &&
+        std::memcmp(head, kLookPullPrologue, sizeof(head)) == 0) {
+        target = base + kLookPullRva;
+        exact = true;
     } else {
-        // 运行时镜像的 prologue 对不上（保护壳/不同子版本）：按函数开头的字节序列全进程找。
         std::size_t hits = 0;
-        std::uint8_t* found =
-            find_code_pattern(kLookPullSignature, sizeof(kLookPullSignature), &hits);
-        if (found == nullptr) {
-            static std::atomic<bool> warned{false};
-            if (!warned.exchange(true, std::memory_order_relaxed)) {
-                log("瞄准: 找不到 look_pull —— RVA 0x%X 的 prologue 不匹配，全进程也没搜到特征码；"
-                    "把诊断文件里的 exe: 行发我（能看出运行时镜像是不是 1.0.2.1）",
-                    static_cast<unsigned>(kLookPullRva));
-            }
+        std::uint8_t* found = scan_game_image(base, image_size, kLookPullSignature,
+                                              sizeof(kLookPullSignature), &hits);
+        std::uint8_t before = 0xFF;
+        const bool aligned =
+            found != nullptr && read_guarded(found - 1, &before, 1) &&
+            (before == 0xCC || before == 0x90 || before == 0x00);
+        if (found != nullptr && hits == 1 && aligned) {
+            target = found;
+            log("瞄准: RVA 0x%llX 的 prologue 不匹配，镜像内按 24 字节特征码唯一定位到 "
+                "look_pull @ 0x%llX",
+                static_cast<unsigned long long>(kLookPullRva),
+                static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(found)));
+        } else {
+            log("瞄准: 原生 1:1 关闭 —— RVA 0x%llX 的 prologue 不匹配，镜像内特征码命中 %zu 处%s；"
+                "挂错函数会崩游戏，所以这次不挂",
+                static_cast<unsigned long long>(kLookPullRva), hits,
+                aligned ? "" : "（最近一处前面不是对齐填充）");
             return false;
         }
-        log("瞄准: RVA 0x%llX 的 prologue 对不上（可能被保护壳改过），按 24 字节特征码找到 "
-            "look_pull @ 0x%llX（命中 %zu 处），改挂这一处",
-            static_cast<unsigned long long>(kLookPullRva),
-            static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(found)), hits);
-        target = found;
     }
     if (!ensure_minhook()) {
         return false;
@@ -407,24 +518,15 @@ bool install_look_hook() {
         return false;
     }
     MH_EnableHook(target);
-    if (image != nullptr) {
-        const auto base = reinterpret_cast<std::uintptr_t>(image);
-        if (g_game_base.load(std::memory_order_relaxed) == 0) {
-            g_game_base.store(base, std::memory_order_release);
-        }
-    }
     g_look_target = target;
-    g_look_src.store(image != nullptr ? 1 : 2, std::memory_order_relaxed);
+    g_look_src.store(exact ? 1 : 2, std::memory_order_relaxed);
     g_look_hooked.store(true, std::memory_order_release);
-    if (image != nullptr) {
-        log("瞄准: 已挂钩 look_pull @ 0x%llX（image_size=0x%X timestamp=0x%08X%s），原生 1:1 可用",
-            static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(target)),
-            identity.image_size, identity.timestamp,
-            exact ? "，与 1.0.2.1 一致" : "，prologue 匹配但镜像版本不同");
-    } else {
-        log("瞄准: 已挂钩 look_pull @ 0x%llX（特征码定位），原生 1:1 可用",
-            static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(target)));
-    }
+    log("瞄准: 已挂钩 look_pull @ 0x%llX（游戏镜像 0x%llX + 0x%llX，%s），原生 1:1 可用",
+        static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(target)),
+        static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(base)),
+        static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(target) -
+                                        reinterpret_cast<std::uintptr_t>(base)),
+        exact ? "prologue 与 1.0.2.1 一致" : "特征码唯一定位");
     return true;
 }
 

@@ -387,7 +387,7 @@ void write_keymap_diag(const char* reason) {
     }
     if (need_header) {
         std::fputs("\xEF\xBB\xBF", file);
-        std::fputs("# advance_control 0.13.3 按键映射诊断（UTF-8，记事本可直接打开）\n"
+        std::fputs("# advance_control 0.13.5 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
                    "# gameinput: read_m=游戏读鼠标次数 mouse=真正读鼠标状态次数 zeroed=被清掉按键的帧数\n"
                    "#            若 read_m 不涨说明游戏根本没请求鼠标读数，要另找输入路径\n"
@@ -433,6 +433,8 @@ void write_keymap_diag(const char* reason) {
             exe_utf8 = utf8_from_wide(exe);
         }
         const auto* base = reinterpret_cast<const std::uint8_t*>(GetModuleHandleW(nullptr));
+        const auto game_base = reinterpret_cast<const std::uint8_t*>(
+            g_game_base.load(std::memory_order_relaxed));
         PeIdentity identity{};
         const bool pe_ok = base != nullptr && read_pe_identity(base, &identity);
         std::uint8_t look[8]{};
@@ -448,6 +450,21 @@ void write_keymap_diag(const char* reason) {
                      pe_ok ? 1 : 0, identity.image_size, identity.timestamp,
                      look_match ? "preset" : "mismatch", look[0], look[1], look[2], look[3],
                      look[4], look[5], look[6], look[7]);
+        std::uint8_t game_look[8]{};
+        const bool game_look_read =
+            game_base != nullptr && read_guarded(game_base + kLookPullRva, game_look, sizeof(game_look));
+        std::fprintf(file,
+                     "  game: base=0x%llX look=%s look_bytes=%02X%02X%02X%02X hooked=%d "
+                     "src=%d calls=%llu applied=%llu\n",
+                     static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(game_base)),
+                     (game_look_read &&
+                      std::memcmp(game_look, kLookPullPrologue, sizeof(game_look)) == 0)
+                         ? "match" : "mismatch",
+                     game_look[0], game_look[1], game_look[2], game_look[3],
+                     g_look_hooked.load(std::memory_order_relaxed) ? 1 : 0,
+                     g_look_src.load(std::memory_order_relaxed),
+                     g_look_calls.load(std::memory_order_relaxed),
+                     g_look_applied.load(std::memory_order_relaxed));
     }
     std::fprintf(file, "  modules: xinput1_4=%d xinput1_3=%d xinput9_1_0=%d GameInput=%d "
                        "dinput8=%d\n",
@@ -735,7 +752,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.13.4", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.13.5", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

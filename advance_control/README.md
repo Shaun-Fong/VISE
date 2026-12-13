@@ -4,7 +4,16 @@
 
 | 文件 | 说明 |
 |---|---|
-| `advance_control.cpp` | 插件源码（C++20，VISE 原生插件入口，单文件） |
+| `advance_control.cpp` | 插件入口、`on_tick`、配置/热重载、日志（约 900 行） |
+| `ac_common.hpp` | 跨模块共享的类型、全局与只读工具（路径/PE/读取） |
+| `ac_input.cpp` | 输入屏蔽：键盘/鼠标/XInput/GameInput/DirectInput 钩子与按键映射注入 |
+| `ac_menu.cpp` | 菜单注册/注销、开关回调 |
+| `ac_icon.cpp` | 图标影片钩子、`getDefinition` 重定向、原版美术缓存 |
+| `ac_gfx.cpp` | GFX 字节层：tag 解析、克隆原版字符、TEST/色块拼图、PNG 解码 |
+| `ac_camera.cpp` | 相机自动回正、原生 1:1 鼠标瞄准（`look_pull`） |
+| `ac_state.cpp` | 玩家/载具 ECS 状态 |
+| `ac_util.cpp` | 路径、日志、ini、只读内存读取等基础件 |
+| `keymap.cpp` / `keymap.hpp` | keymap.ini 解析、八状态切表、诊断输出 |
 | `advance_abc.hpp` | AS3 `DoABC` 生成器（`getDefinition` 能查到的空类；与启动器 vodka 的 `abc.rs` 逐字节对齐） |
 | `advance_control-test-icon.png` | 64×64 测试图（橙蓝棋盘格）。复制到 `.asi` 同目录可作为【图标替换测试】的图片素材 |
 | `README.md` | 本文件 |
@@ -153,7 +162,8 @@
 - `[mouse]`（0.12.6）：`RightStick=1` 打开“鼠标移动 → 右摇杆”。每帧把 raw input 的 `lLastX/lLastY` 乘上 `Sensitivity`（百分比，100 ≈ 20 像素/帧打满）变成右摇杆偏转，累计转角和鼠标总位移成正比；`InvertY=1` 反转上下。和键盘摇杆同时按着时取幅度大的一侧。鼠标按键仍写在状态表里（`Mouse1`-`Mouse5`）。
 - `[analog]`（0.12.6）：`LT=1`/`RT=1` 把对应扳机从“按下=255”改成按住后按 `RampMs` 从 0 压到 255、松开按 `ReleaseMs` 回位（默认 250/120 毫秒），适合油门/刹车半边；没打开的扳机保持数字量。
 - **鼠标左右键屏蔽**（0.13.2/0.13.3）：游戏的鼠标读数走 `GameInput.dll`（`game_scarlett_master.exe` 静态导入它，唯一导入项是 `GameInputCreate`），XInput 钩子和 raw input 屏蔽都拦不到鼠标键。插件自己调一次 `GameInputCreate`，把鼠标/键盘/手柄三种读数的 vtable 指针**直接改掉**（比改函数体稳，`.rdata` 里的指针用 `VirtualProtect` 就能写）：**【高级控制】打开时 `GetMouseState` 的 `buttons` 直接清零**（光标位置与滚轮保留），鼠标左/右键不再触发游戏动作，只有状态表里绑定的 `Mouse1`-`Mouse5` 生效；关闭时原样透传。若游戏把鼠标键塞进 GameInput 键盘读数（`VK_LBUTTON` 等），`GetKeyState` 也会把这些条目剔掉。同时统计 `GetRawReport`（游戏自己解析 HID 报文）与 `IGameInput::GetCurrentReading` 按 kind 的调用次数，用来判断有没有绕路；`dinput8.dll` 也挂了 `DirectInput8Create` 计数器。挂不上时不报错，只重试；诊断文件 `gameinput:` 行能看是否接管成功。
-- **原生 1:1 瞄准**（0.13.0）：`[mouse]` 里 `NativeAim=1` 打开。不再把鼠标折成右摇杆，而是 hook 游戏每帧的视角函数 `look_pull`（RVA `0x00E4E3D0`，签名 `(LookInputBlock*, int mode)`，prologue `41 57 41 56 56 57 55 53`，与 `docs/architecture/gta6-scarlett-ecs-reference.md:573` 一致）。函数填完本帧的 heading/pitch 后，后处理按**同一个相机缩放**（`+0x30`/`+0x34`）把 `鼠标计数 × 灵敏度` 加进 `+0x00`/`+0x04`，并写 `+0x8c = 1.0f`（这一帧有视线输入）——转角只由鼠标物理位移决定，不再有摇杆的 ±32767 量化、死区和加速度曲线，和 vodka 的 `mouselook.rs` 同一套机制（它用改返回地址的汇编桩；本作签名只有两个寄存器参数，直接用 MinHook 普通 detour，函数返回后再改）。灵敏度水平/垂直分开：`AimSensitivityX`（左右）、`AimSensitivityY`（上下），默认都是 `0.0015` 弧度/计数（vodka 同款），只要不小于 `0.0001` 就行，**没有上限**（想多快就填多大）；旧写法 `AimSensitivity` 仍可用（同时设置两侧）；`InvertY` 同时作用于垂直方向。只在【高级控制】打开（输入屏蔽）时注入，且 `RightStick` 与 `NativeAim` 不要同时开（会把鼠标算两次）。挂不上时（镜像版本不符 / 游戏还没加载）每 3 秒重试，日志 `瞄准: 找不到 1.0.2.1 的 look_pull…` 或 `瞄准: 已挂钩 look_pull @ …`。
+- **原生 1:1 瞄准**（0.13.0，0.13.5 加固）：`[mouse]` 里 `NativeAim=1` 打开。不再把鼠标折成右摇杆，而是 hook 游戏每帧的视角函数 `look_pull`（RVA `0x00E4E3D0`，签名 `(LookInputBlock*, int mode)`，prologue `41 57 41 56 56 57 55 53`，与 `docs/architecture/gta6-scarlett-ecs-reference.md:573` 一致）。函数填完本帧的 heading/pitch 后，后处理按**同一个相机缩放**（`+0x30`/`+0x34`）把 `鼠标计数 × 灵敏度` 加进 `+0x00`/`+0x04`，并写 `+0x8c = 1.0f`（这一帧有视线输入）——转角只由鼠标物理位移决定，不再有摇杆的 ±32767 量化、死区和加速度曲线，和 vodka 的 `mouselook.rs` 同一套机制（它用改返回地址的汇编桩；本作签名只有两个寄存器参数，直接用 MinHook 普通 detour，函数返回后再改）。灵敏度水平/垂直分开：`AimSensitivityX`（左右）、`AimSensitivityY`（上下），默认都是 `0.0015` 弧度/计数（vodka 同款），只要不小于 `0.0001` 就行，**没有上限**（想多快就填多大）；旧写法 `AimSensitivity` 仍可用（同时设置两侧）；`InvertY` 同时作用于垂直方向。只在【高级控制】打开（输入屏蔽）时注入，且 `RightStick` 与 `NativeAim` 不要同时开（会把鼠标算两次）。挂不上时（镜像版本不符 / 游戏还没加载）每 3 秒重试，日志 `瞄准: 找不到 1.0.2.1 的 look_pull…` 或 `瞄准: 已挂钩 look_pull @ …`。
+- **0.13.5 的崩溃修复**：游戏本体不一定就是进程主模块（vodka 把游戏装进 `cache\images\larp-image-<build>.dll`）。旧版按“进程里 prologue 匹配的任意 PE 镜像”找 `look_pull`，找不到就全进程按 24 字节特征码兜底——那次命中 9 处，挂到了别的函数上，一动鼠标就崩。现在改为：先用相机那份的 `auto_centre` prologue 认出**游戏镜像模块**，再在 `base + 0xE4E3D0` 校验 `look_pull` 的 prologue；对不上就只在这个镜像的可执行区里找特征码，**必须唯一命中且前一个字节是对齐填充**（`CC`/`90`/`00`），否则这次直接不挂并写日志（“挂错函数会崩游戏，所以这次不挂”），最多尝试 3 次。诊断文件新增 `game:` 行：游戏镜像基址、`base+0xE4E3D0` 处的 4 字节、是否已挂、来源（1=RVA 直挂 / 2=特征码）、调用/注入计数。
 - 键名支持 A-Z、0-9、F1-F24、Space/Enter/Tab/Esc/方向键、`Shift`/`Ctrl`/`Alt`（不分左右）、`LShift`/`RShift`/`LCtrl`/`RCtrl`/`LAlt`/`RAlt`（左右分开，也认 `Left Shift`/`Right Control` 这种带空格的写法）、`Mouse1`-`Mouse5`、`WheelUp`/`WheelDown`（滚轮由 raw input 钩子累计后每帧取走）。
 - 热重载：tick 每秒比较文件时间（`GetFileAttributesExW` 的 `ftLastWriteTime`），变化就重读；菜单【热重载按键绑定】调 `force_reload()`；成功后日志 `按键映射: 已加载 keymap.ini，共 N 条绑定`。
 - 状态切换日志 `按键映射: 状态表 → …`，同一状态 2 秒内不重复；解析告警随加载日志一起打。
