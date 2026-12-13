@@ -91,6 +91,15 @@ void feed_wheel(int delta);
 // 鼠标位移（raw input 的 lLastX/lLastY，正=右/下），[mouse] RightStick=1 时转成右摇杆。
 void feed_mouse(int dx, int dy);
 
+// [mouse] NativeAim=1：不走摇杆，直接把鼠标计数注入游戏视角（1:1）。
+bool native_aim();
+float aim_sensitivity();
+bool mouse_invert_y();
+// 原生瞄准的钩子是否真的生效（由 advance_control 设置）；生效时 RightStick 让路，
+// 免得鼠标同时推摇杆又被注入一次。
+void set_native_aim_active(bool on);
+bool native_aim_active();
+
 // 采样当前状态表，刷新 PadFrame。
 void update();
 

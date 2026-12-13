@@ -56,6 +56,9 @@ struct MouseConfig {
     bool right_stick = false;
     int sensitivity = 100;  // 百分比；100 = 约 20 像素/帧 打满
     bool invert_y = false;
+    // NativeAim：不推摇杆，直接把鼠标计数注入游戏视角（弧度/计数），做到真正 1:1。
+    bool native_aim = false;
+    float aim_sensitivity = 0.0015f;  // 弧度/计数（vodka 的默认值）
 };
 
 // [analog]：把数字按键的扳机做成“按得越久压得越深”，松开慢慢回位。
@@ -109,6 +112,12 @@ std::atomic<long long> g_wheel_accum{0};
 // 鼠标位移累计量（raw input 线程写入，update() 每帧取走）。
 std::atomic<int> g_mouse_dx{0};
 std::atomic<int> g_mouse_dy{0};
+
+// [mouse] NativeAim 的配置与“钩子已生效”标志（load() 成功后写入，任意线程可读）。
+std::atomic<bool> g_native_aim_cfg{false};
+std::atomic<bool> g_native_aim_active{false};
+std::atomic<float> g_aim_sensitivity{0.0015f};
+std::atomic<bool> g_mouse_invert_y{false};
 
 // 模拟扳机的当前值（只在 update() 的 tick 线程里读写，和 g_layout 共用 g_mutex）。
 double g_trigger_value[2] = {0.0, 0.0};
@@ -412,6 +421,12 @@ bool parse_text(const std::string& text, Layout& layout, size_t& count, std::str
                     layout.mouse.sensitivity = (number >= 5 && number <= 1000) ? number : 100;
                 } else if (key_name == "INVERTY") {
                     layout.mouse.invert_y = (right != "0");
+                } else if (key_name == "NATIVE" || key_name == "NATIVE AIM" || key_name == "NATIVEAIM") {
+                    layout.mouse.native_aim = (right != "0");
+                } else if (key_name == "AIMSENSITIVITY" || key_name == "AIMSENS") {
+                    const double value = std::atof(right.c_str());
+                    layout.mouse.aim_sensitivity =
+                        (value >= 0.00005 && value <= 0.05) ? static_cast<float>(value) : 0.0015f;
                 } else {
                     warnings += "第 " + std::to_string(line_number) + " 行：未知鼠标选项 " + left + "；";
                     ok = false;
@@ -555,6 +570,9 @@ bool load(const std::wstring& path) {
 
     {
         std::lock_guard<std::mutex> lock(g_mutex);
+        g_native_aim_cfg.store(layout.mouse.native_aim, std::memory_order_relaxed);
+        g_aim_sensitivity.store(layout.mouse.aim_sensitivity, std::memory_order_relaxed);
+        g_mouse_invert_y.store(layout.mouse.invert_y, std::memory_order_relaxed);
         g_layout = std::move(layout);
         g_loaded.store(true, std::memory_order_relaxed);
         g_loaded_path = path;
@@ -649,6 +667,26 @@ void feed_mouse(int dx, int dy) {
     if (dy != 0) {
         g_mouse_dy.fetch_add(dy, std::memory_order_relaxed);
     }
+}
+
+bool native_aim() {
+    return g_native_aim_cfg.load(std::memory_order_relaxed);
+}
+
+float aim_sensitivity() {
+    return g_aim_sensitivity.load(std::memory_order_relaxed);
+}
+
+bool mouse_invert_y() {
+    return g_mouse_invert_y.load(std::memory_order_relaxed);
+}
+
+void set_native_aim_active(bool on) {
+    g_native_aim_active.store(on, std::memory_order_relaxed);
+}
+
+bool native_aim_active() {
+    return g_native_aim_active.load(std::memory_order_relaxed);
 }
 
 const char kButtonNames[kButtonCount][10] = {
@@ -754,6 +792,16 @@ std::string describe() {
     out += g_layout.analog.lt ? "1" : "0";
     out += " analog_rt=";
     out += g_layout.analog.rt ? "1" : "0";
+    out += " native_aim=";
+    out += g_layout.mouse.native_aim ? "1" : "0";
+    out += " aim_sens=";
+    {
+        char buffer[32]{};
+        std::snprintf(buffer, sizeof(buffer), "%.5f", static_cast<double>(g_layout.mouse.aim_sensitivity));
+        out += buffer;
+    }
+    out += " native_active=";
+    out += g_native_aim_active.load(std::memory_order_relaxed) ? "1" : "0";
 
     out += "\n  pad:";
     bool any_button = false;
@@ -904,7 +952,11 @@ void update() {
             // 累计转角就和鼠标总位移成正比；键盘摇杆同时按着时取幅度大的一侧。
             const int mouse_dx = g_mouse_dx.exchange(0, std::memory_order_relaxed);
             const int mouse_dy = g_mouse_dy.exchange(0, std::memory_order_relaxed);
-            if (g_layout.mouse.right_stick && (mouse_dx != 0 || mouse_dy != 0)) {
+            // 原生瞄准生效时不推摇杆：鼠标已经由 look_pull 钩子直接注入视角，
+            // 再推一次右摇杆会变成双倍转向。
+            const bool native_taking = g_layout.mouse.native_aim &&
+                                       g_native_aim_active.load(std::memory_order_relaxed);
+            if (g_layout.mouse.right_stick && !native_taking && (mouse_dx != 0 || mouse_dy != 0)) {
                 const long long gain = 1600LL * g_layout.mouse.sensitivity / 100;
                 long long rx = static_cast<long long>(mouse_dx) * gain;
                 long long ry = static_cast<long long>(-mouse_dy) * gain;

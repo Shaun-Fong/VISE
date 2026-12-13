@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -180,6 +181,7 @@ struct Runtime {
     double next_keymap_reload = 0.0;
     double next_keymap_log = 0.0;
     double next_keymap_diag = 0.0;
+    double next_look_retry = 0.0;
 
     double clock = 0.0;
     double next_menu_check = 0.0;
@@ -382,6 +384,8 @@ BOOL WINAPI detour_get_keyboard_state(PBYTE keys) {
 
 // 把鼠标原始输入喂给按键映射：滚轮（WheelUp/WheelDown）和位移（[mouse] 右摇杆）。
 // 只读，不改游戏数据；屏蔽时也要喂，不然滚轮/视角键会失灵。
+void feed_native_mouse(int dx, int dy);  // 原生 1:1 瞄准，定义在后面
+
 void feed_raw_mouse(const RAWINPUT* input) {
     if (input == nullptr || input->header.dwType != RIM_TYPEMOUSE) {
         return;
@@ -390,6 +394,7 @@ void feed_raw_mouse(const RAWINPUT* input) {
     if ((mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 &&
         (mouse.lLastX != 0 || mouse.lLastY != 0)) {
         ac_keymap::feed_mouse(mouse.lLastX, mouse.lLastY);
+        feed_native_mouse(mouse.lLastX, mouse.lLastY);
     }
     if ((mouse.usButtonFlags & RI_MOUSE_WHEEL) != 0) {
         ac_keymap::feed_wheel(static_cast<short>(mouse.usButtonData));
@@ -1301,6 +1306,207 @@ void uninstall_camera_hook() {
     g_cam_target = nullptr;
     g_real_auto_centre = nullptr;
     g_game_base.store(0, std::memory_order_release);
+}
+
+// ---------------------------------------------------------------------------
+// 原生 1:1 鼠标瞄准（look_pull，RVA 0x00E4E3D0）
+//
+// 游戏每帧调 look_pull，把本帧要转的弧度填进 LookInputBlock：+0x00 朝向、
+// +0x04 俯仰、+0x30/+0x34 相机缩放（函数内部先乘 +0x20/+0x30 的缩放）。
+// 返回之后按同一个缩放比例补上「鼠标计数 × 灵敏度」，效果就等于原生鼠标：
+// 转角只由鼠标位移决定，不经过摇杆的量化（±32767）、死区与加速度曲线。
+//
+// 挂钩用 MinHook 的普通 detour：入口转给我们 → 调原函数（trampoline）→
+// 函数正常跑完 → 再改 block。look_pull 的签名是 (LookInputBlock*, int)，
+// 只有两个寄存器参数，不需要 vodka 那套改返回地址的汇编桩。
+// 偏移与 prologue 见 docs/architecture/gta6-scarlett-ecs-reference.md:573-574。
+// ---------------------------------------------------------------------------
+
+using LookPullFn = void(__fastcall*)(void* block, int mode, void* a3, void* a4);
+
+constexpr std::uintptr_t kLookPullRva = 0x00E4E3D0;
+constexpr std::uint8_t kLookPullPrologue[8] = {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53};
+constexpr std::uintptr_t kLookHeadingOff = 0x00;
+constexpr std::uintptr_t kLookPitchOff = 0x04;
+constexpr std::uintptr_t kLookZoomXOff = 0x30;
+constexpr std::uintptr_t kLookZoomYOff = 0x34;
+constexpr std::uintptr_t kLookMagnitudeOff = 0x8C;
+
+LookPullFn g_real_look_pull = nullptr;
+void* g_look_target = nullptr;
+std::atomic<bool> g_look_hooked{false};
+std::atomic<std::uint64_t> g_look_calls{0};
+std::atomic<std::uint64_t> g_look_applied{0};
+std::atomic<int> g_aim_dx{0};
+std::atomic<int> g_aim_dy{0};
+
+void __fastcall detour_look_pull(void* block, int mode, void* a3, void* a4);
+
+// 通用版：在进程里找 image_size 足够大、且 rva 处 prologue 匹配的 PE 镜像。
+std::uint8_t* find_game_image_for(std::uintptr_t rva, const std::uint8_t* prologue,
+                                  std::size_t prologue_size, bool* exact_out,
+                                  PeIdentity* identity_out) {
+    SYSTEM_INFO system_info{};
+    GetSystemInfo(&system_info);
+    const auto min_address =
+        reinterpret_cast<std::uintptr_t>(system_info.lpMinimumApplicationAddress);
+    const auto max_address =
+        reinterpret_cast<std::uintptr_t>(system_info.lpMaximumApplicationAddress);
+    std::uintptr_t address = min_address;
+    std::uint8_t* fallback = nullptr;
+    PeIdentity fallback_identity{};
+    MEMORY_BASIC_INFORMATION mbi{};
+    while (address < max_address) {
+        if (VirtualQuery(reinterpret_cast<LPCVOID>(address), &mbi, sizeof(mbi)) != sizeof(mbi)) {
+            break;
+        }
+        const auto region_base = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
+        const auto region_size = static_cast<std::uintptr_t>(mbi.RegionSize);
+        if (region_size == 0) {
+            break;
+        }
+        if (mbi.State == MEM_COMMIT && region_size >= 0x1000u &&
+            is_readable_protection(mbi.Protect) &&
+            (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0) {
+            auto* candidate = reinterpret_cast<std::uint8_t*>(region_base);
+            PeIdentity identity{};
+            if (read_pe_identity(candidate, &identity) && identity.image_size > rva + 0x2000u) {
+                std::uint8_t bytes[16]{};
+                const std::size_t want = prologue_size < sizeof(bytes) ? prologue_size : sizeof(bytes);
+                if (read_guarded(candidate + rva, bytes, want) &&
+                    std::memcmp(bytes, prologue, want) == 0) {
+                    if (identity.image_size == kGameImageSize &&
+                        identity.timestamp == kGameTimestamp) {
+                        *exact_out = true;
+                        *identity_out = identity;
+                        return candidate;
+                    }
+                    if (fallback == nullptr || identity.image_size > fallback_identity.image_size) {
+                        fallback = candidate;
+                        fallback_identity = identity;
+                    }
+                }
+            }
+        }
+        if (region_base > max_address - region_size) {
+            break;
+        }
+        const std::uintptr_t next_address = region_base + region_size;
+        if (next_address <= address) {
+            break;
+        }
+        address = next_address;
+    }
+    if (fallback != nullptr) {
+        *exact_out = false;
+        *identity_out = fallback_identity;
+    }
+    return fallback;
+}
+
+void feed_native_mouse(int dx, int dy) {
+    // 没挂上 look_pull 之前不累计，避免长时间游玩把计数堆到溢出。
+    if (!g_look_hooked.load(std::memory_order_relaxed)) {
+        return;
+    }
+    if (dx != 0) {
+        g_aim_dx.fetch_add(dx, std::memory_order_relaxed);
+    }
+    if (dy != 0) {
+        g_aim_dy.fetch_add(dy, std::memory_order_relaxed);
+    }
+}
+
+// 函数返回后改 block。只在【高级控制】打开（输入屏蔽）且 [mouse] NativeAim=1 时注入，
+// 否则只把计数丢掉，避免关着屏蔽时和游戏自己的鼠标叠加成双倍转向。
+void native_aim_apply(void* block) {
+    const int dx = g_aim_dx.exchange(0, std::memory_order_relaxed);
+    const int dy = g_aim_dy.exchange(0, std::memory_order_relaxed);
+    if (!g_look_hooked.load(std::memory_order_acquire) || !blocking() ||
+        !ac_keymap::native_aim()) {
+        return;
+    }
+    if (dx == 0 && dy == 0) {
+        return;
+    }
+    const auto address = reinterpret_cast<std::uintptr_t>(block);
+    if (address < 0x10000ull || (address & 3u) != 0) {
+        return;
+    }
+    __try {
+        auto* bytes = static_cast<std::uint8_t*>(block);
+        auto* heading = reinterpret_cast<float*>(bytes + kLookHeadingOff);
+        auto* pitch = reinterpret_cast<float*>(bytes + kLookPitchOff);
+        float zoom_x = *reinterpret_cast<const float*>(bytes + kLookZoomXOff);
+        float zoom_y = *reinterpret_cast<const float*>(bytes + kLookZoomYOff);
+        if (!std::isfinite(zoom_x) || zoom_x < 0.02f || zoom_x > 2.0f) {
+            zoom_x = 1.0f;
+        }
+        if (!std::isfinite(zoom_y) || zoom_y < 0.02f || zoom_y > 2.0f) {
+            zoom_y = 1.0f;
+        }
+        const float sensitivity = ac_keymap::aim_sensitivity();
+        const float heading_delta = -static_cast<float>(dx) * sensitivity * zoom_x;
+        const float pitch_delta =
+            (ac_keymap::mouse_invert_y() ? 1.0f : -1.0f) * static_cast<float>(dy) * sensitivity * zoom_y;
+        const float h = *heading;
+        const float p = *pitch;
+        *heading = std::isfinite(h) ? h + heading_delta : heading_delta;
+        *pitch = std::isfinite(p) ? p + pitch_delta : pitch_delta;
+        // +0x8c 是这一帧视线输入的活跃度，相机用它判断要不要读这份输入。
+        *reinterpret_cast<float*>(bytes + kLookMagnitudeOff) = 1.0f;
+        g_look_applied.fetch_add(1, std::memory_order_relaxed);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        // 指针不像 LookInputBlock：忽略，不要连累游戏。
+    }
+}
+
+void __fastcall detour_look_pull(void* block, int mode, void* a3, void* a4) {
+    if (g_real_look_pull != nullptr) {
+        g_real_look_pull(block, mode, a3, a4);
+    }
+    g_look_calls.fetch_add(1, std::memory_order_relaxed);
+    native_aim_apply(block);
+}
+
+bool install_look_hook() {
+    if (g_look_hooked.load(std::memory_order_acquire)) {
+        return true;
+    }
+    bool exact = false;
+    PeIdentity identity{};
+    std::uint8_t* image = find_game_image_for(kLookPullRva, kLookPullPrologue,
+                                              sizeof(kLookPullPrologue), &exact, &identity);
+    if (image == nullptr) {
+        static std::atomic<bool> warned{false};
+        if (!warned.exchange(true, std::memory_order_relaxed)) {
+            log("瞄准: 找不到 1.0.2.1 的 look_pull（+0x00E4E3D0 的 prologue 不匹配；不是 1.0.2.1 或游戏还没加载），每 3 秒重试");
+        }
+        return false;
+    }
+    if (!ensure_minhook()) {
+        return false;
+    }
+    void* target = image + kLookPullRva;
+    const MH_STATUS status = MH_CreateHook(target, reinterpret_cast<void*>(&detour_look_pull),
+                                           reinterpret_cast<void**>(&g_real_look_pull));
+    if (status != MH_OK) {
+        log("瞄准: 挂钩 look_pull 失败（MinHook %d）", static_cast<int>(status));
+        g_real_look_pull = nullptr;
+        return false;
+    }
+    MH_EnableHook(target);
+    const auto base = reinterpret_cast<std::uintptr_t>(image);
+    if (g_game_base.load(std::memory_order_relaxed) == 0) {
+        g_game_base.store(base, std::memory_order_release);
+    }
+    g_look_target = target;
+    g_look_hooked.store(true, std::memory_order_release);
+    log("瞄准: 已挂钩 look_pull @ 0x%llX（image_size=0x%X timestamp=0x%08X%s），原生 1:1 可用",
+        static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(target)),
+        identity.image_size, identity.timestamp,
+        exact ? "，与 1.0.2.1 一致" : "，prologue 匹配但镜像版本不同");
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -5837,6 +6043,13 @@ void write_keymap_diag(const char* reason) {
                  g_raw_hid_calls.load(std::memory_order_relaxed),
                  g_raw_buffer_calls.load(std::memory_order_relaxed));
     std::fprintf(file, "  mods: %s\n", input_module_list().c_str());
+    // 原生 1:1 瞄准：hook=1 才说明 look_pull 挂上了；applied 是真正注入鼠标位移的帧数。
+    std::fprintf(file, "  native: hook=%d calls=%llu applied=%llu aim_sens=%.5f invert=%d\n",
+                 g_look_hooked.load(std::memory_order_relaxed) ? 1 : 0,
+                 g_look_calls.load(std::memory_order_relaxed),
+                 g_look_applied.load(std::memory_order_relaxed),
+                 static_cast<double>(ac_keymap::aim_sensitivity()),
+                 ac_keymap::mouse_invert_y() ? 1 : 0);
     const std::string body = ac_keymap::describe();
     std::fprintf(file, "%s\n", body.c_str());
     std::fclose(file);
@@ -5906,6 +6119,14 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         g_rt.next_keymap_diag = g_rt.clock + 0.5;
         write_keymap_diag("tick");
     }
+    // 原生 1:1 瞄准：插件初始化早于游戏加载完，第一次找不到就每 3 秒重试；
+    // 挂上以后一直保持，用 blocking()（高级控制开关）决定是否注入。
+    if (ac_keymap::native_aim() && !g_look_hooked.load(std::memory_order_acquire) &&
+        g_rt.clock >= g_rt.next_look_retry) {
+        g_rt.next_look_retry = g_rt.clock + 3.0;
+        install_look_hook();
+    }
+    ac_keymap::set_native_aim_active(g_look_hooked.load(std::memory_order_acquire) && blocking());
     const std::string keymap_log = ac_keymap::take_log();
     if (!keymap_log.empty()) {
         log("%s", keymap_log.c_str());
@@ -6065,7 +6286,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.12.6", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.13.0", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
