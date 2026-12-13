@@ -127,6 +127,9 @@ struct Runtime {
     std::atomic<int> pending{0};  // 1 = 请求开启，-1 = 请求关闭（菜单回调在渲染线程）
     // 图标屏蔽（菜单开关已移除）：跟随 enabled —— 高级控制一开就生效。变量保留给图标代码用。
     std::atomic<bool> icon_block{false};
+    // 虚拟手柄常驻：游戏只在启动时枚举设备，中途打开高级控制它不会再认。开着这一项时，
+    // 0 号槽对游戏永远报“已连接”，高级控制关着就喂中立状态，打开就喂映射表。
+    std::atomic<bool> virtual_pad{true};
     std::atomic<int> icon_pending{0};
     // 【图标替换测试】：把按键图标换成 “TEST”，用来验证动态替换通路。
     std::atomic<bool> icon_test{false};
@@ -458,8 +461,28 @@ void apply_keymap_state(void* state) {
     }
 }
 
+// 虚拟手柄：只在映射表加载后启用，避免完全不用映射的机器也被报成“插了手柄”。
+// 游戏只在启动时枚举设备，所以 0 号槽必须从启动第一帧就“已连接”，中途打开高级控制才有效。
+bool virtual_pad_active() {
+    return g_rt.virtual_pad.load(std::memory_order_relaxed) && ac_keymap::loaded();
+}
+
+void fill_virtual_caps(void* caps) {
+    if (caps == nullptr) {
+        return;
+    }
+    auto* bytes = static_cast<std::uint8_t*>(caps);
+    std::memset(bytes, 0, 20);  // XINPUT_CAPABILITIES
+    bytes[0] = 1;               // XINPUT_DEVTYPE_GAMEPAD
+    bytes[1] = 1;               // XINPUT_DEVSUBTYPE_GAMEPAD
+    *reinterpret_cast<std::uint16_t*>(bytes + 4) = 0xF3FF;  // 所有按钮
+    bytes[6] = 255;                                         // 左扳机
+    bytes[7] = 255;                                         // 右扳机
+}
+
 // 屏蔽时返回“已连接但全中立”的手柄状态，包序号必须递增：启动器靠它判断有没有新状态。
-// 屏蔽状态下其它输入被挡掉，游戏只拿到这张表合成的按键（映射因此只在高级控制打开时生效）。
+// 高级控制关着时（虚拟手柄模式）也报“已连接但中立”，这样游戏启动时就会绑定手柄，
+// 中途再打开高级控制不用重启。
 DWORD WINAPI detour_xinput_get_state(DWORD index, void* state) {
     void* caller = _ReturnAddress();
     const bool allowed = is_allowed_caller(caller);
@@ -477,8 +500,17 @@ DWORD WINAPI detour_xinput_get_state(DWORD index, void* state) {
         }
         return ERROR_SUCCESS;
     }
-    return g_real_xinput_get_state != nullptr ? g_real_xinput_get_state(index, state)
-                                              : ERROR_DEVICE_NOT_CONNECTED;
+    const DWORD result = g_real_xinput_get_state != nullptr
+                             ? g_real_xinput_get_state(index, state)
+                             : ERROR_DEVICE_NOT_CONNECTED;
+    if (result != ERROR_SUCCESS && !allowed && index == 0 && virtual_pad_active()) {
+        if (state != nullptr) {
+            std::memset(state, 0, 16);
+            *static_cast<DWORD*>(state) = g_packet.fetch_add(1, std::memory_order_relaxed) + 1;
+        }
+        return ERROR_SUCCESS;
+    }
+    return result;
 }
 
 DWORD WINAPI detour_xinput_get_state_ex(DWORD index, void* state) {
@@ -497,8 +529,17 @@ DWORD WINAPI detour_xinput_get_state_ex(DWORD index, void* state) {
         }
         return ERROR_SUCCESS;
     }
-    return g_real_xinput_get_state_ex != nullptr ? g_real_xinput_get_state_ex(index, state)
-                                                 : ERROR_DEVICE_NOT_CONNECTED;
+    const DWORD result = g_real_xinput_get_state_ex != nullptr
+                             ? g_real_xinput_get_state_ex(index, state)
+                             : ERROR_DEVICE_NOT_CONNECTED;
+    if (result != ERROR_SUCCESS && !allowed && index == 0 && virtual_pad_active()) {
+        if (state != nullptr) {
+            std::memset(state, 0, 16);
+            *static_cast<DWORD*>(state) = g_packet.fetch_add(1, std::memory_order_relaxed) + 1;
+        }
+        return ERROR_SUCCESS;
+    }
+    return result;
 }
 
 DWORD WINAPI detour_xinput_get_keystroke(DWORD index, UINT flags, void* stroke) {
@@ -519,27 +560,25 @@ DWORD WINAPI detour_xinput_get_keystroke(DWORD index, UINT flags, void* stroke) 
 // 那样即使 GetState 被喂了合成状态也会被整条忽略。
 DWORD WINAPI detour_xinput_get_capabilities(DWORD index, DWORD flags, void* caps) {
     void* caller = _ReturnAddress();
+    const bool allowed = is_allowed_caller(caller);
     g_xinput_caps_calls.fetch_add(1, std::memory_order_relaxed);
-    if (blocking() && !is_allowed_caller(caller)) {
+    if (blocking() && !allowed) {
         g_xinput_caps_blocked.fetch_add(1, std::memory_order_relaxed);
         note_blocked_caller(caller);
         if (index != 0) {
             return ERROR_DEVICE_NOT_CONNECTED;
         }
-        if (caps != nullptr) {
-            auto* bytes = static_cast<std::uint8_t*>(caps);
-            std::memset(bytes, 0, 20);  // XINPUT_CAPABILITIES
-            bytes[0] = 1;               // XINPUT_DEVTYPE_GAMEPAD
-            bytes[1] = 1;               // XINPUT_DEVSUBTYPE_GAMEPAD
-            *reinterpret_cast<std::uint16_t*>(bytes + 4) = 0xF3FF;  // 所有按钮
-            bytes[6] = 255;                                         // 左扳机
-            bytes[7] = 255;                                         // 右扳机
-        }
+        fill_virtual_caps(caps);
         return ERROR_SUCCESS;
     }
-    return g_real_xinput_get_capabilities != nullptr
-               ? g_real_xinput_get_capabilities(index, flags, caps)
-               : ERROR_DEVICE_NOT_CONNECTED;
+    const DWORD result = g_real_xinput_get_capabilities != nullptr
+                             ? g_real_xinput_get_capabilities(index, flags, caps)
+                             : ERROR_DEVICE_NOT_CONNECTED;
+    if (result != ERROR_SUCCESS && !allowed && index == 0 && virtual_pad_active()) {
+        fill_virtual_caps(caps);
+        return ERROR_SUCCESS;
+    }
+    return result;
 }
 
 bool hook_export(HMODULE module, const char* name, void* detour, void** original) {
@@ -4917,6 +4956,10 @@ void load_config() {
         } else if (key == "icon_block") {
             // 独立的图标屏蔽开关（和【高级控制】无关），1 = 启动即为开。
             g_rt.icon_block.store(value == "1", std::memory_order_relaxed);
+        } else if (key == "virtual_pad") {
+            // 1（默认）= 映射表加载后 0 号槽永远报“已连接”，高级控制可以中途开关；
+            // 0 = 只在高级控制打开时伪装已连接（必须启动游戏前就打开高级控制）。
+            g_rt.virtual_pad.store(value != "0", std::memory_order_relaxed);
         } else if (key == "icon_test") {
             // 【图标替换测试】：1 = 启动即把所有按键图标换成 TEST。
             g_rt.icon_test.store(value == "1", std::memory_order_relaxed);
@@ -4986,6 +5029,7 @@ void save_config() {
     out << "enabled=" << (g_rt.block.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
     out << "debug=" << (g_rt.debug.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
     out << "icon_block=" << (g_rt.icon_block.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
+    out << "virtual_pad=" << (g_rt.virtual_pad.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
     out << "icon_test=" << (g_rt.icon_test.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
     out << "icon_test_inplace=" << (g_test_inplace.load(std::memory_order_relaxed) ? 1 : 0)
         << "\n";
@@ -5994,7 +6038,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.12.4", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.12.5", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
