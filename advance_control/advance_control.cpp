@@ -1513,62 +1513,102 @@ bool install_look_hook() {
 }
 
 // ---------------------------------------------------------------------------
-// GameInput 鼠标屏蔽
+// GameInput 鼠标屏蔽 + 输入路径探测
 //
-// 1.0.2.1 的 game_scarlett_master.exe 静态导入 GameInput.dll（唯一的导入项是
-// ordinal 1 = GameInputCreate）。游戏的手柄/鼠标读数走 GameInput，不是 XInput，
-// 也不是 user32 的 GetRawInputData —— 所以 XInput 钩子和 raw input 屏蔽都拦不到
-// 鼠标左/右键（用户实测屏蔽打开时它们仍能开火/瞄准）。
+// 1.0.2.1 的 game_scarlett_master.exe 静态导入 GameInput.dll（唯一导入项是
+// ordinal 1 = GameInputCreate），所以游戏的手柄/鼠标读数大概率走 GameInput，
+// 不是 XInput，也不是 user32 的 GetRawInputData（这两个路径都已经拦住，但用户
+// 实测鼠标左右键仍能开火/瞄准）。DirectInput8Create 也挂一个计数器，用来确认
+// 是不是 dinput8 那条路（诊断里 dinput8=1）。
 //
-// 做法：自己调一次 GameInputCreate 拿到 IGameInput，再取一个 reading 的 vtable，
-// 把 IGameInputReading::GetMouseState 的槽位（IUnknown 3 个 + 13 个方法 → 第 16 槽）
-// 换成 detour。所有 reading 实例共用同一份实现，游戏拿到的读数也会经过这里。
-// [高级控制] 打开时把 buttons 清零（位置与滚轮保留），鼠标左右键就不再触发游戏
-// 动作，只有 keymap.ini 里绑定的键生效。
+// 做法：自己调一次 GameInputCreate 拿到 IGameInput，取鼠标/键盘/手柄三种读数，
+// 每种读数的 vtable 都直接改指针（不用 MinHook 去改代码，vtable 在 .rdata 里，
+// 改指针最稳）：GetMouseState（第 16 槽）→ 屏蔽时 buttons 清零，光标位置与滚轮
+// 保留；GetKeyState（第 15 槽）→ 剔掉 VK_LBUTTON 一类的条目；GetRawReport（第 7
+// 槽）→ 只计数，用来判断游戏是不是自己解析 HID 报文；IGameInput::GetCurrentReading
+// （第 4 槽）→ 按 kind 计数，判断游戏到底读不读鼠标读数。
 // ---------------------------------------------------------------------------
 
 using GameInputCreateFn = HRESULT(WINAPI*)(IGameInput** game_input);
 using GameInputMouseStateFn = bool(STDMETHODCALLTYPE*)(IGameInputReading*, GameInputMouseState*);
 using GameInputKeyStateFn = std::uint32_t(STDMETHODCALLTYPE*)(IGameInputReading*, std::uint32_t,
                                                               GameInputKeyState*);
+using GameInputRawReportFn = bool(STDMETHODCALLTYPE*)(IGameInputReading*,
+                                                      IGameInputRawDeviceReport**);
+using GameInputCurrentReadingFn = HRESULT(STDMETHODCALLTYPE*)(IGameInput*, GameInputKind,
+                                                              IGameInputDevice*,
+                                                              IGameInputReading**);
 
-// IGameInputReading：IUnknown(3) + GetInputKind/GetSequenceNumber/GetTimestamp/GetDevice/
-// GetRawReport/GetControllerAxisCount/GetControllerAxisState/GetControllerButtonCount/
-// GetControllerButtonState/GetControllerSwitchCount/GetControllerSwitchState/GetKeyCount
-// = 15 → GetKeyState 在 15，GetMouseState 在 16。
+// IGameInputReading 槽位：IUnknown(3) + GetInputKind/GetSequenceNumber/GetTimestamp/GetDevice(7)/
+// GetRawReport(7)/…/GetKeyCount(14) → GetKeyState 15、GetMouseState 16。
+constexpr std::size_t kGameInputRawReportSlot = 7;
 constexpr std::size_t kGameInputKeyStateSlot = 15;
 constexpr std::size_t kGameInputMouseStateSlot = 16;
 
-GameInputMouseStateFn g_real_gi_mouse_state = nullptr;
-GameInputKeyStateFn g_real_gi_key_state = nullptr;
+// 每种 reading 实例（vtable）单独记原函数：鼠标读数与键盘读数可能是不同的 C++ 类。
+constexpr int kGameInputVtableCount = 8;
+struct GameInputVtableEntry {
+    void** vtable = nullptr;
+    GameInputMouseStateFn mouse_state = nullptr;
+    GameInputKeyStateFn key_state = nullptr;
+    GameInputRawReportFn raw_report = nullptr;
+};
+GameInputVtableEntry g_gi_vtables[kGameInputVtableCount];
+std::atomic<int> g_gi_vtable_count{0};
+GameInputCurrentReadingFn g_real_gi_current_reading = nullptr;
+
 std::atomic<bool> g_gi_hooked{false};
 std::atomic<unsigned long long> g_gi_mouse_calls{0};
+std::atomic<unsigned long long> g_gi_mouse_zeroed{0};
 std::atomic<unsigned long long> g_gi_key_calls{0};
+std::atomic<unsigned long long> g_gi_key_trimmed{0};
+std::atomic<unsigned long long> g_gi_raw_calls{0};
+std::atomic<unsigned long long> g_gi_read_mouse{0};
+std::atomic<unsigned long long> g_gi_read_gamepad{0};
+std::atomic<unsigned long long> g_gi_read_keyboard{0};
+std::atomic<unsigned long long> g_dinput8_calls{0};
+std::once_flag g_dinput_log_once;
+
+GameInputVtableEntry* gi_entry_for(const void* self) {
+    if (self == nullptr) {
+        return nullptr;
+    }
+    void** vtable = *reinterpret_cast<void***>(const_cast<void*>(self));
+    const int count = g_gi_vtable_count.load(std::memory_order_acquire);
+    for (int i = 0; i < count && i < kGameInputVtableCount; ++i) {
+        if (g_gi_vtables[i].vtable == vtable) {
+            return &g_gi_vtables[i];
+        }
+    }
+    return nullptr;
+}
 
 bool STDMETHODCALLTYPE detour_gi_mouse_state(IGameInputReading* self, GameInputMouseState* state) {
-    if (g_real_gi_mouse_state == nullptr) {
+    GameInputVtableEntry* entry = gi_entry_for(self);
+    if (entry == nullptr || entry->mouse_state == nullptr) {
         return false;
     }
-    const bool ok = g_real_gi_mouse_state(self, state);
+    const bool ok = entry->mouse_state(self, state);
     g_gi_mouse_calls.fetch_add(1, std::memory_order_relaxed);
     if (ok && state != nullptr && blocking()) {
         state->buttons = GameInputMouseNone;
+        g_gi_mouse_zeroed.fetch_add(1, std::memory_order_relaxed);
     }
     return ok;
 }
 
 std::uint32_t STDMETHODCALLTYPE detour_gi_key_state(IGameInputReading* self, std::uint32_t count,
                                                     GameInputKeyState* states) {
-    if (g_real_gi_key_state == nullptr) {
+    GameInputVtableEntry* entry = gi_entry_for(self);
+    if (entry == nullptr || entry->key_state == nullptr) {
         return 0;
     }
-    const std::uint32_t written = g_real_gi_key_state(self, count, states);
+    const std::uint32_t written = entry->key_state(self, count, states);
     g_gi_key_calls.fetch_add(1, std::memory_order_relaxed);
     if (states == nullptr || written == 0 || !blocking()) {
         return written;
     }
     // 部分游戏把鼠标键也塞进键盘读数里（VK_LBUTTON/RBUTTON/MBUTTON/XBUTTON1/2）。
-    // 屏蔽时把这些条目剔掉，其余按键保持原有顺序。
     const std::uint32_t limit = written < count ? written : count;
     std::uint32_t kept = 0;
     for (std::uint32_t i = 0; i < limit; ++i) {
@@ -1582,68 +1622,175 @@ std::uint32_t STDMETHODCALLTYPE detour_gi_key_state(IGameInputReading* self, std
             ++kept;
         }
     }
+    if (kept != written) {
+        g_gi_key_trimmed.fetch_add(1, std::memory_order_relaxed);
+    }
     return kept;
+}
+
+bool STDMETHODCALLTYPE detour_gi_raw_report(IGameInputReading* self,
+                                            IGameInputRawDeviceReport** report) {
+    GameInputVtableEntry* entry = gi_entry_for(self);
+    if (entry == nullptr || entry->raw_report == nullptr) {
+        return false;
+    }
+    g_gi_raw_calls.fetch_add(1, std::memory_order_relaxed);
+    return entry->raw_report(self, report);
+}
+
+HRESULT STDMETHODCALLTYPE detour_gi_current_reading(IGameInput* self, GameInputKind kind,
+                                                    IGameInputDevice* device,
+                                                    IGameInputReading** reading) {
+    if (g_real_gi_current_reading == nullptr) {
+        return E_FAIL;
+    }
+    if ((kind & GameInputKindMouse) != 0) {
+        g_gi_read_mouse.fetch_add(1, std::memory_order_relaxed);
+    }
+    if ((kind & GameInputKindGamepad) != 0) {
+        g_gi_read_gamepad.fetch_add(1, std::memory_order_relaxed);
+    }
+    if ((kind & GameInputKindKeyboard) != 0) {
+        g_gi_read_keyboard.fetch_add(1, std::memory_order_relaxed);
+    }
+    return g_real_gi_current_reading(self, kind, device, reading);
+}
+
+bool patch_vtable_slot(void** slot, void* replacement, void** original) {
+    if (slot == nullptr) {
+        return false;
+    }
+    DWORD old = 0;
+    if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) {
+        return false;
+    }
+    if (original != nullptr) {
+        *original = *slot;
+    }
+    *slot = replacement;
+    VirtualProtect(slot, sizeof(void*), old, &old);
+    FlushInstructionCache(GetCurrentProcess(), slot, sizeof(void*));
+    return true;
+}
+
+bool register_gi_reading(IGameInputReading* reading) {
+    if (reading == nullptr) {
+        return false;
+    }
+    void** vtable = *reinterpret_cast<void***>(reading);
+    const int count = g_gi_vtable_count.load(std::memory_order_acquire);
+    for (int i = 0; i < count && i < kGameInputVtableCount; ++i) {
+        if (g_gi_vtables[i].vtable == vtable) {
+            return true;
+        }
+    }
+    if (count >= kGameInputVtableCount) {
+        return false;
+    }
+    GameInputVtableEntry& entry = g_gi_vtables[count];
+    entry.vtable = vtable;
+    entry.mouse_state = reinterpret_cast<GameInputMouseStateFn>(vtable[kGameInputMouseStateSlot]);
+    entry.key_state = reinterpret_cast<GameInputKeyStateFn>(vtable[kGameInputKeyStateSlot]);
+    entry.raw_report = reinterpret_cast<GameInputRawReportFn>(vtable[kGameInputRawReportSlot]);
+    g_gi_vtable_count.store(count + 1, std::memory_order_release);
+    patch_vtable_slot(&vtable[kGameInputMouseStateSlot],
+                      reinterpret_cast<void*>(&detour_gi_mouse_state), nullptr);
+    patch_vtable_slot(&vtable[kGameInputKeyStateSlot],
+                      reinterpret_cast<void*>(&detour_gi_key_state), nullptr);
+    if (entry.raw_report != nullptr) {
+        patch_vtable_slot(&vtable[kGameInputRawReportSlot],
+                          reinterpret_cast<void*>(&detour_gi_raw_report), nullptr);
+    }
+    return true;
 }
 
 bool install_gameinput_hook() {
     if (g_gi_hooked.load(std::memory_order_acquire)) {
         return true;
     }
+    static std::atomic<bool> no_module_logged{false};
     HMODULE module = GetModuleHandleW(L"GameInput.dll");
     if (module == nullptr) {
+        if (!no_module_logged.exchange(true, std::memory_order_relaxed)) {
+            log("输入: 进程里没有 GameInput.dll，鼠标屏蔽改走其它路径（诊断看 modules:）");
+        }
         return false;
     }
-    auto create = reinterpret_cast<GameInputCreateFn>(
-        GetProcAddress(module, "GameInputCreate"));
+    auto create = reinterpret_cast<GameInputCreateFn>(GetProcAddress(module, "GameInputCreate"));
     if (create == nullptr) {
+        log("输入: GameInput.dll 里找不到 GameInputCreate");
         return false;
     }
     IGameInput* input = nullptr;
-    if (FAILED(create(&input)) || input == nullptr) {
-        log("输入: GameInputCreate 失败，鼠标屏蔽不可用");
+    const HRESULT create_hr = create(&input);
+    if (FAILED(create_hr) || input == nullptr) {
+        log("输入: GameInputCreate 失败（0x%08X），鼠标屏蔽不可用", static_cast<unsigned>(create_hr));
         return false;
     }
-    IGameInputReading* reading = nullptr;
-    HRESULT hr = input->GetCurrentReading(GameInputKindMouse, nullptr, &reading);
-    if (FAILED(hr) || reading == nullptr) {
-        hr = input->GetCurrentReading(GameInputKindKeyboard, nullptr, &reading);
-    }
-    void** vtable = nullptr;
-    if (SUCCEEDED(hr) && reading != nullptr) {
-        vtable = *reinterpret_cast<void***>(reading);
-        reading->Release();
-    }
-    input->Release();
-    if (vtable == nullptr || vtable[kGameInputMouseStateSlot] == nullptr) {
-        return false;
-    }
-    if (!ensure_minhook()) {
-        return false;
-    }
-    bool mouse_ok = false;
-    const MH_STATUS mouse_status = MH_CreateHook(
-        vtable[kGameInputMouseStateSlot], reinterpret_cast<void*>(&detour_gi_mouse_state),
-        reinterpret_cast<void**>(&g_real_gi_mouse_state));
-    if (mouse_status == MH_OK) {
-        MH_EnableHook(vtable[kGameInputMouseStateSlot]);
-        mouse_ok = true;
-    }
-    if (vtable[kGameInputKeyStateSlot] != nullptr) {
-        const MH_STATUS key_status = MH_CreateHook(
-            vtable[kGameInputKeyStateSlot], reinterpret_cast<void*>(&detour_gi_key_state),
-            reinterpret_cast<void**>(&g_real_gi_key_state));
-        if (key_status != MH_OK) {
-            g_real_gi_key_state = nullptr;
-        } else {
-            MH_EnableHook(vtable[kGameInputKeyStateSlot]);
+    int registered = 0;
+    const GameInputKind kinds[] = {GameInputKindMouse, GameInputKindKeyboard, GameInputKindGamepad};
+    for (GameInputKind kind : kinds) {
+        IGameInputReading* reading = nullptr;
+        if (SUCCEEDED(input->GetCurrentReading(kind, nullptr, &reading)) && reading != nullptr) {
+            if (register_gi_reading(reading)) {
+                ++registered;
+            }
+            reading->Release();
         }
     }
-    if (!mouse_ok) {
-        log("输入: 挂钩 GameInput GetMouseState 失败（MinHook %d）", static_cast<int>(mouse_status));
+    // IGameInput 自己的 vtable：IUnknown(3) + GetCurrentTimestamp(3) → GetCurrentReading 第 4 槽。
+    void** input_vtable = *reinterpret_cast<void***>(input);
+    if (input_vtable != nullptr) {
+        patch_vtable_slot(&input_vtable[4], reinterpret_cast<void*>(&detour_gi_current_reading),
+                          reinterpret_cast<void**>(&g_real_gi_current_reading));
+    }
+    input->Release();
+    if (registered == 0) {
+        log("输入: 拿不到任何 GameInput 读数，鼠标屏蔽未装（游戏可能还没初始化输入）");
         return false;
     }
     g_gi_hooked.store(true, std::memory_order_release);
-    log("输入: 已挂钩 GameInput GetMouseState —— 高级控制打开时鼠标左右键不触发游戏动作");
+    log("输入: 已接管 GameInput 读数（%d 个 vtable）—— 高级控制打开时鼠标左右键不触发游戏动作",
+        registered);
+    return true;
+}
+
+// DirectInput8Create 计数：只用来确认鼠标是不是走 dinput8（dinput8.dll 在游戏里加载了）。
+using DirectInput8CreateFn = HRESULT(WINAPI*)(HINSTANCE, DWORD, const IID&, void**, IUnknown*);
+DirectInput8CreateFn g_real_dinput8_create = nullptr;
+
+HRESULT WINAPI detour_dinput8_create(HINSTANCE instance, DWORD version, const IID& iid,
+                                     void** out, IUnknown* outer) {
+    g_dinput8_calls.fetch_add(1, std::memory_order_relaxed);
+    std::call_once(g_dinput_log_once, []() {
+        log("输入: 游戏调用了 DirectInput8Create（鼠标/手柄可能走 dinput8）");
+    });
+    if (g_real_dinput8_create == nullptr) {
+        return E_FAIL;
+    }
+    return g_real_dinput8_create(instance, version, iid, out, outer);
+}
+
+bool install_dinput_probe() {
+    HMODULE module = GetModuleHandleW(L"dinput8.dll");
+    if (module == nullptr) {
+        return false;
+    }
+    auto create = reinterpret_cast<DirectInput8CreateFn>(GetProcAddress(module, "DirectInput8Create"));
+    if (create == nullptr || !ensure_minhook()) {
+        return false;
+    }
+    if (g_real_dinput8_create != nullptr) {
+        return true;
+    }
+    if (MH_CreateHook(reinterpret_cast<void*>(create),
+                      reinterpret_cast<void*>(&detour_dinput8_create),
+                      reinterpret_cast<void**>(&g_real_dinput8_create)) != MH_OK) {
+        g_real_dinput8_create = nullptr;
+        return false;
+    }
+    MH_EnableHook(reinterpret_cast<void*>(create));
+    log("输入: 已挂 DirectInput8Create 计数器");
     return true;
 }
 
@@ -6121,10 +6268,49 @@ std::string input_module_list() {
     return cached;
 }
 
+std::atomic<unsigned long long> g_diag_last_hash{0};
+std::atomic<double> g_diag_last_write{0.0};
+
 void write_keymap_diag(const char* reason) {
     const std::wstring path = plugin_path(L"advance_control-keymap.txt");
     if (path.empty()) {
         return;
+    }
+    // 有变化才写：把状态表、合成出的手柄、按键按下状态和各类计数的“有没有动过”
+    // 压成一个哈希，和上次写过的一样就直接返回。事件型写入（block/load/state）
+    // 不受限，保证关键节点一定留一条。
+    const bool event = std::strcmp(reason, "tick") != 0;
+    {
+        unsigned long long hash = 1469598103934665603ull;
+        auto mix = [&hash](unsigned long long value) {
+            hash ^= value;
+            hash *= 1099511628211ull;
+        };
+        mix(blocking() ? 1ull : 0ull);
+        mix(ac_keymap::loaded() ? 1ull : 0ull);
+        for (const char c : ac_keymap::describe()) {
+            mix(static_cast<unsigned char>(c));
+        }
+        auto moved = [&mix](unsigned long long value) { mix(value != 0 ? 1ull : 0ull); };
+        moved(g_xinput_block_calls.load(std::memory_order_relaxed));
+        moved(g_keymap_applied.load(std::memory_order_relaxed));
+        moved(g_gi_read_mouse.load(std::memory_order_relaxed));
+        moved(g_gi_read_gamepad.load(std::memory_order_relaxed));
+        moved(g_gi_read_keyboard.load(std::memory_order_relaxed));
+        moved(g_gi_mouse_calls.load(std::memory_order_relaxed));
+        moved(g_gi_mouse_zeroed.load(std::memory_order_relaxed));
+        moved(g_gi_raw_calls.load(std::memory_order_relaxed));
+        moved(g_dinput8_calls.load(std::memory_order_relaxed));
+        if (!event) {
+            if (hash == g_diag_last_hash.load(std::memory_order_relaxed)) {
+                return;
+            }
+            if (g_rt.clock - g_diag_last_write.load(std::memory_order_relaxed) < 1.0) {
+                return;
+            }
+        }
+        g_diag_last_hash.store(hash, std::memory_order_relaxed);
+        g_diag_last_write.store(g_rt.clock, std::memory_order_relaxed);
     }
     // 文件超过 1 MB 就清空重来，避免长时间游玩把磁盘写满。
     WIN32_FILE_ATTRIBUTE_DATA info{};
@@ -6135,9 +6321,41 @@ void write_keymap_diag(const char* reason) {
             std::fclose(truncate);
         }
     }
+    // 新文件（或旧版本留下的无 BOM 文件）先清空，后面会补 UTF-8 BOM + 表头：
+    // 没有 BOM 时记事本按 ANSI 解码中文，看起来就是一团乱码。
+    bool need_header = false;
+    WIN32_FILE_ATTRIBUTE_DATA info2{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info2) == 0 ||
+        (info2.nFileSizeHigh == 0 && info2.nFileSizeLow == 0)) {
+        need_header = true;
+    } else {
+        std::FILE* probe = nullptr;
+        if (_wfopen_s(&probe, path.c_str(), L"rb") == 0 && probe != nullptr) {
+            unsigned char head[3] = {};
+            const std::size_t got = std::fread(head, 1, sizeof(head), probe);
+            std::fclose(probe);
+            need_header = got < sizeof(head) || head[0] != 0xEF || head[1] != 0xBB ||
+                          head[2] != 0xBF;
+        }
+        if (need_header) {
+            std::FILE* truncate = nullptr;
+            if (_wfopen_s(&truncate, path.c_str(), L"wb") == 0 && truncate != nullptr) {
+                std::fclose(truncate);
+            }
+        }
+    }
     std::FILE* file = nullptr;
     if (_wfopen_s(&file, path.c_str(), L"ab") != 0 || file == nullptr) {
         return;
+    }
+    if (need_header) {
+        std::fputs("\xEF\xBB\xBF", file);
+        std::fputs("# advance_control 0.13.3 按键映射诊断（UTF-8，记事本可直接打开）\n"
+                   "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
+                   "# gameinput: read_m=游戏读鼠标次数 mouse=真正读鼠标状态次数 zeroed=被清掉按键的帧数\n"
+                   "#            若 read_m 不涨说明游戏根本没请求鼠标读数，要另找输入路径\n"
+                   "# 最新的一块在最下面；文件超过 1 MB 会自动清空重写\n",
+                   file);
     }
     SYSTEMTIME now{};
     GetLocalTime(&now);
@@ -6189,12 +6407,22 @@ void write_keymap_diag(const char* reason) {
                  static_cast<double>(ac_keymap::aim_sensitivity_x()),
                  static_cast<double>(ac_keymap::aim_sensitivity_y()),
                  ac_keymap::mouse_invert_y() ? 1 : 0);
-    // GameInput 鼠标：hooked=1 说明 GetMouseState 已接管；mouse 是游戏每帧读鼠标的次数，
-    // key 是 GameInput 键盘读数的次数（鼠标键有时混在键盘读数里）。
-    std::fprintf(file, "  gameinput: hooked=%d mouse=%llu key=%llu block=%d\n",
+    // GameInput 鼠标：hooked=1 说明读数已接管；read_m 是游戏请求“鼠标读数”的次数，
+    // mouse 是真正调 GetMouseState 的次数，zeroed 是被清掉按键的帧数；raw 是游戏自己
+    // 解析 HID 报文的次数（不为 0 说明它绕过 GetMouseState）。dinput 是 DInput8Create 次数。
+    std::fprintf(file,
+                 "  gameinput: hooked=%d read_m=%llu read_p=%llu read_k=%llu mouse=%llu "
+                 "zeroed=%llu key=%llu trimmed=%llu raw=%llu dinput=%llu block=%d\n",
                  g_gi_hooked.load(std::memory_order_relaxed) ? 1 : 0,
+                 g_gi_read_mouse.load(std::memory_order_relaxed),
+                 g_gi_read_gamepad.load(std::memory_order_relaxed),
+                 g_gi_read_keyboard.load(std::memory_order_relaxed),
                  g_gi_mouse_calls.load(std::memory_order_relaxed),
+                 g_gi_mouse_zeroed.load(std::memory_order_relaxed),
                  g_gi_key_calls.load(std::memory_order_relaxed),
+                 g_gi_key_trimmed.load(std::memory_order_relaxed),
+                 g_gi_raw_calls.load(std::memory_order_relaxed),
+                 g_dinput8_calls.load(std::memory_order_relaxed),
                  g_rt.block.load(std::memory_order_relaxed) ? 1 : 0);
     const std::string body = ac_keymap::describe();
     std::fprintf(file, "%s\n", body.c_str());
@@ -6277,6 +6505,7 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
     if (!g_gi_hooked.load(std::memory_order_acquire) && g_rt.clock >= g_rt.next_gi_retry) {
         g_rt.next_gi_retry = g_rt.clock + 3.0;
         install_gameinput_hook();
+        install_dinput_probe();
     }
     const std::string keymap_log = ac_keymap::take_log();
     if (!keymap_log.empty()) {
@@ -6437,7 +6666,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.13.2", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.13.3", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
@@ -6465,6 +6694,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     install_hooks();
     // 游戏的鼠标读数走 GameInput（XInput/raw input 都拦不到左右键），尽早接管。
     install_gameinput_hook();
+    install_dinput_probe();
     load_keymap_file();
     // 【图标替换测试】：改写器先自检（纯内存，不需要游戏），失败就永远不启用。
     ensure_test_image();

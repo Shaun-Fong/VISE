@@ -441,7 +441,7 @@ bool parse_text(const std::string& text, Layout& layout, size_t& count, std::str
                 if (key_name == "RIGHTSTICK" || key_name == "RS") {
                     layout.mouse.right_stick = (right != "0");
                 } else if (key_name == "SENSITIVITY" || key_name == "SENS") {
-                    layout.mouse.sensitivity = (number >= 5 && number <= 1000) ? number : 100;
+                    layout.mouse.sensitivity = (number >= 1) ? number : 100;
                 } else if (key_name == "INVERTY") {
                     layout.mouse.invert_y = (right != "0");
                 } else if (key_name == "NATIVE" || key_name == "NATIVE AIM" || key_name == "NATIVEAIM") {
@@ -449,7 +449,7 @@ bool parse_text(const std::string& text, Layout& layout, size_t& count, std::str
                 } else if (key_name == "AIMSENSITIVITY" || key_name == "AIMSENS") {
                     const double value = std::atof(right.c_str());
                     const float parsed =
-                        (value >= 0.00005 && value <= 0.05) ? static_cast<float>(value) : 0.0015f;
+                        (value >= 0.0001) ? static_cast<float>(value) : 0.0015f;
                     layout.mouse.aim_sensitivity_x = parsed;
                     layout.mouse.aim_sensitivity_y = parsed;
                 } else if (key_name == "AIMSENSITIVITYX" || key_name == "AIMSENSX" ||
@@ -457,13 +457,13 @@ bool parse_text(const std::string& text, Layout& layout, size_t& count, std::str
                            key_name == "AIMSENSITIVITYH") {
                     const double value = std::atof(right.c_str());
                     layout.mouse.aim_sensitivity_x =
-                        (value >= 0.00005 && value <= 0.05) ? static_cast<float>(value) : 0.0015f;
+                        (value >= 0.0001) ? static_cast<float>(value) : 0.0015f;
                 } else if (key_name == "AIMSENSITIVITYY" || key_name == "AIMSENSY" ||
                            key_name == "AIMSENSITIVITY V" || key_name == "AIMSENSV" ||
                            key_name == "AIMSENSITIVITYV") {
                     const double value = std::atof(right.c_str());
                     layout.mouse.aim_sensitivity_y =
-                        (value >= 0.00005 && value <= 0.05) ? static_cast<float>(value) : 0.0015f;
+                        (value >= 0.0001) ? static_cast<float>(value) : 0.0015f;
                 } else {
                     warnings += "第 " + std::to_string(line_number) + " 行：未知鼠标选项 " + left + "；";
                     ok = false;
