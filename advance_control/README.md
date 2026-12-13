@@ -1,0 +1,255 @@
+# advance_control.asi — 高级控制
+
+游戏版本：**1.0.2.1**（GTA VI 的 x64 Windows 构建）。本目录（仓库根目录的 `advance_control/`）是插件的全部自有源码：
+
+| 文件 | 说明 |
+|---|---|
+| `advance_control.cpp` | 插件源码（C++20，VISE 原生插件入口，单文件） |
+| `advance_abc.hpp` | AS3 `DoABC` 生成器（`getDefinition` 能查到的空类；与启动器 vodka 的 `abc.rs` 逐字节对齐） |
+| `advance_control-test-icon.png` | 64×64 测试图（橙蓝棋盘格）。复制到 `.asi` 同目录可作为【图标替换测试】的图片素材 |
+| `README.md` | 本文件 |
+
+共享依赖仍在 `custom-plugins/` 下：`../custom-plugins/player_state.hpp`（玩家状态）、`../custom-plugins/third_party/minhook/`（x64 API 钩子，BSD-2-Clause）、`../sdk/include`（VISE 插件 ABI）。构建脚本仍是 `custom-plugins/CMakeLists.txt` 里的 `advance_control_asi` 目标，只是源文件路径指向本目录。
+
+构建产物固定写到 `custom-plugins/advance_control.asi`（`*.asi` 被 git 忽略）。
+
+---
+
+## 1. 功能
+
+菜单在 **F4 → 扩展与自定义菜单 → 高级控制**，共 8 项：
+
+| 菜单项 | ini 键 | 默认 | 作用 |
+|---|---|---|---|
+| 开启高级控制 | `enabled` | 关 | 屏蔽非白名单调用方的键盘 / 鼠标 / 手柄读取 |
+| 屏蔽启动器按键图标 | `icon_block` | 关 | 不把图标影片请求交给启动器，改调游戏原构建函数 |
+| 图标替换测试（全换成测试图片） | `icon_test` | 关 | 把按键提示图标换成测试图片；**必须配合图标屏蔽** |
+| 关闭步行摄像机自动回正 | `camera_walk_disable` | 开 | 见下 |
+| 关闭地面载具摄像机自动回正 | `camera_ground_disable` | 开 | 见下 |
+| 关闭飞机摄像机自动回正 | `camera_air_disable` | 开 | 见下 |
+| 关闭船/潜艇摄像机自动回正 | `camera_boat_disable` | 开 | 见下 |
+| 状态：…（只读） | — | — | 每 0.5 秒刷新玩家状态 |
+
+紧急关闭：**Ctrl+Alt+Shift+F12**。开关状态写回 `.asi` 同目录的 `advance_control.ini`。
+
+### 开关矩阵（图标部分）
+
+| `icon_block` | `icon_test` | 新加载的图标影片（含设置页） | 已加载界面里**新建**的提示 |
+|---|---|---|---|
+| 0 | 0 | 启动器影片（原样追加两套类，视觉=启动器美术） | 启动器美术（不重定向） |
+| 1 | 0 | 游戏原版构建函数 → 游戏原版影片 | `getDefinition` → `vise_orig.*`（游戏原版美术） |
+| 1 | 1 | 启动器影片的**原地替换变体**（原字符定义换成测试图） | `getDefinition` → `vise_test.*`（测试图） |
+
+注意：
+
+- 已经**画在屏幕上**的提示不会自己重画，要等界面重新加载图标影片（例如退出设置再进）。
+- `icon_test=1` 但 `icon_block=0`：启动时强制关测试并写日志；菜单里点测试也会被拒绝。
+- 关掉 `icon_block` 时测试自动关（它依赖屏蔽才有意义）。
+
+---
+
+## 2. 工作原理
+
+### 2.1 输入屏蔽
+
+挂钩 `user32` 的 `GetAsyncKeyState` / `GetKeyState` / `GetKeyboardState` / `GetRawInputData` / `GetRawInputBuffer`，以及 `xinput1_4.dll` 的 `XInputGetState` / 序号 100（`XInputGetStateEx`）/ `XInputGetKeystroke`（`xinput9_1_0.dll` 加载了也挂）。
+
+按**调用方模块**放行：`_ReturnAddress()` + `GetModuleHandleExW(FROM_ADDRESS)`，白名单是 `vise-menu.asi`、`vise_core.dll`、`advance_control.asi`，所以菜单、热键、日志不受影响。
+
+手柄被屏蔽时返回“已连接但全中立”（`ERROR_SUCCESS` + 全 0 状态、包序号递增）——启动器靠包序号判断“有没有新状态”，直接返回断开反而会被忽略。
+
+### 2.2 相机自动回正
+
+在 `0x00B69900`（`auto_centre_update`）返回后，把朝向 / 俯仰按回调用前的值、输出向量写成 `{heading, pitch, 0, 0}`，并复位四个回正弹簧（每个 0x1C 字节：`+0x00` 当前值、`+0x04` 速度、`+0x10` 目标值、`+0x18` 比例）。只清速度不够：载具跟随相机每帧按“目标值”重新积分，必须把目标也写成当前角度。
+
+上下文（步行 / 地面 / 飞机 / 船）由 tick 线程每 0.25 秒从 ECS 读一次：`LOCAL_PLAYER` → `CPed*` → `+0x9C` 实体句柄 → 0x47 号组件 `flags & 0x20` / `+0x898` 载具指针（兜底 0x46 号组件），再读 `CVehicle+0x20 → CVehicleModelInfo*` 的 `+0x1DC` 模型类型位掩码：`0x62` 飞机/直升机、`0x0E00` 船/潜艇、其余地面载具。detour 只读原子变量（调用点持相机自旋锁，不能调原生）。
+
+坑：`+0xE8` 是“输出向量”的**指针**（入口 `mov rax,[rsi+0xE8]; vmovaps [rax],xmm0`），回写必须写指针目标；`+0xF0` 才是内联的 4 个 float 副本。把 `+0xE8` 当内联数组写会把指针覆盖成 float 位模式，下一帧直接 `0xC0000005`。
+
+### 2.3 图标屏蔽（指针槽）
+
+启动器（vodka / larp / Victory 的 Scaleform 路线）在游戏镜像里把“影片地址构建函数”的指针槽（`0x0062F3388`）换成自己的 detour；游戏加载按键提示影片（`platform_xbsx.input_icons.*`）时启动器把影片换成自己重画的键帽 / PS 图标。
+
+插件在入口接管同一个槽：
+
+- 屏蔽开 → 直接调用镜像里的原构建函数（`+0x001A30040`，12 字节 prologue `41 57 41 56 56 57 53 48 83 EC 40 48`）；
+- 屏蔽关 → 继续调用接管前的那个函数，启动器功能照旧。
+
+**不能**“链到启动器再改答案”：启动器的 `getDefinition` 钩子会在它的 serve 里把图标类的 `EXPORTED` 位置位，之后即使把地址换成原影片，图标类仍会被重定向到只存在于它副本里的 `platform_live.*` 类，图标反而全丢。
+
+启动器后装钩子覆盖指针槽时，插件每秒检查一次并重新接管；卸载时把槽恢复成接管前的值。找不到 1.0.2.1 或 prologue 不匹配会跳过接管并在 `vise.log` 说明。
+
+### 2.4 图标替换测试（影片改写 + 类重定向）
+
+核心是两步：**改写图标影片**，以及**在 `getDefinition` 上按开关改名**。
+
+#### 影片来源
+
+`detour_movie_address` 处理 `kind`：
+
+- `kind 0` = 存储刚把影片读进内存（答案形如 `memory:$<地址,16 位 hex>,<长度>,<尾串>`），此时影片本体可读；
+- `kind 3` = 按名字加载（`platform_xbsx.input_icons...`），答案地址指向的不一定是原始 GFX 字节（常常是 `RBF0` 或 zlib 缓冲）。
+
+分派规则：
+
+- 屏蔽开 + 测试关：整体 bypass 到游戏原版构建函数，答案原样透传（不 parse、不改写）；
+- 其它情况：走启动器（或原函数），然后在答案上做改写。
+
+`kind 0` 一律处理：先尝试截获**游戏原版**图标影片（见 2.5），再校验 GFX 头、缓存原始字节、构建变体，但**答案原样交回**（换长度会让存储越界，实测图标变白）。
+
+#### 影片改写
+
+`gfx_augment_icon_movie` 在 GFX/SWF 里：
+
+1. 定位第一个 `DefineShape3` / `DefineSprite`，把新增字符定义插在它前面（必须在 `FileAttributes` / `Metadata` / 背景色之后——插到最前会把必须是第一个 tag 的 `FileAttributes` 挤掉，整片失效）；
+2. 为每个 `platform_xbsx.input_icons.Main_Button_<N>` 追加两套类：`vise_test.*`（测试图）与 `vise_orig.*`（原版美术副本），各 38 个；
+3. 追加一张 `SymbolClass`（tag 76）和一张 `ExportAssets`（tag 56），各 76 项（测试类 38 + 原版类 38），再追加一段 `DoABC`（`advance_abc.hpp` 生成空类，继承影片自带的 `mx.core.SpriteAsset`），否则 `getDefinition` 查不到 AS3 类；
+4. 变体两种：**纯追加**（原字符定义不动，视觉仍是原版）与**原地替换**（把原图标 sprite 的定义换成我们的），按“源地址 + 长度 + 是否原地替换”缓存。
+
+图标美术的编码（这版 Scaleform 实测能画的形态）：
+
+- 每个图标 = **一张** `DefineShape3`（每种颜色一个填充样式，每个矩形一条轮廓）+ **只含一个子对象**的 `DefineSprite`（`PlaceObject2` 摆进去，body 约 15 字节，带放置矩阵时 22 字节）；
+- 记录字段顺序必须 `flags(0b00011) → moveto(NumBits + x,y) → 填充索引(fill_bits 位，1 起) → 四条边`；顺序反了整条形状画不出来；
+- 测试图按 16×16 网格采样，每通道量化到 5 位，同色矩形贪心合并；
+- 多子对象精灵、每格一张形状都画不出来（实测图标位置全空）；`DefineBitsLossless2`（tag 36）+ `0x41` 位图填充会让游戏崩溃——都不用了；
+- 所有图标统一尺寸：取整部影片里图标格子的最大边长（`icon_test_cell` 可强制），图片等比放进格子、居中；
+- 原版副本：精灵连放置矩阵一起复制、子形状也克隆、只改角色 id（`gfx_make_sprite_like` / `clone_original`）。
+
+#### 类重定向
+
+挂钩 `ApplicationDomain.getDefinition`（`0x0058F2B90`，prologue `56 57 53 48 83 EC 60`）。命中 `platform_xbsx.input_icons.Main_Button_*` 且 `icon_block` 打开时，改查：
+
+- 测试开 → `vise_test.input_icons.Main_Button_<N>`；
+- 测试关 → `vise_orig.input_icons.Main_Button_<N>`。
+
+命中判断：结果的 `Value` 布局（kind 在首 dword 低 5 位、`0xC` 表示对象、对象指针在 `+0x10`）非 0。查不到就退回原名。
+
+屏蔽关着时**完全不重定向**——两个开关都关必须保持启动器美术（0.11.6 修的：0.11.4/0.11.5 无条件重定向到 `vise_orig`，导致“都关着也显示原版”）。
+
+入口已经是 5 字节 `E9 rel32`（启动器 inline 钩子）时接力：解析目标、在入口附近分配中转页写 `mov rax, detour; jmp rax`，卸载时还原这 5 字节并释放中转页。
+
+### 2.5 原版美术的截获
+
+启动器接管后画面上用的是启动器美术，想还原游戏原版只能靠游戏自己加载的那份影片。插件在 `kind 0` 的答案上做一次尝试：
+
+- 尾串不含 `darner`（那是启动器自己的副本），长度 4 KB–512 KB，能按 GFX 解析且至少有一个图标类；
+- 存成 `.asi` 同目录的 `advance_control-original-icons.gfx`（已存在就不覆盖；启动时读回来，失败打日志）；
+- 建 `vise_orig.*` 时先在它里面按类名找定义克隆，找不到（或没有文件）才退回从当前影片克隆该图标自己的定义。
+
+所以第一次以 `icon_block=1` 启动后，`plugins/` 目录里会出现这个文件；之后重定向能用上真正的 Xbox 图标美术。
+
+---
+
+## 3. `advance_control.ini`
+
+```ini
+enabled=1              ; 输入屏蔽
+debug=0                ; 详细日志 + trace
+icon_block=0           ; 屏蔽启动器按键图标
+icon_test=0            ; 图标替换测试（需要 icon_block=1）
+icon_test_inplace=0    ; 强制所有加载都用原地替换变体
+icon_test_keep_original=0 ; 只重定向、绝不动原字符定义
+icon_test_image=3      ; 测试图呈现方式，见下
+icon_test_cell=0       ; 0=自动取整片最大格子；>0 强制格子边长（twips）
+camera_walk_disable=1
+camera_ground_disable=1
+camera_air_disable=1
+camera_boat_disable=1
+```
+
+`icon_test_image`：
+
+| 值 | 含义 |
+|---|---|
+| `3`（默认） | 色块拼图：把图缩成 16×16 色块、用纯色矩形画 |
+| `4` | 整格一个洋红色块（诊断：验证“一张形状 + 一个子对象”） |
+| `5` | 四象限四色（诊断：验证多颜色填充） |
+| `1` | 旧档：只加 `DefineBitsLossless2` 标签，形状仍画字母（对照用） |
+| `0` | 旧档：完全不碰位图，纯字母 TEST |
+| `2` | 已退役：位图填充（`DefineBitsLossless2` + `0x41` 填充）会崩，ini 里读到 2 一律按 3 处理 |
+
+图片：`.asi` 同目录的 `advance_control-test-icon.png`（也支持 `.jpg` / `.bmp`），最长边超过 256 会等比缩小；没有就用内置 64×64 四色图案（四色方块 + 白边 + 中心黑点）。换图后重启游戏生效。
+
+---
+
+## 4. 日志与 trace
+
+`vise.log` 里主要标记：
+
+- 接管：`图标: 检测到启动器图标钩子 …已接管指针槽` / `图标: 指针槽原值是游戏镜像内的原函数`；
+- 请求：`图标: 图标影片请求示例 kind=… name=…`，每窗口汇总 `图标: 本窗口影片请求 图标=N 其它=M（屏蔽=…，直通原版图标=K）`；
+- 测试：`图标测试: 改写器自检通过（…）`、`图标测试: ini 里 icon_test=1 但 icon_block=0，已按关闭处理`、`图标测试: 影片答案指向的不是 GFX 影片…已跳过`；
+- 美术：`aug:art captured/saved/using …`。
+
+`advance_control-trace.txt`（`debug=1` 或测试开关打开时写）里的关键序列：
+
+```
+req kind=3 named=1 name=platform_xbsx.input_icons
+serve:enter / serve:icon_enter / serve:answer_ok / serve:parsed addr=… len=…
+serve:augment_ok 8687 -> 9890 inplace
+aug:icons 38
+aug:quads 29 / aug:sprite 703 children=1 body=15 like=1
+aug:rebuilt 84336 swaps=38 replaced_bytes=…
+aug:art captured 28148 icons=38 via kind0
+```
+
+`getdef[n] alt-hit` 表示重定向命中（对象在 `+0x10` 非 0），`getdef[n] alt` 全 0 表示该类不在当前 VM 的影片里；`getdef[n] orig` 表示没有重定向、用原名解析。
+
+---
+
+## 5. 构建与测试
+
+```powershell
+# 构建（cmake 不在 PATH 时用 VS 自带的）
+cmake --build build-zhc\custom-plugins --config Release --target advance_control_asi
+
+# 产物
+custom-plugins\advance_control.asi
+```
+
+```powershell
+# 离线宿主：加载 / 装钩子 / 卸载
+.\build-zhc\hosts\offline-demo\Release\vise-sdk-host.exe (Resolve-Path custom-plugins\advance_control.asi).Path
+
+# 合成测试（模块模式：输入屏蔽、相机、菜单注册）
+.\build-zhc\ac-e2e\camtest.exe custom-plugins\advance_control.asi build-zhc\ac-e2e\fake\vise-menu.asi
+
+# 映射镜像 + 接力 + 真实影片改写
+.\build-zhc\ac-e2e\camtest.exe custom-plugins\advance_control.asi build-zhc\ac-e2e\fake\vise-menu.asi `
+    --mapped --chain --movie (Resolve-Path custom-plugins\advance_control-input_icons_raw.gfx).Path
+
+# 菜单注册探针
+.\build-zhc\ac-e2e\ac_probe.exe custom-plugins\advance_control.asi build-zhc\ac-e2e\fake\vise-menu.asi
+```
+
+测试前设 `$env:AV_SHOW='0'`、`$env:LEGACY_WORKING_MODE='1'`；camtest 两种模式之间要删掉工作目录里的 `advance_control.ini`（模块模式会留下 `camera_walk_disable=0`，导致电影模式的默认值断言失败）。
+
+`--movie` 段覆盖的六步：屏蔽关→交追加变体；屏蔽关点测试被拒；屏蔽开+测试关→走假原版构建函数；屏蔽+测试→kind 0 只缓存、kind 3 交 `memory:$…,<新长度>,0:darner:…`；关测试→回原版构建函数；关屏蔽→回追加变体。
+
+---
+
+## 6. 已知边界
+
+- 只对 `1.0.2.1` 的 `0x0062F3388` / `0x001A30040` / `0x0058F2B90` / `0x00B69900` 有效；版本不匹配时跳过并写日志。
+- 图标屏蔽只针对“抢同一个指针槽”的启动器；直接改流式资源字节（如 Victory 的 dstorage 重画）的启动器无法还原。
+- 只改写名字里带 `input_icons` 的影片、只重定向 `platform_xbsx.input_icons.Main_Button_*` 类，其它原样返回。
+- 已经画在屏幕上的提示不会自己重画；动态切换靠 `getDefinition` 只影响之后新建的提示。
+- `kind 3` 答案不是 GFX（`RBF0` / zlib）时跳过并透传，不会崩。
+- 游戏原版图标影片约 28 KB、启动器交回的那份约 90 KB 级；`advance_control-original-icons.gfx` 只收 4 KB–512 KB 的影片。历史 dump 里那份 3 MB 的影片是被旧版原地替换反复追加后的产物，不要拿它当原版依据。
+- 测试图的颜色是 5 位量化的近似值；真要做动态图片需要另走“按图标重绘”的路线。
+
+---
+
+## 7. 版本历史（图标部分）
+
+| 版本 | 变更 |
+|---|---|
+| 0.7.x | 名字里带 TEST 的字母形状，验证改写管线可用 |
+| 0.10.x | 位图填充（tag 36）实测崩溃；多填充单形状画不出；最终定型“16×16 色块 + 每图标一张多填充形状 + 单子对象精灵” |
+| 0.10.11 | 修掉 `serve_cached_movie` 的悬空指针（局部 vector 在赋值后析构，游戏稍后读已释放内存 → 闪退） |
+| 0.11.1 | 影片里同时追加 `vise_test.*` 与 `vise_orig.*` 两套类，按开关重定向 |
+| 0.11.2 | 原版形状 body 自带旧角色 id，追加前改写 id（否则精灵指向不存在的角色 → 图标空白） |
+| 0.11.3 | 发现内嵌的原版美术来自被旧版改写的脏 dump（整片绿 TEST），改成“从当前影片克隆每个图标自己的定义” |
+| 0.11.4 | 无条件重定向（为修“关测试后旧界面回不来”），副作用：两个开关都关也显示原版 |
+| 0.11.5 | 截获游戏原版图标影片 `advance_control-original-icons.gfx`，`vise_orig` 用它做美术来源 |
+| 0.11.6 | 重定向只在 `icon_block` 打开时执行；`kind 0` 始终缓存；屏蔽开+测试关 bypass 回游戏原版构建函数。**当前行为见第 1 节矩阵** |

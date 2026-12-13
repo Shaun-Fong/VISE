@@ -1,0 +1,351 @@
+// player_state.hpp — 玩家状态底层支持库（header-only，C++20）
+//
+// 目标：把所有“角色当前在干什么”的判定收在一处，供其他 .asi 插件 / 工具复用。
+// 只读，不写游戏内存：全部通过 host API 调 1.0.2.1 的已逆向原生。
+//
+// 用法（在 tick 线程里，每秒 2 次即可）：
+//
+//   #include "player_state.hpp"
+//   vise_ps::Reader reader(host);          // host = vise_host_api_v1*
+//   vise_ps::PlayerState st;
+//   if (reader.poll(st)) {
+//       log("%s", st.describe().c_str());
+//   }
+//
+// 约定：
+//   * 所有原生必须在脚本 tick 线程调用，不能在菜单/HUD 渲染回调里调用。
+//   * poll() 失败时 state.valid = false，last_error() 给出原因（中文）。
+//   * 标志位是稳定的位掩码，新增状态只加位，不改旧位的含义。
+//   * 原生返回 0（还没生成玩家 / 加载中）时 valid = false，但不算错误。
+
+#pragma once
+
+#include <vise.hpp>
+
+#include <cstdint>
+#include <cstdio>
+#include <string>
+
+namespace vise_ps {
+
+// 载具大类。None = 不在载具里；Unknown = 在载具里但类号不认识。
+enum class VehicleKind : std::uint8_t {
+    None = 0,
+    Ground = 1,
+    Aircraft = 2,
+    Boat = 3,
+    Unknown = 4,
+};
+
+const char* vehicle_kind_name(VehicleKind kind) noexcept;
+
+// 玩家状态位。位值固定，方便外部持久化 / 跨插件传递。
+enum PFlag : std::uint32_t {
+    kOnFoot = 1u << 0,             // 步行（不在任何载具里）
+    kInVehicle = 1u << 1,          // 在载具里
+    kSprint = 1u << 2,             // 冲刺
+    kJump = 1u << 3,               // 跳跃中
+    kFall = 1u << 4,               // 下落中
+    kClimb = 1u << 5,              // 攀爬中
+    kSwim = 1u << 6,               // 游泳
+    kDive = 1u << 7,               // 跳水 / 下潜动作
+    kUnderwater = 1u << 8,         // 在水下
+    kParachute = 1u << 9,          // 跳伞自由落体
+    kRagdoll = 1u << 10,           // 布娃娃
+    kDead = 1u << 11,              // 死亡 / 濒死
+    kIncapacitated = 1u << 12,     // 倒地失能
+    kArmed = 1u << 13,             // 持枪
+    kAiming = 1u << 14,            // 瞄准（PED::_IS_PED_AIMING）
+    kTargeting = 1u << 15,         // 锁定目标
+    kCombat = 1u << 16,            // 战斗中
+    kMelee = 1u << 17,             // 近战
+    kActionMode = 1u << 18,        // 潜行 / 动作模式（IS_PED_USING_ACTION_MODE，1.0.2.1 返回值取反）
+    kEnteringCover = 1u << 19,     // 正在进入掩体
+    kAimingFromCover = 1u << 20,   // 在掩体里瞄准
+    kCarrying = 1u << 21,          // 手里搬着东西
+    kJumpingOutOfVehicle = 1u << 22, // 跳车
+    kSittingInVehicle = 1u << 23,  // 坐在载具座位上
+};
+
+constexpr std::uint32_t kFlagCount = 24u;
+
+// GTA6 1.0.2.1 的实体参数是 16 字节（两个 qword），不是 32 位脚本句柄。
+// 原生实现里都是 `vmovups xmm0,[args]` 一次拷 16 字节再解析，所以必须原样传回两个 qword。
+struct Entity {
+    std::uint64_t lo = 0;
+    std::uint64_t hi = 0;
+
+    bool valid() const noexcept { return (lo | hi) != 0u; }
+    bool operator==(const Entity& other) const noexcept {
+        return lo == other.lo && hi == other.hi;
+    }
+};
+
+struct PlayerState {
+    bool valid = false;                 // 本轮读到玩家
+    Entity ped;                         // PLAYER_PED_ID（128 位实体 id）
+    Entity vehicle;                     // 当前使用的载具（invalid = 没有）
+    int vehicle_class = -1;             // GET_VEHICLE_CLASS 原始值
+    VehicleKind vehicle_kind = VehicleKind::None;
+    std::uint32_t flags = 0u;           // PFlag 位掩码
+    Entity interaction;                 // 当前可交互 / 拾取目标（invalid = 没有）
+
+    bool has(PFlag flag) const noexcept {
+        return (flags & static_cast<std::uint32_t>(flag)) != 0u;
+    }
+    bool on_foot() const noexcept { return has(kOnFoot); }
+    bool in_vehicle() const noexcept { return has(kInVehicle); }
+
+    // 中文一行描述，例如：
+    // "步行 | 冲刺 瞄准 | 交互=0x1234"
+    std::string describe() const;
+};
+
+// 读取器。一个实例持有一份 host 指针和一个错误串，可长期复用。
+class Reader {
+public:
+    Reader() noexcept = default;
+    explicit Reader(const vise_host_api_v1* host) noexcept : host_(host) {}
+
+    void bind(const vise_host_api_v1* host) noexcept { host_ = host; }
+    bool bound() const noexcept { return host_ != nullptr; }
+
+    // 读一次状态。成功返回 true；没读到玩家 / 原生不可用返回 false。
+    bool poll(PlayerState& out) noexcept;
+
+    // 最近一次失败原因（中文），没有失败时返回空串。
+    const char* last_error() const noexcept { return error_; }
+
+private:
+    const vise_host_api_v1* host_ = nullptr;
+    const char* error_ = "";
+
+    bool fail(const char* reason) noexcept {
+        error_ = reason;
+        return false;
+    }
+};
+
+const char* vehicle_kind_name(VehicleKind kind) noexcept {
+    switch (kind) {
+    case VehicleKind::None: return "无";
+    case VehicleKind::Ground: return "地面";
+    case VehicleKind::Aircraft: return "飞机";
+    case VehicleKind::Boat: return "船";
+    default: return "未知";
+    }
+}
+
+namespace detail {
+
+// 1.0.2.1 已逆向原生哈希（profiles/natives.1.0.2.1.json）。
+inline constexpr std::uint64_t kNPlayerPedId = 0x6471F11FF69D8A77ull;
+inline constexpr std::uint64_t kNGetVehiclePedIsUsing = 0xE5D157829F6B52FEull;
+inline constexpr std::uint64_t kNGetVehicleClass = 0xB9A1D69F41F0839Eull;
+inline constexpr std::uint64_t kNIsPedInAnyVehicle = 0xE2DA35F466854298ull;
+inline constexpr std::uint64_t kNIsPedSittingInAnyVehicle = 0x124601077D955A79ull;
+inline constexpr std::uint64_t kNIsPedSprinting = 0xD3F03E97A81BA832ull;
+inline constexpr std::uint64_t kNIsPedJumping = 0xFF5F4068312543A6ull;
+inline constexpr std::uint64_t kNIsPedFalling = 0x0E3B205C046D5EFDull;
+inline constexpr std::uint64_t kNIsPedClimbing = 0xB74019DCAC1734B0ull;
+inline constexpr std::uint64_t kNIsPedSwimming = 0xED6A4B3D621CD89Cull;
+inline constexpr std::uint64_t kNIsPedDiving = 0x901064EEAAD847DBull;
+inline constexpr std::uint64_t kNIsPedSwimmingUnderWater = 0xAC66D0CB3FDB7965ull;
+inline constexpr std::uint64_t kNIsPedInParachuteFreeFall = 0xF0E3EDFF82317425ull;
+inline constexpr std::uint64_t kNIsPedRagdoll = 0xA7E3A4AAB81B1688ull;
+inline constexpr std::uint64_t kNIsPedDeadOrDying = 0x7736AFC7CCE82124ull;
+inline constexpr std::uint64_t kNIsPedIncapacitated = 0x2BFDD4D201674F42ull;
+inline constexpr std::uint64_t kNIsPedArmed = 0xF5C1568E3496F097ull;
+inline constexpr std::uint64_t kNIsPedAiming = 0x4A3021953243129Dull;
+inline constexpr std::uint64_t kNIsPedTargettingAnything = 0x15E6BC7F1F299128ull;
+inline constexpr std::uint64_t kNIsPedInCombat = 0x9959D871B7A60E03ull;
+inline constexpr std::uint64_t kNIsPedInMeleeCombat = 0xE152AEA6B1DF64D3ull;
+inline constexpr std::uint64_t kNIsPedUsingActionMode = 0x2F7A08BAFF18CB97ull;
+inline constexpr std::uint64_t kNIsPedGoingIntoCover = 0xC81A652A609A243Aull;
+inline constexpr std::uint64_t kNIsPedAimingFromCover = 0x95CCFF1AC6674ED8ull;
+inline constexpr std::uint64_t kNIsPedJumpingOutOfVehicle = 0xDFBB49C9BCC22001ull;
+inline constexpr std::uint64_t kNGetIsCarryingSomething = 0xC422CF44DBFC497Full;
+inline constexpr std::uint64_t kNGetEntityPedIsInteractingWith = 0x060CE1CFB5EC3AE0ull;
+
+inline constexpr int kVehicleClassBoat = 14;
+inline constexpr int kVehicleClassHelicopter = 15;
+inline constexpr int kVehicleClassPlane = 16;
+
+} // namespace detail
+
+inline std::string PlayerState::describe() const {
+    if (!valid) {
+        return "状态: 无效（没读到玩家）";
+    }
+    std::string out = "状态: ";
+    out += vehicle.valid() ? "载具" : "步行";
+
+    static const struct {
+        PFlag flag;
+        const char* name;
+    } kNames[] = {
+        {kSprint, "冲刺"},       {kJump, "跳跃"},        {kFall, "下落"},
+        {kClimb, "攀爬"},        {kSwim, "游泳"},        {kDive, "下潜"},
+        {kUnderwater, "水下"},   {kParachute, "跳伞"},   {kRagdoll, "布娃娃"},
+        {kDead, "死亡"},         {kIncapacitated, "失能"}, {kArmed, "持枪"},
+        {kAiming, "瞄准"},       {kTargeting, "锁定"},   {kCombat, "战斗"},
+        {kMelee, "近战"},        {kActionMode, "潜行"},  {kEnteringCover, "进掩体"},
+        {kAimingFromCover, "掩体瞄准"}, {kCarrying, "搬运"}, {kJumpingOutOfVehicle, "跳车"},
+        {kSittingInVehicle, "坐姿"},
+    };
+
+    bool first = true;
+    for (const auto& entry : kNames) {
+        if (has(entry.flag)) {
+            out += first ? " | " : " ";
+            out += entry.name;
+            first = false;
+        }
+    }
+
+    if (vehicle.valid()) {
+        char buf[64]{};
+        std::snprintf(buf, sizeof(buf), " | 载具类=%d(%s)", vehicle_class,
+                      vehicle_kind_name(vehicle_kind));
+        out += buf;
+    }
+    if (interaction.valid()) {
+        char buf[48]{};
+        std::snprintf(buf, sizeof(buf), " | 交互=0x%016llX%016llX",
+                      static_cast<unsigned long long>(interaction.lo),
+                      static_cast<unsigned long long>(interaction.hi));
+        out += buf;
+    }
+    return out;
+}
+
+inline bool Reader::poll(PlayerState& out) noexcept {
+    out = PlayerState{};
+    if (host_ == nullptr) {
+        return fail("player_state: host 为空");
+    }
+    vise::Host api(host_);
+    if (!api.has_natives()) {
+        return fail("player_state: 原生不可用（不在游戏线程 / 核心未加载）");
+    }
+
+    vise::NativeCall call;
+    if (api.invoke_native(detail::kNPlayerPedId, call) != VISE_OK) {
+        return fail("player_state: PLAYER_PED_ID 调用失败");
+    }
+    out.ped.lo = call.return_u64(0);
+    out.ped.hi = call.return_u64(1);
+    if (!out.ped.valid()) {
+        return fail("player_state: 玩家还没生成");
+    }
+
+    out.valid = true;
+    error_ = "";
+
+    auto push_entity = [](vise::NativeCall& c, const Entity& e) {
+        c.push_u64(e.lo);
+        c.push_u64(e.hi);
+    };
+
+    // 实体参数固定占两个 qword，追加参数排在后面：1 = BOOL false，2 = i32 0。
+    auto bool_native = [&api, &push_entity, &out](std::uint64_t hash, int extra) -> int {
+        vise::NativeCall c;
+        push_entity(c, out.ped);
+        if (extra == 1) {
+            c.push_bool(false);
+        } else if (extra == 2) {
+            c.push_i32(0);
+        }
+        if (api.invoke_native(hash, c) != VISE_OK) {
+            return -1;
+        }
+        return c.return_bool(0) ? 1 : 0;
+    };
+
+    auto set = [&out, &bool_native](std::uint64_t hash, PFlag flag, int extra = 0) {
+        if (bool_native(hash, extra) == 1) {
+            out.flags |= static_cast<std::uint32_t>(flag);
+        }
+    };
+
+    // 1.0.2.1 的 IS_PED_USING_ACTION_MODE 返回值和实际潜行状态相反：
+    // 0x4BD1C70 -> 0x4BE6E30 -> 0x394FA0 最终是 `[state + 0x14] != 1` 的布尔值，
+    // 实机确认 state==1 才是在潜行（站着时原生返回 true，蹲伏潜行时返回 false）。
+    auto set_inverted = [&out, &bool_native](std::uint64_t hash, PFlag flag, int extra = 0) {
+        if (bool_native(hash, extra) == 0) {
+            out.flags |= static_cast<std::uint32_t>(flag);
+        }
+    };
+
+    set(detail::kNIsPedInAnyVehicle, kInVehicle, 1);
+    set(detail::kNIsPedSittingInAnyVehicle, kSittingInVehicle);
+    set(detail::kNIsPedSprinting, kSprint);
+    set(detail::kNIsPedJumping, kJump);
+    set(detail::kNIsPedFalling, kFall);
+    set(detail::kNIsPedClimbing, kClimb);
+    set(detail::kNIsPedSwimming, kSwim);
+    set(detail::kNIsPedDiving, kDive);
+    set(detail::kNIsPedSwimmingUnderWater, kUnderwater);
+    set(detail::kNIsPedInParachuteFreeFall, kParachute);
+    set(detail::kNIsPedRagdoll, kRagdoll);
+    set(detail::kNIsPedDeadOrDying, kDead, 1);
+    set(detail::kNIsPedIncapacitated, kIncapacitated);
+    set(detail::kNIsPedArmed, kArmed, 2);
+    set(detail::kNIsPedAiming, kAiming);
+    set(detail::kNIsPedTargettingAnything, kTargeting);
+    set(detail::kNIsPedInCombat, kCombat, 2);
+    set(detail::kNIsPedInMeleeCombat, kMelee);
+    set_inverted(detail::kNIsPedUsingActionMode, kActionMode);
+    set(detail::kNIsPedGoingIntoCover, kEnteringCover);
+    set(detail::kNIsPedAimingFromCover, kAimingFromCover);
+    set(detail::kNIsPedJumpingOutOfVehicle, kJumpingOutOfVehicle);
+
+    if (!out.has(kInVehicle)) {
+        out.flags |= static_cast<std::uint32_t>(kOnFoot);
+    }
+
+    // 载具实体与类号。
+    {
+        vise::NativeCall c;
+        push_entity(c, out.ped);
+        if (api.invoke_native(detail::kNGetVehiclePedIsUsing, c) == VISE_OK) {
+            out.vehicle.lo = c.return_u64(0);
+            out.vehicle.hi = c.return_u64(1);
+        }
+    }
+    if (out.vehicle.valid()) {
+        vise::NativeCall c;
+        push_entity(c, out.vehicle);
+        if (api.invoke_native(detail::kNGetVehicleClass, c) == VISE_OK) {
+            out.vehicle_class = c.return_i32(0);
+            if (out.vehicle_class == detail::kVehicleClassBoat) {
+                out.vehicle_kind = VehicleKind::Boat;
+            } else if (out.vehicle_class == detail::kVehicleClassHelicopter ||
+                       out.vehicle_class == detail::kVehicleClassPlane) {
+                out.vehicle_kind = VehicleKind::Aircraft;
+            } else if (out.vehicle_class >= 0) {
+                out.vehicle_kind = VehicleKind::Ground;
+            } else {
+                out.vehicle_kind = VehicleKind::Unknown;
+            }
+        }
+    } else {
+        out.vehicle_kind = VehicleKind::None;
+    }
+
+    // 搬运 / 交互目标。
+    if (bool_native(detail::kNGetIsCarryingSomething, 0) == 1) {
+        out.flags |= static_cast<std::uint32_t>(kCarrying);
+    }
+    {
+        vise::NativeCall c;
+        push_entity(c, out.ped);
+        if (api.invoke_native(detail::kNGetEntityPedIsInteractingWith, c) == VISE_OK) {
+            out.interaction.lo = c.return_u64(0);
+            out.interaction.hi = c.return_u64(1);
+        }
+    }
+    return true;
+}
+
+} // namespace vise_ps

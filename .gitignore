@@ -1,5 +1,6 @@
 # Build trees
 build/
+build-*/
 out/
 cmake-build-*/
 CMakeCache.txt
@@ -70,3 +71,6 @@ Thumbs.db
 # glyphs: never committed, wherever --out points.
 ui_kit_atlas_game.png
 ui_kit_font_game.luau
+
+# Icon-movie dumps written by advance_control for inspection
+custom-plugins/*.gfx

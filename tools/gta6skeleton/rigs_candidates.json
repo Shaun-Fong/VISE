@@ -1,0 +1,8383 @@
+{
+ "stamp": {
+  "name": "packs.rpf",
+  "size": 4798213264,
+  "window": 131072
+ },
+ "rigs": [
+  {
+   "offset": 1139745184,
+   "offset_hex": "0x43EF21A0",
+   "stored": 5031,
+   "resource": "char_bipedbounds_female_bb_core.#ft",
+   "inflated": 21968,
+   "names": 490,
+   "bones": 32,
+   "records_at": "0x47E0",
+   "page_at": "0x43EF5010",
+   "named": 31,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 30,
+    "BM_": 1,
+    "bone_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine5",
+    "BM_Head",
+    "SKEL_L_Clavicle"
+   ]
+  },
+  {
+   "offset": 1141391376,
+   "offset_hex": "0x44084010",
+   "stored": 8352,
+   "resource": "char_bipedbounds_female_gloves_regular.#ft",
+   "inflated": 34976,
+   "names": 466,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x44087010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1141403664,
+   "offset_hex": "0x44087010",
+   "stored": 8366,
+   "resource": "char_bipedbounds_female_gloves_regular_thick.#ft",
+   "inflated": 34992,
+   "names": 453,
+   "bones": 43,
+   "records_at": "0x1380",
+   "page_at": "0x4408C010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41,
+    "bone_": 2
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1141424144,
+   "offset_hex": "0x4408C010",
+   "stored": 9819,
+   "resource": "char_bipedbounds_female_gloveschemical_fr1_000_regular_medium_full.#ft",
+   "inflated": 36528,
+   "names": 468,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x4408F010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1141436432,
+   "offset_hex": "0x4408F010",
+   "stored": 9477,
+   "resource": "char_bipedbounds_female_glovesdisposable_fr1_000_short_full.#ft",
+   "inflated": 35008,
+   "names": 461,
+   "bones": 43,
+   "records_at": "0x1380",
+   "page_at": "0x44092010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41,
+    "bone_": 2
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1141448720,
+   "offset_hex": "0x44092010",
+   "stored": 10177,
+   "resource": "char_bipedbounds_female_glovesheatresistant_fr1_000_large_medium_full.#ft",
+   "inflated": 36528,
+   "names": 506,
+   "bones": 45,
+   "records_at": "0x24B0",
+   "page_at": "0x44095010",
+   "named": 43,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 43,
+    "bone_": 2
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Forearm",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01"
+   ]
+  },
+  {
+   "offset": 1141461008,
+   "offset_hex": "0x44095010",
+   "stored": 12050,
+   "resource": "char_bipedbounds_female_glovesnovelty_fb1_001_small_long_full.#ft",
+   "inflated": 40688,
+   "names": 566,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x44099010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1141477392,
+   "offset_hex": "0x44099010",
+   "stored": 9627,
+   "resource": "char_bipedbounds_female_glovessports_fr1_000_short_full.#ft",
+   "inflated": 35008,
+   "names": 494,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x4409C010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1141489680,
+   "offset_hex": "0x4409C010",
+   "stored": 8956,
+   "resource": "char_bipedbounds_female_glovessports_fr1_001_short_full.#ft",
+   "inflated": 35008,
+   "names": 434,
+   "bones": 39,
+   "records_at": "0x11C0",
+   "page_at": "0x4409F010",
+   "named": 39,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 39
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1141501968,
+   "offset_hex": "0x4409F010",
+   "stored": 9194,
+   "resource": "char_bipedbounds_female_glovestactical_fr1_000_regular_short_full.#ft",
+   "inflated": 33552,
+   "names": 433,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x440A2010",
+   "named": 39,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 39,
+    "bone_": 2
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1141514256,
+   "offset_hex": "0x440A2010",
+   "stored": 9600,
+   "resource": "char_bipedbounds_female_glovestactical_fr1_001_regular_medium_full.#ft",
+   "inflated": 35040,
+   "names": 456,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x440A5010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1141526544,
+   "offset_hex": "0x440A5010",
+   "stored": 9535,
+   "resource": "char_bipedbounds_female_gloveswork_fr1_000_short_full.#ft",
+   "inflated": 35008,
+   "names": 448,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x440A8010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1141538832,
+   "offset_hex": "0x440A8010",
+   "stored": 9625,
+   "resource": "char_bipedbounds_female_gloveswork_fr1_001_short_alt_00.#ft",
+   "inflated": 35008,
+   "names": 449,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x440AB010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1141551120,
+   "offset_hex": "0x440AB010",
+   "stored": 9987,
+   "resource": "char_bipedbounds_female_gloveswork_fr1_001_short_full.#ft",
+   "inflated": 35008,
+   "names": 485,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x440AE010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1141563408,
+   "offset_hex": "0x440AE010",
+   "stored": 9529,
+   "resource": "char_bipedbounds_female_gloveswork_fr1_002_short_full.#ft",
+   "inflated": 35008,
+   "names": 462,
+   "bones": 43,
+   "records_at": "0x2150",
+   "page_at": "0x440BA010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41,
+    "bone_": 2
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1148653504,
+   "offset_hex": "0x44770FC0",
+   "stored": 5378,
+   "resource": "char_bipedbounds_male_core.#ft",
+   "inflated": 24720,
+   "names": 560,
+   "bones": 60,
+   "records_at": "0x5B20",
+   "page_at": "0x4477C010",
+   "named": 60,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine3",
+    "SKEL_Spine4",
+    "SKEL_Pelvis"
+   ]
+  },
+  {
+   "offset": 1148717456,
+   "offset_hex": "0x44780990",
+   "stored": 1720,
+   "resource": "char_bipedbounds_male_costumebondage_mr1_000_compression_ws00_full.#ft",
+   "inflated": 5616,
+   "names": 140,
+   "bones": 49,
+   "records_at": "0x3AC0",
+   "page_at": "0x44786010",
+   "named": 49,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 49
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine3",
+    "SKEL_Spine4",
+    "SKEL_L_Forearm"
+   ]
+  },
+  {
+   "offset": 1149456400,
+   "offset_hex": "0x44835010",
+   "stored": 9494,
+   "resource": "char_bipedbounds_male_gloves_large_medium.#ft",
+   "inflated": 34976,
+   "names": 415,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x44838010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1149468688,
+   "offset_hex": "0x44838010",
+   "stored": 9213,
+   "resource": "char_bipedbounds_male_gloves_large_short.#ft",
+   "inflated": 34976,
+   "names": 416,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x4483D010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1149489168,
+   "offset_hex": "0x4483D010",
+   "stored": 9219,
+   "resource": "char_bipedbounds_male_gloves_regular_medium.#ft",
+   "inflated": 34976,
+   "names": 406,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x44840010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1149501456,
+   "offset_hex": "0x44840010",
+   "stored": 9222,
+   "resource": "char_bipedbounds_male_gloves_regular_short.#ft",
+   "inflated": 34976,
+   "names": 428,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x44843010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1149513744,
+   "offset_hex": "0x44843010",
+   "stored": 9196,
+   "resource": "char_bipedbounds_male_gloves_short_short.#ft",
+   "inflated": 34976,
+   "names": 402,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x44848010",
+   "named": 39,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 39,
+    "bone_": 2
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger10"
+   ]
+  },
+  {
+   "offset": 1149534224,
+   "offset_hex": "0x44848010",
+   "stored": 9659,
+   "resource": "char_bipedbounds_male_glovescasual_mr1_000_regular_short_full.#ft",
+   "inflated": 35024,
+   "names": 450,
+   "bones": 43,
+   "records_at": "0x2150",
+   "page_at": "0x4484D010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41,
+    "bone_": 2
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "bone_369B6551"
+   ]
+  },
+  {
+   "offset": 1149554704,
+   "offset_hex": "0x4484D010",
+   "stored": 10272,
+   "resource": "char_bipedbounds_male_gloveschemical_mr1_000_regular_medium_full.#ft",
+   "inflated": 37216,
+   "names": 488,
+   "bones": 43,
+   "records_at": "0x1380",
+   "page_at": "0x44852010",
+   "named": 43,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 43
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1149575184,
+   "offset_hex": "0x44852010",
+   "stored": 10027,
+   "resource": "char_bipedbounds_male_glovesheatresistant_mr1_000_large_medium_full.#ft",
+   "inflated": 36528,
+   "names": 464,
+   "bones": 43,
+   "records_at": "0x1380",
+   "page_at": "0x44855010",
+   "named": 43,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 43
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1149587472,
+   "offset_hex": "0x44855010",
+   "stored": 10164,
+   "resource": "char_bipedbounds_male_glovesnovelty_mr1_000_large_short_full.#ft",
+   "inflated": 36512,
+   "names": 420,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x44858010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1149599760,
+   "offset_hex": "0x44858010",
+   "stored": 9223,
+   "resource": "char_bipedbounds_male_glovesnovelty_mr1_002_large_medium_full.#ft",
+   "inflated": 35024,
+   "names": 394,
+   "bones": 43,
+   "records_at": "0x1380",
+   "page_at": "0x4485B010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41,
+    "bone_": 2
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1149612048,
+   "offset_hex": "0x4485B010",
+   "stored": 10201,
+   "resource": "char_bipedbounds_male_glovessports_mr1_000_short_full.#ft",
+   "inflated": 36496,
+   "names": 465,
+   "bones": 43,
+   "records_at": "0x1380",
+   "page_at": "0x4485E010",
+   "named": 43,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 43
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1149624336,
+   "offset_hex": "0x4485E010",
+   "stored": 9931,
+   "resource": "char_bipedbounds_male_glovessports_mr1_001_short_full.#ft",
+   "inflated": 36496,
+   "names": 512,
+   "bones": 43,
+   "records_at": "0x1380",
+   "page_at": "0x44861010",
+   "named": 43,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 43
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1149636624,
+   "offset_hex": "0x44861010",
+   "stored": 9924,
+   "resource": "char_bipedbounds_male_glovessports_mr1_005_large_short_full.#ft",
+   "inflated": 36496,
+   "names": 504,
+   "bones": 43,
+   "records_at": "0x1380",
+   "page_at": "0x44864010",
+   "named": 43,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 43
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1149648912,
+   "offset_hex": "0x44864010",
+   "stored": 10370,
+   "resource": "char_bipedbounds_male_glovessports_mr1_006_large_short_full.#ft",
+   "inflated": 36496,
+   "names": 465,
+   "bones": 33,
+   "records_at": "0xF20",
+   "page_at": "0x44867010",
+   "named": 33,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 33
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger10"
+   ]
+  },
+  {
+   "offset": 1149673488,
+   "offset_hex": "0x4486A010",
+   "stored": 10256,
+   "resource": "char_bipedbounds_male_glovestactical_mr1_001_regular_medium_full.#ft",
+   "inflated": 36528,
+   "names": 481,
+   "bones": 39,
+   "records_at": "0x11C0",
+   "page_at": "0x4486D010",
+   "named": 39,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 39
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1149698064,
+   "offset_hex": "0x44870010",
+   "stored": 9773,
+   "resource": "char_bipedbounds_male_gloveswork_mr1_001_short.#ft",
+   "inflated": 36480,
+   "names": 471,
+   "bones": 43,
+   "records_at": "0x1380",
+   "page_at": "0x44873010",
+   "named": 43,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 43
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1149710352,
+   "offset_hex": "0x44873010",
+   "stored": 10056,
+   "resource": "char_bipedbounds_male_gloveswork_mr1_001_short_full.#ft",
+   "inflated": 36496,
+   "names": 455,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x4487E010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1149755408,
+   "offset_hex": "0x4487E010",
+   "stored": 9128,
+   "resource": "char_bipedbounds_male_hand_glove.#ft",
+   "inflated": 34976,
+   "names": 432,
+   "bones": 41,
+   "records_at": "0x12A0",
+   "page_at": "0x44881010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1149767696,
+   "offset_hex": "0x44881010",
+   "stored": 9165,
+   "resource": "char_bipedbounds_male_hand_glovescasual_mr1_000_regular_short_full.#ft",
+   "inflated": 35040,
+   "names": 458,
+   "bones": 43,
+   "records_at": "0x1380",
+   "page_at": "0x44884010",
+   "named": 41,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41,
+    "bone_": 2
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_L_Finger00",
+    "SKEL_L_Finger01",
+    "SKEL_L_Finger02"
+   ]
+  },
+  {
+   "offset": 1157234704,
+   "offset_hex": "0x44FA0010",
+   "stored": 11675,
+   "resource": "char_catboundarchetype_cat_feral_m_fullbody.#ft",
+   "inflated": 36496,
+   "names": 514,
+   "bones": 34,
+   "records_at": "0x2CE0",
+   "page_at": "0x44FA3010",
+   "named": 34,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 34
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_UpperArm_REV"
+   ]
+  },
+  {
+   "offset": 1157246992,
+   "offset_hex": "0x44FA3010",
+   "stored": 11659,
+   "resource": "char_catboundarchetype_cat_shorthairamerican_fullbody.#ft",
+   "inflated": 36528,
+   "names": 528,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FBD010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157353488,
+   "offset_hex": "0x44FBD010",
+   "stored": 11461,
+   "resource": "char_dogboundsarchetype_dog_boxer_f_fullbody.#ft",
+   "inflated": 35776,
+   "names": 524,
+   "bones": 32,
+   "records_at": "0x2C90",
+   "page_at": "0x44FC0010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157365776,
+   "offset_hex": "0x44FC0010",
+   "stored": 11639,
+   "resource": "char_dogboundsarchetype_dog_boxer_fullbody.#ft",
+   "inflated": 36112,
+   "names": 521,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FC3010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157378064,
+   "offset_hex": "0x44FC3010",
+   "stored": 11482,
+   "resource": "char_dogboundsarchetype_dog_boxerstray_m_fullbody.#ft",
+   "inflated": 35792,
+   "names": 529,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FCF010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157427216,
+   "offset_hex": "0x44FCF010",
+   "stored": 11550,
+   "resource": "char_dogboundsarchetype_dog_carolina_fullbody.#ft",
+   "inflated": 35776,
+   "names": 501,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FD2010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157439504,
+   "offset_hex": "0x44FD2010",
+   "stored": 11557,
+   "resource": "char_dogboundsarchetype_dog_carolinastray_f_fullbody.#ft",
+   "inflated": 35792,
+   "names": 499,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FD5010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157451792,
+   "offset_hex": "0x44FD5010",
+   "stored": 11527,
+   "resource": "char_dogboundsarchetype_dog_carolinastray_m_fullbody.#ft",
+   "inflated": 35792,
+   "names": 499,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FD8010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157464080,
+   "offset_hex": "0x44FD8010",
+   "stored": 11557,
+   "resource": "char_dogboundsarchetype_dog_cataholacur_fullbody.#ft",
+   "inflated": 35792,
+   "names": 528,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FDB010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157476368,
+   "offset_hex": "0x44FDB010",
+   "stored": 11522,
+   "resource": "char_dogboundsarchetype_dog_catahoulacur_f_fullbody.#ft",
+   "inflated": 35792,
+   "names": 525,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FDE010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157488656,
+   "offset_hex": "0x44FDE010",
+   "stored": 11563,
+   "resource": "char_dogboundsarchetype_dog_catahoulacurstray_m_fullbody.#ft",
+   "inflated": 35792,
+   "names": 541,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FE1010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157500944,
+   "offset_hex": "0x44FE1010",
+   "stored": 11558,
+   "resource": "char_dogboundsarchetype_dog_chihuahua_f_fullbody.#ft",
+   "inflated": 35792,
+   "names": 552,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FE4010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157513232,
+   "offset_hex": "0x44FE4010",
+   "stored": 11606,
+   "resource": "char_dogboundsarchetype_dog_chihuahua_fullbody.#ft",
+   "inflated": 35776,
+   "names": 513,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FE7010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157525520,
+   "offset_hex": "0x44FE7010",
+   "stored": 11576,
+   "resource": "char_dogboundsarchetype_dog_chihuauuastray_m_fullbody.#ft",
+   "inflated": 35792,
+   "names": 543,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FEA010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157537808,
+   "offset_hex": "0x44FEA010",
+   "stored": 11559,
+   "resource": "char_dogboundsarchetype_dog_collieborder_f_fullbody.#ft",
+   "inflated": 35792,
+   "names": 500,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FED010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157550096,
+   "offset_hex": "0x44FED010",
+   "stored": 11559,
+   "resource": "char_dogboundsarchetype_dog_collieborder_fullbody.#ft",
+   "inflated": 35792,
+   "names": 487,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FF0010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157562384,
+   "offset_hex": "0x44FF0010",
+   "stored": 11574,
+   "resource": "char_dogboundsarchetype_dog_collieborderstray_m_fullbody.#ft",
+   "inflated": 35792,
+   "names": 497,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FF3010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157574672,
+   "offset_hex": "0x44FF3010",
+   "stored": 11561,
+   "resource": "char_dogboundsarchetype_dog_foxhoundamerican_fullbody.#ft",
+   "inflated": 35792,
+   "names": 525,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FF6010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157586960,
+   "offset_hex": "0x44FF6010",
+   "stored": 11524,
+   "resource": "char_dogboundsarchetype_dog_foxhoundamericans_f_fullbody.#ft",
+   "inflated": 35792,
+   "names": 525,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FF9010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157599248,
+   "offset_hex": "0x44FF9010",
+   "stored": 11446,
+   "resource": "char_dogboundsarchetype_dog_malinoisbelgian_f_fullbody.#ft",
+   "inflated": 35792,
+   "names": 483,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FFC010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157611536,
+   "offset_hex": "0x44FFC010",
+   "stored": 11467,
+   "resource": "char_dogboundsarchetype_dog_malinoisbelgian_fullbody.#ft",
+   "inflated": 35792,
+   "names": 481,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x44FFF010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157623824,
+   "offset_hex": "0x44FFF010",
+   "stored": 11560,
+   "resource": "char_dogboundsarchetype_dog_maltese_f_fullbody.#ft",
+   "inflated": 35776,
+   "names": 552,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x45002010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157636112,
+   "offset_hex": "0x45002010",
+   "stored": 11606,
+   "resource": "char_dogboundsarchetype_dog_maltese_fullbody.#ft",
+   "inflated": 35776,
+   "names": 513,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x45005010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157648400,
+   "offset_hex": "0x45005010",
+   "stored": 11487,
+   "resource": "s.#8",
+   "inflated": 35792,
+   "names": 506,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x45008010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157660688,
+   "offset_hex": "0x45008010",
+   "stored": 11446,
+   "resource": "s.#8",
+   "inflated": 35792,
+   "names": 509,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x4500B010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157672976,
+   "offset_hex": "0x4500B010",
+   "stored": 11547,
+   "resource": "char_dogboundsarchetype_dog_poodlestandard_fullbody.#ft",
+   "inflated": 35792,
+   "names": 514,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x4500E010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157685264,
+   "offset_hex": "0x4500E010",
+   "stored": 11390,
+   "resource": "char_dogboundsarchetype_dog_poodlestandards_f_fullbody.#ft",
+   "inflated": 35792,
+   "names": 520,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x45011010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157697552,
+   "offset_hex": "0x45011010",
+   "stored": 11513,
+   "resource": "char_dogboundsarchetype_dog_retrieverlabrador_fullbody.#ft",
+   "inflated": 35792,
+   "names": 520,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x45014010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157709840,
+   "offset_hex": "0x45014010",
+   "stored": 11499,
+   "resource": "char_dogboundsarchetype_dog_retrieverlabradorstray_f_fullbody.#ft",
+   "inflated": 35808,
+   "names": 514,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x45017010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157722128,
+   "offset_hex": "0x45017010",
+   "stored": 11538,
+   "resource": "char_dogboundsarchetype_dog_retrieverlabradorstray_m_fullbody.#ft",
+   "inflated": 35808,
+   "names": 498,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x4501A010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157734416,
+   "offset_hex": "0x4501A010",
+   "stored": 11498,
+   "resource": "char_dogboundsarchetype_dog_rottweiler_f_fullbody.#ft",
+   "inflated": 35792,
+   "names": 525,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x4501D010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157746704,
+   "offset_hex": "0x4501D010",
+   "stored": 11483,
+   "resource": "char_dogboundsarchetype_dog_rottweiler_fullbody.#ft",
+   "inflated": 35776,
+   "names": 507,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x45020010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157758992,
+   "offset_hex": "0x45020010",
+   "stored": 11517,
+   "resource": "char_dogboundsarchetype_dog_rottweilerstray_m_fullbody.#ft",
+   "inflated": 35792,
+   "names": 514,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x45023010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157771280,
+   "offset_hex": "0x45023010",
+   "stored": 11482,
+   "resource": "char_dogboundsarchetype_dog_shepherdaustralian_fullbody.#ft",
+   "inflated": 35792,
+   "names": 503,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x45026010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157783568,
+   "offset_hex": "0x45026010",
+   "stored": 11497,
+   "resource": "char_dogboundsarchetype_dog_shepherdgerman_f_fullbody.#ft",
+   "inflated": 35792,
+   "names": 495,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x45029010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157795856,
+   "offset_hex": "0x45029010",
+   "stored": 11472,
+   "resource": "char_dogboundsarchetype_dog_shepherdgerman_fullbody.#ft",
+   "inflated": 35792,
+   "names": 508,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x4502C010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157808144,
+   "offset_hex": "0x4502C010",
+   "stored": 11549,
+   "resource": "char_dogboundsarchetype_dog_shepherdgermanstray_m_fullbody.#ft",
+   "inflated": 35792,
+   "names": 497,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x4502F010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157820432,
+   "offset_hex": "0x4502F010",
+   "stored": 11568,
+   "resource": "char_dogboundsarchetype_dog_terrierbullpitamerican_f_fullbody.#ft",
+   "inflated": 35808,
+   "names": 501,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x45032010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157832720,
+   "offset_hex": "0x45032010",
+   "stored": 11580,
+   "resource": "char_dogboundsarchetype_dog_terrierbullpitamerican_fullbody.#ft",
+   "inflated": 35792,
+   "names": 515,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x45035010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157845008,
+   "offset_hex": "0x45035010",
+   "stored": 11607,
+   "resource": "char_dogboundsarchetype_dog_terrierbullpitamericanstray_m_fullbody.#ft",
+   "inflated": 35824,
+   "names": 525,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x45038010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157857296,
+   "offset_hex": "0x45038010",
+   "stored": 11576,
+   "resource": "char_dogboundsarchetype_dog_terrieryorkshire_f_fullbody.#ft",
+   "inflated": 35792,
+   "names": 582,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x4503B010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157869584,
+   "offset_hex": "0x4503B010",
+   "stored": 11511,
+   "resource": "char_dogboundsarchetype_dog_terrieryorkshire_fullbody.#ft",
+   "inflated": 35792,
+   "names": 549,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x4503E010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1157881872,
+   "offset_hex": "0x4503E010",
+   "stored": 11502,
+   "resource": "char_dogboundsarchetype_fox_gray_fullbody.#ft",
+   "inflated": 35760,
+   "names": 507,
+   "bones": 32,
+   "records_at": "0x2C00",
+   "page_at": "0x45041010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1158357008,
+   "offset_hex": "0x450B2010",
+   "stored": 12514,
+   "resource": "char_quadrupedbounds_otter_fullbody.#ft",
+   "inflated": 39120,
+   "names": 577,
+   "bones": 32,
+   "records_at": "0x3080",
+   "page_at": "0x450C8010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_UpperArm"
+   ]
+  },
+  {
+   "offset": 1158447120,
+   "offset_hex": "0x450C8010",
+   "stored": 12425,
+   "resource": "char_quadrupedbounds_smallrodent_fullbody.#ft",
+   "inflated": 39120,
+   "names": 596,
+   "bones": 32,
+   "records_at": "0x3080",
+   "page_at": "0x450CF010",
+   "named": 32,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 32
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_UpperArm"
+   ]
+  },
+  {
+   "offset": 1158508560,
+   "offset_hex": "0x450D7010",
+   "stored": 11337,
+   "resource": "char_quadungulatebounds_boar_wild_m_fullbody.#ft",
+   "inflated": 35168,
+   "names": 496,
+   "bones": 33,
+   "records_at": "0x2B50",
+   "page_at": "0x450DD010",
+   "named": 33,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 29,
+    "MH_": 4
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "MH_L_Bum_Start",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1158533136,
+   "offset_hex": "0x450DD010",
+   "stored": 11250,
+   "resource": "char_quadungulatebounds_deer_whitetailed_f_fullbody.#ft",
+   "inflated": 35184,
+   "names": 507,
+   "bones": 33,
+   "records_at": "0x2B50",
+   "page_at": "0x450E0010",
+   "named": 33,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 29,
+    "MH_": 4
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "MH_L_Bum_Start",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1158623248,
+   "offset_hex": "0x450F3010",
+   "stored": 11291,
+   "resource": "char_serpentbounds_crr_snake_corn_m_fullbody.#ft",
+   "inflated": 37408,
+   "names": 500,
+   "bones": 40,
+   "records_at": "0x2190",
+   "page_at": "0x450F6010",
+   "named": 40,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 40
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_Pelvis",
+    "SKEL_Tail0"
+   ]
+  },
+  {
+   "offset": 1158635536,
+   "offset_hex": "0x450F6010",
+   "stored": 10931,
+   "resource": "char_serpentbounds_crr_snake_kingflorida_m_fullbody.#ft",
+   "inflated": 37424,
+   "names": 485,
+   "bones": 40,
+   "records_at": "0x2190",
+   "page_at": "0x450F9010",
+   "named": 40,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 40
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_Pelvis",
+    "SKEL_Tail0"
+   ]
+  },
+  {
+   "offset": 1158733840,
+   "offset_hex": "0x4510E010",
+   "stored": 12405,
+   "resource": "char_tigerbounds_panther_black_fullbody.#ft",
+   "inflated": 39280,
+   "names": 653,
+   "bones": 36,
+   "records_at": "0x3000",
+   "page_at": "0x45112010",
+   "named": 36,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 36
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1158750224,
+   "offset_hex": "0x45112010",
+   "stored": 12427,
+   "resource": "char_tigerbounds_panther_florida_fullbody.#ft",
+   "inflated": 39280,
+   "names": 596,
+   "bones": 36,
+   "records_at": "0x3000",
+   "page_at": "0x45116010",
+   "named": 36,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 36
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1158766608,
+   "offset_hex": "0x45116010",
+   "stored": 12444,
+   "resource": "char_tigerbounds_panther_legendary_fullbody.#ft",
+   "inflated": 39280,
+   "names": 634,
+   "bones": 36,
+   "records_at": "0x3000",
+   "page_at": "0x4511A010",
+   "named": 36,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 36
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Head",
+    "SKEL_L_Calf",
+    "SKEL_L_Forearm_REV"
+   ]
+  },
+  {
+   "offset": 1161695248,
+   "offset_hex": "0x453E1010",
+   "stored": 22844,
+   "resource": "a_c_goosecanada_01.#ft",
+   "inflated": 49248,
+   "names": 911,
+   "bones": 104,
+   "records_at": "0x110",
+   "page_at": "0x453E7010",
+   "named": 100,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 76,
+    "OH_": 19,
+    "bone_": 4,
+    "REV_": 5
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh"
+   ]
+  },
+  {
+   "offset": 1161819824,
+   "offset_hex": "0x453FF6B0",
+   "stored": 15318,
+   "resource": "ambient_femalebb.#ft",
+   "inflated": 42576,
+   "names": 927,
+   "bones": 596,
+   "records_at": "0x110",
+   "page_at": "0x45404010",
+   "named": 574,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 40,
+    "BM_": 131,
+    "MH_": 134,
+    "PH_": 50,
+    "RB_": 22,
+    "HH_": 23,
+    "Tuck_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "WH_": 2,
+    "bone_": 22,
+    "UV_": 2,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "FB_": 54,
+    "EarJaw_": 2,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1161894960,
+   "offset_hex": "0x45411C30",
+   "stored": 20153,
+   "resource": "ambient_femalebody.#ft",
+   "inflated": 47984,
+   "names": 1408,
+   "bones": 596,
+   "records_at": "0x110",
+   "page_at": "0x45417010",
+   "named": 596,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 40,
+    "BM_": 131,
+    "MH_": 151,
+    "PH_": 51,
+    "RB_": 22,
+    "HH_": 23,
+    "Tuck_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "WH_": 2,
+    "UV_": 2,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "FB_": 56,
+    "EarJaw_": 2,
+    "TGT_": 2,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1162047424,
+   "offset_hex": "0x45436FC0",
+   "stored": 17647,
+   "resource": "ambient_femalebody_upper.#ft",
+   "inflated": 43296,
+   "names": 1242,
+   "bones": 596,
+   "records_at": "0x110",
+   "page_at": "0x4543C010",
+   "named": 596,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 40,
+    "BM_": 131,
+    "MH_": 151,
+    "PH_": 51,
+    "RB_": 22,
+    "HH_": 23,
+    "Tuck_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "WH_": 2,
+    "UV_": 2,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "FB_": 56,
+    "EarJaw_": 2,
+    "TGT_": 2,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1162125168,
+   "offset_hex": "0x45449F70",
+   "stored": 17434,
+   "resource": "ambient_femalebody_upper_nohead.#ft",
+   "inflated": 42384,
+   "names": 1295,
+   "bones": 596,
+   "records_at": "0x110",
+   "page_at": "0x4544F010",
+   "named": 596,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 40,
+    "BM_": 131,
+    "MH_": 151,
+    "PH_": 51,
+    "RB_": 22,
+    "HH_": 23,
+    "Tuck_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "WH_": 2,
+    "UV_": 2,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "FB_": 56,
+    "EarJaw_": 2,
+    "TGT_": 2,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1162203072,
+   "offset_hex": "0x4545CFC0",
+   "stored": 15910,
+   "resource": "ambient_femalebody_upper_nohead_noarms.#ft",
+   "inflated": 38128,
+   "names": 1188,
+   "bones": 596,
+   "records_at": "0x110",
+   "page_at": "0x45461010",
+   "named": 596,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 40,
+    "BM_": 131,
+    "MH_": 151,
+    "PH_": 51,
+    "RB_": 22,
+    "HH_": 23,
+    "Tuck_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "WH_": 2,
+    "UV_": 2,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "FB_": 56,
+    "EarJaw_": 2,
+    "TGT_": 2,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1162276880,
+   "offset_hex": "0x4546F010",
+   "stored": 16856,
+   "resource": "ambient_femalebody_upper_nohead_nohands.#ft",
+   "inflated": 41232,
+   "names": 1239,
+   "bones": 596,
+   "records_at": "0x110",
+   "page_at": "0x45474010",
+   "named": 596,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 40,
+    "BM_": 131,
+    "MH_": 151,
+    "PH_": 51,
+    "RB_": 22,
+    "HH_": 23,
+    "Tuck_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "WH_": 2,
+    "UV_": 2,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "FB_": 56,
+    "EarJaw_": 2,
+    "TGT_": 2,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1162354528,
+   "offset_hex": "0x45481F60",
+   "stored": 17538,
+   "resource": "ambient_femalebody_upper_nohead_short.#ft",
+   "inflated": 41840,
+   "names": 1280,
+   "bones": 596,
+   "records_at": "0x110",
+   "page_at": "0x45487010",
+   "named": 596,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 40,
+    "BM_": 131,
+    "MH_": 151,
+    "PH_": 51,
+    "RB_": 22,
+    "HH_": 23,
+    "Tuck_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "WH_": 2,
+    "UV_": 2,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "FB_": 56,
+    "EarJaw_": 2,
+    "TGT_": 2,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1162432640,
+   "offset_hex": "0x45495080",
+   "stored": 17231,
+   "resource": "ambient_femalebody_upper_short.#ft",
+   "inflated": 42720,
+   "names": 1232,
+   "bones": 596,
+   "records_at": "0x110",
+   "page_at": "0x4549A010",
+   "named": 596,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 40,
+    "BM_": 131,
+    "MH_": 151,
+    "PH_": 51,
+    "RB_": 22,
+    "HH_": 23,
+    "Tuck_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "WH_": 2,
+    "UV_": 2,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "FB_": 56,
+    "EarJaw_": 2,
+    "TGT_": 2,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1162509360,
+   "offset_hex": "0x454A7C30",
+   "stored": 20318,
+   "resource": "ambient_femalexxl.#ft",
+   "inflated": 47984,
+   "names": 1430,
+   "bones": 454,
+   "records_at": "0x110",
+   "page_at": "0x454AD010",
+   "named": 454,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 36,
+    "BM_": 104,
+    "MH_": 124,
+    "PH_": 15,
+    "RB_": 22,
+    "Tuck_": 2,
+    "CH_": 2,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "EarJaw_": 2,
+    "FB_": 44,
+    "SEC_": 4,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1162582784,
+   "offset_hex": "0x454B9B00",
+   "stored": 3819,
+   "resource": "ambient_infantbody.#ft",
+   "inflated": 13216,
+   "names": 539,
+   "bones": 454,
+   "records_at": "0x110",
+   "page_at": "0x454BB010",
+   "named": 454,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 36,
+    "BM_": 104,
+    "MH_": 124,
+    "PH_": 15,
+    "RB_": 22,
+    "Tuck_": 2,
+    "CH_": 2,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "EarJaw_": 2,
+    "FB_": 44,
+    "SEC_": 4,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1162701088,
+   "offset_hex": "0x454D6920",
+   "stored": 14133,
+   "resource": "ambient_malebb.#ft",
+   "inflated": 37120,
+   "names": 884,
+   "bones": 560,
+   "records_at": "0x110",
+   "page_at": "0x454DB010",
+   "named": 552,
+   "kind": "male",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 40,
+    "BM_": 130,
+    "MH_": 126,
+    "PH_": 49,
+    "RB_": 22,
+    "HH_": 23,
+    "Tuck_": 2,
+    "WH_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "EarJaw_": 2,
+    "FB_": 44,
+    "bone_": 8,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1162775712,
+   "offset_hex": "0x454E8CA0",
+   "stored": 14594,
+   "resource": "ambient_malebody.#ft",
+   "inflated": 39120,
+   "names": 890,
+   "bones": 560,
+   "records_at": "0x110",
+   "page_at": "0x454ED010",
+   "named": 560,
+   "kind": "male",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 40,
+    "BM_": 131,
+    "MH_": 129,
+    "PH_": 51,
+    "RB_": 22,
+    "HH_": 23,
+    "Tuck_": 2,
+    "WH_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "EarJaw_": 2,
+    "FB_": 46,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1162849584,
+   "offset_hex": "0x454FAD30",
+   "stored": 9046,
+   "resource": "ambient_malebody_head.#ft",
+   "inflated": 24960,
+   "names": 634,
+   "bones": 560,
+   "records_at": "0x110",
+   "page_at": "0x454FE010",
+   "named": 555,
+   "kind": "male",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 39,
+    "BM_": 131,
+    "MH_": 129,
+    "PH_": 48,
+    "RB_": 22,
+    "HH_": 22,
+    "Tuck_": 2,
+    "bone_": 5,
+    "WH_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "EarJaw_": 2,
+    "FB_": 46,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1162919008,
+   "offset_hex": "0x4550BC60",
+   "stored": 12962,
+   "resource": "ambient_malebody_upper.#ft",
+   "inflated": 34432,
+   "names": 816,
+   "bones": 560,
+   "records_at": "0x110",
+   "page_at": "0x45510010",
+   "named": 560,
+   "kind": "male",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 40,
+    "BM_": 131,
+    "MH_": 129,
+    "PH_": 51,
+    "RB_": 22,
+    "HH_": 23,
+    "Tuck_": 2,
+    "WH_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "EarJaw_": 2,
+    "FB_": 46,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1162992640,
+   "offset_hex": "0x4551DC00",
+   "stored": 12529,
+   "resource": "ambient_malebody_upper_nohead.#ft",
+   "inflated": 33520,
+   "names": 823,
+   "bones": 560,
+   "records_at": "0x110",
+   "page_at": "0x45521010",
+   "named": 560,
+   "kind": "male",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 40,
+    "BM_": 131,
+    "MH_": 129,
+    "PH_": 51,
+    "RB_": 22,
+    "HH_": 23,
+    "Tuck_": 2,
+    "WH_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "EarJaw_": 2,
+    "FB_": 46,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1163062576,
+   "offset_hex": "0x4552ED30",
+   "stored": 11991,
+   "resource": "ambient_malebody_upper_nohead_nohands.#ft",
+   "inflated": 32368,
+   "names": 774,
+   "bones": 560,
+   "records_at": "0x110",
+   "page_at": "0x45532010",
+   "named": 560,
+   "kind": "male",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 40,
+    "BM_": 131,
+    "MH_": 129,
+    "PH_": 51,
+    "RB_": 22,
+    "HH_": 23,
+    "Tuck_": 2,
+    "WH_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "EarJaw_": 2,
+    "FB_": 46,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1163132144,
+   "offset_hex": "0x4553FCF0",
+   "stored": 12219,
+   "resource": "ambient_malebody_upper_nohead_short.#ft",
+   "inflated": 32960,
+   "names": 774,
+   "bones": 560,
+   "records_at": "0x110",
+   "page_at": "0x45543010",
+   "named": 560,
+   "kind": "male",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 40,
+    "BM_": 131,
+    "MH_": 129,
+    "PH_": 51,
+    "RB_": 22,
+    "HH_": 23,
+    "Tuck_": 2,
+    "WH_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "EarJaw_": 2,
+    "FB_": 46,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1163201248,
+   "offset_hex": "0x45550AE0",
+   "stored": 12699,
+   "resource": "ambient_malebody_upper_short.#ft",
+   "inflated": 33856,
+   "names": 812,
+   "bones": 560,
+   "records_at": "0x110",
+   "page_at": "0x45554010",
+   "named": 560,
+   "kind": "male",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 40,
+    "BM_": 131,
+    "MH_": 129,
+    "PH_": 51,
+    "RB_": 22,
+    "HH_": 23,
+    "Tuck_": 2,
+    "WH_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "EarJaw_": 2,
+    "FB_": 46,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1163271424,
+   "offset_hex": "0x45561D00",
+   "stored": 14610,
+   "resource": "ambient_malebodyalien.#ft",
+   "inflated": 39120,
+   "names": 867,
+   "bones": 560,
+   "records_at": "0x110",
+   "page_at": "0x45566010",
+   "named": 560,
+   "kind": "male",
+   "families": {
+    "SKEL_": 78,
+    "EO_": 4,
+    "IK_": 4,
+    "OH_": 40,
+    "BM_": 131,
+    "MH_": 129,
+    "PH_": 51,
+    "RB_": 22,
+    "HH_": 23,
+    "Tuck_": 2,
+    "WH_": 2,
+    "CH_": 2,
+    "XH_": 5,
+    "Ponytail_": 1,
+    "EarRig_": 10,
+    "EarJaw_": 2,
+    "FB_": 46,
+    "SEC_": 4,
+    "Watch_": 2,
+    "Capsule_": 1,
+    "Camera_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh",
+    "SKEL_L_Calf"
+   ]
+  },
+  {
+   "offset": 1163362320,
+   "offset_hex": "0x45578010",
+   "stored": 11569,
+   "resource": "r.#8",
+   "inflated": 31712,
+   "names": 467,
+   "bones": 65,
+   "records_at": "0x110",
+   "page_at": "0x4557B010",
+   "named": 64,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 27,
+    "OH_": 23,
+    "IK_": 4,
+    "PH_": 8,
+    "MH_": 1,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163374608,
+   "offset_hex": "0x4557B010",
+   "stored": 11897,
+   "resource": "cra_frog_bullcssmmghh_m_00.#ft",
+   "inflated": 32016,
+   "names": 482,
+   "bones": 64,
+   "records_at": "0x110",
+   "page_at": "0x4558A010",
+   "named": 64,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 27,
+    "OH_": 23,
+    "IK_": 4,
+    "PH_": 8,
+    "MH_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163386896,
+   "offset_hex": "0x4557E010",
+   "stored": 12056,
+   "resource": "r.#8",
+   "inflated": 32928,
+   "names": 496,
+   "bones": 68,
+   "records_at": "0x110",
+   "page_at": "0x45583010",
+   "named": 68,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 27,
+    "OH_": 23,
+    "IK_": 4,
+    "MH_": 5,
+    "PH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163407376,
+   "offset_hex": "0x45583010",
+   "stored": 12445,
+   "resource": "r.#8",
+   "inflated": 33264,
+   "names": 494,
+   "bones": 68,
+   "records_at": "0x110",
+   "page_at": "0x45587010",
+   "named": 68,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 27,
+    "OH_": 23,
+    "IK_": 4,
+    "MH_": 5,
+    "PH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163423760,
+   "offset_hex": "0x45587010",
+   "stored": 11933,
+   "resource": "r.#8",
+   "inflated": 32880,
+   "names": 507,
+   "bones": 64,
+   "records_at": "0x110",
+   "page_at": "0x4558A010",
+   "named": 64,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 27,
+    "OH_": 23,
+    "IK_": 4,
+    "PH_": 8,
+    "MH_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163448336,
+   "offset_hex": "0x4558D010",
+   "stored": 25186,
+   "resource": "crb_anhinga_anhinga_m_00.#ft",
+   "inflated": 56848,
+   "names": 1042,
+   "bones": 128,
+   "records_at": "0x110",
+   "page_at": "0x455A0010",
+   "named": 122,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 88,
+    "OH_": 23,
+    "bone_": 6,
+    "PH_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163526160,
+   "offset_hex": "0x455A0010",
+   "stored": 25204,
+   "resource": "crb_cardinal_northern_m_00.#ft",
+   "inflated": 54752,
+   "names": 1005,
+   "bones": 124,
+   "records_at": "0x110",
+   "page_at": "0x455A7010",
+   "named": 124,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 92,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 6,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163554832,
+   "offset_hex": "0x455A7010",
+   "stored": 24258,
+   "resource": "crb_chickadee_carolina_m_00.#ft",
+   "inflated": 53008,
+   "names": 972,
+   "bones": 120,
+   "records_at": "0x110",
+   "page_at": "0x455AE010",
+   "named": 115,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 83,
+    "OH_": 23,
+    "PH_": 2,
+    "bone_": 5,
+    "MH_": 6,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163583504,
+   "offset_hex": "0x455AE010",
+   "stored": 22137,
+   "resource": "crb_chicken_cubalaya_f_00.#ft",
+   "inflated": 52544,
+   "names": 930,
+   "bones": 125,
+   "records_at": "0x110",
+   "page_at": "0x455BB010",
+   "named": 120,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 86,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 8,
+    "bone_": 5,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163608080,
+   "offset_hex": "0x455B4010",
+   "stored": 24339,
+   "resource": "crb_chicken_cubalaya_m_00.#ft",
+   "inflated": 55968,
+   "names": 999,
+   "bones": 125,
+   "records_at": "0x110",
+   "page_at": "0x455BB010",
+   "named": 124,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 86,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 12,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163661328,
+   "offset_hex": "0x455C1010",
+   "stored": 23988,
+   "resource": "crb_chicken_leghorn_m_00.#ft",
+   "inflated": 55392,
+   "names": 966,
+   "bones": 126,
+   "records_at": "0x110",
+   "page_at": "0x455E3010",
+   "named": 120,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 86,
+    "OH_": 23,
+    "bone_": 6,
+    "PH_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163685904,
+   "offset_hex": "0x455C7010",
+   "stored": 25754,
+   "resource": "crb_cockatoo_crestedyellow_m_00.#ft",
+   "inflated": 56784,
+   "names": 983,
+   "bones": 129,
+   "records_at": "0x110",
+   "page_at": "0x455CE010",
+   "named": 126,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 92,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 8,
+    "bone_": 3,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163714576,
+   "offset_hex": "0x455CE010",
+   "stored": 24707,
+   "resource": "crb_cormorant_doublecrested_m_00.#ft",
+   "inflated": 56352,
+   "names": 1020,
+   "bones": 131,
+   "records_at": "0x110",
+   "page_at": "0x455DC010",
+   "named": 125,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 91,
+    "OH_": 23,
+    "PH_": 2,
+    "bone_": 6,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163743248,
+   "offset_hex": "0x455D5010",
+   "stored": 25775,
+   "resource": "crb_crane_whooping_m_00.#ft",
+   "inflated": 58336,
+   "names": 1079,
+   "bones": 131,
+   "records_at": "0x110",
+   "page_at": "0x455DC010",
+   "named": 131,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 97,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163771920,
+   "offset_hex": "0x455DC010",
+   "stored": 25950,
+   "resource": "crb_crow_american_m_00.#ft",
+   "inflated": 56144,
+   "names": 999,
+   "bones": 126,
+   "records_at": "0x110",
+   "page_at": "0x455E3010",
+   "named": 122,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 88,
+    "OH_": 23,
+    "bone_": 4,
+    "PH_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163800592,
+   "offset_hex": "0x455E3010",
+   "stored": 22446,
+   "resource": "crb_dodo_generic_f_00.#ft",
+   "inflated": 54256,
+   "names": 948,
+   "bones": 126,
+   "records_at": "0x110",
+   "page_at": "0x455E9010",
+   "named": 126,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 90,
+    "OH_": 23,
+    "MH_": 10,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163825168,
+   "offset_hex": "0x455E9010",
+   "stored": 22423,
+   "resource": "crb_dodo_generic_f_01.#ft",
+   "inflated": 54256,
+   "names": 951,
+   "bones": 126,
+   "records_at": "0x110",
+   "page_at": "0x455EF010",
+   "named": 126,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 90,
+    "OH_": 23,
+    "MH_": 10,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163849744,
+   "offset_hex": "0x455EF010",
+   "stored": 22564,
+   "resource": "crb_dodo_generic_f_02.#ft",
+   "inflated": 54256,
+   "names": 943,
+   "bones": 125,
+   "records_at": "0x110",
+   "page_at": "0x45603010",
+   "named": 120,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 86,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 8,
+    "bone_": 5,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163874320,
+   "offset_hex": "0x455F5010",
+   "stored": 24367,
+   "resource": "crb_duck_mottled_m_00.#ft",
+   "inflated": 54416,
+   "names": 929,
+   "bones": 128,
+   "records_at": "0x110",
+   "page_at": "0x455FC010",
+   "named": 125,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 91,
+    "OH_": 23,
+    "bone_": 3,
+    "PH_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163902992,
+   "offset_hex": "0x455FC010",
+   "stored": 25228,
+   "resource": "crb_duck_mutated_m_00.#ft",
+   "inflated": 55760,
+   "names": 967,
+   "bones": 125,
+   "records_at": "0x110",
+   "page_at": "0x45603010",
+   "named": 125,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 91,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1163976720,
+   "offset_hex": "0x4560E010",
+   "stored": 26120,
+   "resource": "crb_eagle_bald_m_00.#ft",
+   "inflated": 56784,
+   "names": 1061,
+   "bones": 119,
+   "records_at": "0x110",
+   "page_at": "0x45615010",
+   "named": 115,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 93,
+    "bone_": 4,
+    "OH_": 20,
+    "PH_": 2
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "SKEL_Spine0"
+   ]
+  },
+  {
+   "offset": 1164029968,
+   "offset_hex": "0x4561B010",
+   "stored": 26061,
+   "resource": "crb_eagle_golden_m_00.#ft",
+   "inflated": 56784,
+   "names": 1058,
+   "bones": 135,
+   "records_at": "0x110",
+   "page_at": "0x45622010",
+   "named": 130,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 96,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 8,
+    "bone_": 5,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164058640,
+   "offset_hex": "0x45622010",
+   "stored": 26217,
+   "resource": "crb_egret_great_m_00.#ft",
+   "inflated": 58320,
+   "names": 1106,
+   "bones": 135,
+   "records_at": "0x110",
+   "page_at": "0x45629010",
+   "named": 130,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 96,
+    "OH_": 23,
+    "bone_": 5,
+    "PH_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164087312,
+   "offset_hex": "0x45629010",
+   "stored": 25800,
+   "resource": "crb_falcon_peregrineamerican_m_00.#ft",
+   "inflated": 56192,
+   "names": 1022,
+   "bones": 124,
+   "records_at": "0x110",
+   "page_at": "0x45630010",
+   "named": 122,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 90,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 6,
+    "bone_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164115984,
+   "offset_hex": "0x45630010",
+   "stored": 24332,
+   "resource": "crb_finch_goldamerican_m_00.#ft",
+   "inflated": 53008,
+   "names": 977,
+   "bones": 124,
+   "records_at": "0x110",
+   "page_at": "0x45637010",
+   "named": 124,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 92,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 6,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164173328,
+   "offset_hex": "0x4563E010",
+   "stored": 27567,
+   "resource": "crb_flamingo_american_m_00.#ft",
+   "inflated": 59536,
+   "names": 1121,
+   "bones": 125,
+   "records_at": "0x110",
+   "page_at": "0x45645010",
+   "named": 124,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 90,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 8,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164202000,
+   "offset_hex": "0x45645010",
+   "stored": 21463,
+   "resource": "crb_frigatebird_magnificent_m_00.#ft",
+   "inflated": 54256,
+   "names": 893,
+   "bones": 128,
+   "records_at": "0x110",
+   "page_at": "0x45659010",
+   "named": 123,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 90,
+    "OH_": 22,
+    "PH_": 2,
+    "bone_": 5,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis"
+   ]
+  },
+  {
+   "offset": 1164226576,
+   "offset_hex": "0x4564B010",
+   "stored": 25589,
+   "resource": "crb_gallinule_purpleamerican_m_00.#ft",
+   "inflated": 56480,
+   "names": 1054,
+   "bones": 132,
+   "records_at": "0x110",
+   "page_at": "0x45652010",
+   "named": 132,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164255248,
+   "offset_hex": "0x45652010",
+   "stored": 26317,
+   "resource": "crb_gannet_northern_m_00.#ft",
+   "inflated": 56528,
+   "names": 1070,
+   "bones": 128,
+   "records_at": "0x110",
+   "page_at": "0x45659010",
+   "named": 125,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 92,
+    "OH_": 22,
+    "PH_": 2,
+    "MH_": 8,
+    "bone_": 3,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis"
+   ]
+  },
+  {
+   "offset": 1164312592,
+   "offset_hex": "0x45660010",
+   "stored": 26560,
+   "resource": "crb_gull_herringamerican_m_00.#ft",
+   "inflated": 57104,
+   "names": 1020,
+   "bones": 134,
+   "records_at": "0x110",
+   "page_at": "0x45667010",
+   "named": 134,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 23,
+    "MH_": 10,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164341264,
+   "offset_hex": "0x45667010",
+   "stored": 26380,
+   "resource": "crb_gull_laughing_m_00.#ft",
+   "inflated": 56512,
+   "names": 1052,
+   "bones": 134,
+   "records_at": "0x110",
+   "page_at": "0x4566E010",
+   "named": 134,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 23,
+    "MH_": 10,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164369936,
+   "offset_hex": "0x4566E010",
+   "stored": 26762,
+   "resource": "crb_gull_mutated_m_00.#ft",
+   "inflated": 57072,
+   "names": 1065,
+   "bones": 135,
+   "records_at": "0x110",
+   "page_at": "0x45675010",
+   "named": 132,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 96,
+    "OH_": 23,
+    "MH_": 10,
+    "PH_": 2,
+    "bone_": 3,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164398608,
+   "offset_hex": "0x45675010",
+   "stored": 26088,
+   "resource": "crb_hawk_shoulderedred_m_00.#ft",
+   "inflated": 56800,
+   "names": 1066,
+   "bones": 135,
+   "records_at": "0x110",
+   "page_at": "0x4567C010",
+   "named": 135,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 99,
+    "OH_": 23,
+    "MH_": 10,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164427280,
+   "offset_hex": "0x4567C010",
+   "stored": 25829,
+   "resource": "crb_hawk_tailedredeastern_m_00.#ft",
+   "inflated": 56176,
+   "names": 1005,
+   "bones": 126,
+   "records_at": "0x110",
+   "page_at": "0x4568A010",
+   "named": 122,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 96,
+    "OH_": 23,
+    "PH_": 2,
+    "bone_": 4,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis"
+   ]
+  },
+  {
+   "offset": 1164455952,
+   "offset_hex": "0x45683010",
+   "stored": 26013,
+   "resource": "crb_heron_bluegreat_m_00.#ft",
+   "inflated": 58368,
+   "names": 1102,
+   "bones": 126,
+   "records_at": "0x110",
+   "page_at": "0x4568A010",
+   "named": 126,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 100,
+    "OH_": 23,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis"
+   ]
+  },
+  {
+   "offset": 1164484624,
+   "offset_hex": "0x4568A010",
+   "stored": 20626,
+   "resource": "crb_heron_common_m_00.#ft",
+   "inflated": 44432,
+   "names": 842,
+   "bones": 124,
+   "records_at": "0x110",
+   "page_at": "0x456AC010",
+   "named": 118,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 92,
+    "OH_": 23,
+    "PH_": 2,
+    "bone_": 6,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164509200,
+   "offset_hex": "0x45690010",
+   "stored": 26113,
+   "resource": "crb_heron_tricolored_m_00.#ft",
+   "inflated": 58656,
+   "names": 1126,
+   "bones": 131,
+   "records_at": "0x110",
+   "page_at": "0x45697010",
+   "named": 131,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 96,
+    "OH_": 24,
+    "PH_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164537872,
+   "offset_hex": "0x45697010",
+   "stored": 25391,
+   "resource": "crb_ibis_glossy_m_00.#ft",
+   "inflated": 57504,
+   "names": 1074,
+   "bones": 131,
+   "records_at": "0x110",
+   "page_at": "0x4569E010",
+   "named": 131,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 96,
+    "OH_": 24,
+    "PH_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164566544,
+   "offset_hex": "0x4569E010",
+   "stored": 25289,
+   "resource": "crb_ibis_whiteamerican_m_00.#ft",
+   "inflated": 57520,
+   "names": 1063,
+   "bones": 128,
+   "records_at": "0x110",
+   "page_at": "0x456A5010",
+   "named": 122,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 88,
+    "OH_": 23,
+    "bone_": 6,
+    "PH_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164595216,
+   "offset_hex": "0x456A5010",
+   "stored": 24989,
+   "resource": "crb_jay_blueflorida_m_00.#ft",
+   "inflated": 54160,
+   "names": 1008,
+   "bones": 124,
+   "records_at": "0x110",
+   "page_at": "0x456AC010",
+   "named": 124,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 92,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 6,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164623888,
+   "offset_hex": "0x456AC010",
+   "stored": 24352,
+   "resource": "crb_jay_scrubflorida_m_00.#ft",
+   "inflated": 53008,
+   "names": 950,
+   "bones": 118,
+   "records_at": "0x110",
+   "page_at": "0x456C1010",
+   "named": 118,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 92,
+    "OH_": 23,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164652560,
+   "offset_hex": "0x456B3010",
+   "stored": 24753,
+   "resource": "crb_killdeer_generic_m_00.#ft",
+   "inflated": 55312,
+   "names": 1081,
+   "bones": 127,
+   "records_at": "0x110",
+   "page_at": "0x456BA010",
+   "named": 126,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 90,
+    "OH_": 23,
+    "MH_": 10,
+    "PH_": 2,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164681232,
+   "offset_hex": "0x456BA010",
+   "stored": 24260,
+   "resource": "crb_loon_common_m_00.#ft",
+   "inflated": 54528,
+   "names": 977,
+   "bones": 118,
+   "records_at": "0x110",
+   "page_at": "0x456C1010",
+   "named": 114,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 88,
+    "OH_": 23,
+    "PH_": 2,
+    "bone_": 4,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164709904,
+   "offset_hex": "0x456C1010",
+   "stored": 23718,
+   "resource": "crb_mockingbird_northern_m_00.#ft",
+   "inflated": 51888,
+   "names": 973,
+   "bones": 124,
+   "records_at": "0x110",
+   "page_at": "0x456C7010",
+   "named": 118,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 92,
+    "OH_": 23,
+    "PH_": 2,
+    "bone_": 6,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164734480,
+   "offset_hex": "0x456C7010",
+   "stored": 24375,
+   "resource": "crb_oriole_baltimore_m_00.#ft",
+   "inflated": 53008,
+   "names": 962,
+   "bones": 109,
+   "records_at": "0x110",
+   "page_at": "0x456CE010",
+   "named": 105,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 92,
+    "OH_": 4,
+    "bone_": 4,
+    "PH_": 2,
+    "MH_": 6,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164816400,
+   "offset_hex": "0x456DB010",
+   "stored": 26474,
+   "resource": "crb_osprey_western_m_00.#ft",
+   "inflated": 57392,
+   "names": 1066,
+   "bones": 135,
+   "records_at": "0x110",
+   "page_at": "0x456E2010",
+   "named": 135,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 99,
+    "OH_": 23,
+    "MH_": 10,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164845072,
+   "offset_hex": "0x456E2010",
+   "stored": 25990,
+   "resource": "crb_owl_barnamerican_m_00.#ft",
+   "inflated": 56800,
+   "names": 1034,
+   "bones": 137,
+   "records_at": "0x110",
+   "page_at": "0x456E9010",
+   "named": 135,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 99,
+    "OH_": 23,
+    "MH_": 10,
+    "PH_": 2,
+    "bone_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164873744,
+   "offset_hex": "0x456E9010",
+   "stored": 26931,
+   "resource": "crb_owl_hornedgreateastern_m_00.#ft",
+   "inflated": 57968,
+   "names": 1131,
+   "bones": 132,
+   "records_at": "0x110",
+   "page_at": "0x456F0010",
+   "named": 130,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 96,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 8,
+    "bone_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164902416,
+   "offset_hex": "0x456F0010",
+   "stored": 26078,
+   "resource": "crb_parakeet_monk_m_00.#ft",
+   "inflated": 56512,
+   "names": 976,
+   "bones": 132,
+   "records_at": "0x110",
+   "page_at": "0x456F7010",
+   "named": 132,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164931088,
+   "offset_hex": "0x456F7010",
+   "stored": 25918,
+   "resource": "crb_parrot_amazonredcrowned_m_00.#ft",
+   "inflated": 55920,
+   "names": 981,
+   "bones": 132,
+   "records_at": "0x110",
+   "page_at": "0x456FE010",
+   "named": 132,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164959760,
+   "offset_hex": "0x456FE010",
+   "stored": 25875,
+   "resource": "crb_parrot_macawblueyellow_m_00.#ft",
+   "inflated": 56528,
+   "names": 992,
+   "bones": 132,
+   "records_at": "0x110",
+   "page_at": "0x45705010",
+   "named": 132,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1164988432,
+   "offset_hex": "0x45705010",
+   "stored": 25615,
+   "resource": "crb_parrot_macawscarlet_m_00.#ft",
+   "inflated": 55904,
+   "names": 1012,
+   "bones": 121,
+   "records_at": "0x110",
+   "page_at": "0x4570C010",
+   "named": 121,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 95,
+    "PH_": 2,
+    "OH_": 23,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh"
+   ]
+  },
+  {
+   "offset": 1165082640,
+   "offset_hex": "0x4571C010",
+   "stored": 24767,
+   "resource": "crb_pelican_browneastern_m_00.#ft",
+   "inflated": 54624,
+   "names": 938,
+   "bones": 125,
+   "records_at": "0x110",
+   "page_at": "0x45723010",
+   "named": 124,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 93,
+    "OH_": 22,
+    "MH_": 6,
+    "PH_": 2,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis"
+   ]
+  },
+  {
+   "offset": 1165139984,
+   "offset_hex": "0x4572A010",
+   "stored": 25185,
+   "resource": "crb_pelican_whiteamerican_m_00.#ft",
+   "inflated": 56064,
+   "names": 946,
+   "bones": 129,
+   "records_at": "0x110",
+   "page_at": "0x45731010",
+   "named": 124,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 90,
+    "OH_": 23,
+    "PH_": 2,
+    "bone_": 5,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1165168656,
+   "offset_hex": "0x45731010",
+   "stored": 26065,
+   "resource": "crb_pigeon_rock_m_00.#ft",
+   "inflated": 55968,
+   "names": 1071,
+   "bones": 124,
+   "records_at": "0x110",
+   "page_at": "0x45738010",
+   "named": 124,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 92,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 6,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1165197328,
+   "offset_hex": "0x45738010",
+   "stored": 24317,
+   "resource": "crb_robin_american_m_00.#ft",
+   "inflated": 53008,
+   "names": 991,
+   "bones": 130,
+   "records_at": "0x110",
+   "page_at": "0x45746010",
+   "named": 124,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 92,
+    "OH_": 23,
+    "PH_": 2,
+    "bone_": 6,
+    "MH_": 6,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1165226000,
+   "offset_hex": "0x4573F010",
+   "stored": 25382,
+   "resource": "crb_sanderling_generic_m_00.#ft",
+   "inflated": 56880,
+   "names": 1112,
+   "bones": 130,
+   "records_at": "0x110",
+   "page_at": "0x45746010",
+   "named": 130,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 96,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1165254672,
+   "offset_hex": "0x45746010",
+   "stored": 25389,
+   "resource": "crb_sandpiper_spotted_m_00.#ft",
+   "inflated": 56304,
+   "names": 1085,
+   "bones": 124,
+   "records_at": "0x110",
+   "page_at": "0x4574D010",
+   "named": 124,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 92,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 6,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1165312016,
+   "offset_hex": "0x45754010",
+   "stored": 26154,
+   "resource": "crb_spoonbill_roseate_m_00.#ft",
+   "inflated": 58688,
+   "names": 1081,
+   "bones": 137,
+   "records_at": "0x110",
+   "page_at": "0x4575B010",
+   "named": 135,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 100,
+    "OH_": 24,
+    "PH_": 2,
+    "bone_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1165340688,
+   "offset_hex": "0x4575B010",
+   "stored": 26193,
+   "resource": "crb_stork_wood_m_00.#ft",
+   "inflated": 58896,
+   "names": 1072,
+   "bones": 137,
+   "records_at": "0x110",
+   "page_at": "0x45762010",
+   "named": 134,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 100,
+    "OH_": 23,
+    "bone_": 3,
+    "PH_": 2,
+    "MH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1165369360,
+   "offset_hex": "0x45762010",
+   "stored": 26706,
+   "resource": "crb_swan_trumpeter_m_00.#ft",
+   "inflated": 58944,
+   "names": 1145,
+   "bones": 134,
+   "records_at": "0x110",
+   "page_at": "0x45769010",
+   "named": 134,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 23,
+    "MH_": 10,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1165398032,
+   "offset_hex": "0x45769010",
+   "stored": 26076,
+   "resource": "crb_tern_caspian_m_00.#ft",
+   "inflated": 56496,
+   "names": 1029,
+   "bones": 135,
+   "records_at": "0x110",
+   "page_at": "0x45780010",
+   "named": 132,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 96,
+    "OH_": 23,
+    "MH_": 10,
+    "PH_": 2,
+    "bone_": 3,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1165426704,
+   "offset_hex": "0x45770010",
+   "stored": 28477,
+   "resource": "crb_turkey_wildflorida_f_00.#ft",
+   "inflated": 62816,
+   "names": 1203,
+   "bones": 142,
+   "records_at": "0x110",
+   "page_at": "0x45778010",
+   "named": 140,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 106,
+    "OH_": 23,
+    "PH_": 2,
+    "MH_": 8,
+    "bone_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1165492240,
+   "offset_hex": "0x45780010",
+   "stored": 26002,
+   "resource": "crb_vulture_black_m_00.#ft",
+   "inflated": 56800,
+   "names": 1061,
+   "bones": 135,
+   "records_at": "0x110",
+   "page_at": "0x45787010",
+   "named": 135,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 99,
+    "OH_": 23,
+    "MH_": 10,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1165520912,
+   "offset_hex": "0x45787010",
+   "stored": 26361,
+   "resource": "crb_vulture_turkey_m_00.#ft",
+   "inflated": 57392,
+   "names": 1035,
+   "bones": 133,
+   "records_at": "0x110",
+   "page_at": "0x4578E010",
+   "named": 128,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 96,
+    "OH_": 23,
+    "PH_": 2,
+    "bone_": 5,
+    "MH_": 6,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1165549584,
+   "offset_hex": "0x4578E010",
+   "stored": 25619,
+   "resource": "crb_woodpecker_cockadedred_m_00.#ft",
+   "inflated": 56224,
+   "names": 997,
+   "bones": 136,
+   "records_at": "0x110",
+   "page_at": "0x45795010",
+   "named": 132,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 100,
+    "OH_": 23,
+    "bone_": 4,
+    "PH_": 2,
+    "MH_": 6,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1165578256,
+   "offset_hex": "0x45795010",
+   "stored": 25896,
+   "resource": "crb_woodpecker_redbellied_m_00.#ft",
+   "inflated": 57088,
+   "names": 1018,
+   "bones": 105,
+   "records_at": "0x110",
+   "page_at": "0x4579C010",
+   "named": 105,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 4,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1165627408,
+   "offset_hex": "0x457A1010",
+   "stored": 10451,
+   "resource": "crc_crab_landcuban_m_00.#ft",
+   "inflated": 26080,
+   "names": 415,
+   "bones": 49,
+   "records_at": "0x110",
+   "page_at": "0x457A7010",
+   "named": 49,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 43,
+    "OH_": 4,
+    "PH_": 2
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1165639696,
+   "offset_hex": "0x457A4010",
+   "stored": 11222,
+   "resource": "crc_crab_secrearo_m_00.#ft",
+   "inflated": 26976,
+   "names": 426,
+   "bones": 49,
+   "records_at": "0x110",
+   "page_at": "0x457A7010",
+   "named": 49,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 43,
+    "OH_": 4,
+    "PH_": 2
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1165692944,
+   "offset_hex": "0x457B1010",
+   "stored": 6708,
+   "resource": "crf_barracuda_great_m_00.#ft",
+   "inflated": 19808,
+   "names": 285,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x457B3010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_PelvicFin1"
+   ]
+  },
+  {
+   "offset": 1165701136,
+   "offset_hex": "0x457B3010",
+   "stored": 6236,
+   "resource": "crf_bass_largemouth_m_00.#ft",
+   "inflated": 18128,
+   "names": 214,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x457B5010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_PelvicFin1"
+   ]
+  },
+  {
+   "offset": 1165709328,
+   "offset_hex": "0x457B5010",
+   "stored": 6635,
+   "resource": "crf_bass_searock_m_00.#ft",
+   "inflated": 19808,
+   "names": 258,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x457B7010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_PelvicFin1"
+   ]
+  },
+  {
+   "offset": 1165717520,
+   "offset_hex": "0x457B7010",
+   "stored": 7699,
+   "resource": "crf_bass_striped_m_00.#ft",
+   "inflated": 22288,
+   "names": 327,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x457B9010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_PelvicFin1"
+   ]
+  },
+  {
+   "offset": 1165725712,
+   "offset_hex": "0x457B9010",
+   "stored": 7309,
+   "resource": "crf_bluegill_generic_m_00.#ft",
+   "inflated": 21568,
+   "names": 318,
+   "bones": 35,
+   "records_at": "0x110",
+   "page_at": "0x457C5010",
+   "named": 35,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 19,
+    "RH_": 10,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "SKEL_Spine0"
+   ]
+  },
+  {
+   "offset": 1165733904,
+   "offset_hex": "0x457BB010",
+   "stored": 6621,
+   "resource": "crf_carp_koi_m_00.#ft",
+   "inflated": 19840,
+   "names": 272,
+   "bones": 36,
+   "records_at": "0x110",
+   "page_at": "0x457BD010",
+   "named": 36,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 5
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_TopFinFront1"
+   ]
+  },
+  {
+   "offset": 1165766672,
+   "offset_hex": "0x457C3010",
+   "stored": 6798,
+   "resource": "crf_chubsucker_lake_m_00.#ft",
+   "inflated": 21104,
+   "names": 255,
+   "bones": 34,
+   "records_at": "0x110",
+   "page_at": "0x457DE010",
+   "named": 34,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 19,
+    "RH_": 10,
+    "FACIAL_": 5
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "SKEL_Spine0"
+   ]
+  },
+  {
+   "offset": 1165783056,
+   "offset_hex": "0x457C7010",
+   "stored": 6370,
+   "resource": "crf_damselfish_yellowtail_m_00.#ft",
+   "inflated": 19232,
+   "names": 281,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x457C9010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "SKEL_Spine0"
+   ]
+  },
+  {
+   "offset": 1165791248,
+   "offset_hex": "0x457C9010",
+   "stored": 7120,
+   "resource": "crf_dolphinfish_common_m_00.#ft",
+   "inflated": 21136,
+   "names": 280,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x457CB010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_PelvicFin1"
+   ]
+  },
+  {
+   "offset": 1165799440,
+   "offset_hex": "0x457CB010",
+   "stored": 6530,
+   "resource": "crf_drum_black_m_00.#ft",
+   "inflated": 19216,
+   "names": 302,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x457D6010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_PelvicFin1"
+   ]
+  },
+  {
+   "offset": 1165844496,
+   "offset_hex": "0x457D6010",
+   "stored": 8724,
+   "resource": "crf_fish_salt_m_00.#ft",
+   "inflated": 23712,
+   "names": 366,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x457D9010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_PelvicFin1"
+   ]
+  },
+  {
+   "offset": 1165856784,
+   "offset_hex": "0x457D9010",
+   "stored": 7963,
+   "resource": "crf_fish_sugar_m_00.#ft",
+   "inflated": 22272,
+   "names": 359,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x457E0010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_Fin1"
+   ]
+  },
+  {
+   "offset": 1165869072,
+   "offset_hex": "0x457DC010",
+   "stored": 5625,
+   "resource": "crf_frankenfish_standard_m_00.#ft",
+   "inflated": 16320,
+   "names": 227,
+   "bones": 34,
+   "records_at": "0x110",
+   "page_at": "0x457DE010",
+   "named": 34,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 19,
+    "RH_": 10,
+    "FACIAL_": 5
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "SKEL_Spine0"
+   ]
+  },
+  {
+   "offset": 1165877264,
+   "offset_hex": "0x457DE010",
+   "stored": 6253,
+   "resource": "crf_gar_florida_m_00.#ft",
+   "inflated": 17728,
+   "names": 273,
+   "bones": 35,
+   "records_at": "0x110",
+   "page_at": "0x457F9010",
+   "named": 34,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 19,
+    "RH_": 10,
+    "FACIAL_": 5,
+    "bone_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "SKEL_Spine0"
+   ]
+  },
+  {
+   "offset": 1165885456,
+   "offset_hex": "0x457E0010",
+   "stored": 7438,
+   "resource": "crf_grouper_black_m_00.#ft",
+   "inflated": 22064,
+   "names": 350,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x457E2010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_Fin1"
+   ]
+  },
+  {
+   "offset": 1165893648,
+   "offset_hex": "0x457E2010",
+   "stored": 6247,
+   "resource": "crf_grouper_goliathatlantic_m_00.#ft",
+   "inflated": 18496,
+   "names": 246,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x457E4010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "SKEL_Spine0"
+   ]
+  },
+  {
+   "offset": 1165901840,
+   "offset_hex": "0x457E4010",
+   "stored": 7093,
+   "resource": "crf_grouper_tiger_m_00.#ft",
+   "inflated": 21712,
+   "names": 308,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x457E6010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_PelvicFin1"
+   ]
+  },
+  {
+   "offset": 1165910032,
+   "offset_hex": "0x457E6010",
+   "stored": 6665,
+   "resource": "crf_grunt_bluestriped_m_00.#ft",
+   "inflated": 19216,
+   "names": 277,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x457EA010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_PelvicFin1"
+   ]
+  },
+  {
+   "offset": 1165926416,
+   "offset_hex": "0x457EA010",
+   "stored": 6731,
+   "resource": "crf_hogfish_generic_m_00.#ft",
+   "inflated": 19808,
+   "names": 283,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x457EC010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_Fin1"
+   ]
+  },
+  {
+   "offset": 1165934608,
+   "offset_hex": "0x457EC010",
+   "stored": 5952,
+   "resource": "crf_jack_ambergreater_m_00.#ft",
+   "inflated": 18128,
+   "names": 235,
+   "bones": 36,
+   "records_at": "0x110",
+   "page_at": "0x457F0010",
+   "named": 36,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 5
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_PelvicFin1"
+   ]
+  },
+  {
+   "offset": 1165950992,
+   "offset_hex": "0x457F0010",
+   "stored": 7025,
+   "resource": "crf_lionfish_red_m_00.#ft",
+   "inflated": 20176,
+   "names": 290,
+   "bones": 36,
+   "records_at": "0x110",
+   "page_at": "0x457F2010",
+   "named": 36,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 5
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_PelvicFin1"
+   ]
+  },
+  {
+   "offset": 1165959184,
+   "offset_hex": "0x457F2010",
+   "stored": 6532,
+   "resource": "crf_mackerel_spanishatlantic_m_00.#ft",
+   "inflated": 19216,
+   "names": 247,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x457F5010",
+   "named": 36,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 5,
+    "bone_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_Fin1"
+   ]
+  },
+  {
+   "offset": 1165971472,
+   "offset_hex": "0x457F5010",
+   "stored": 7007,
+   "resource": "crf_parrotfish_stoplight_m_00.#ft",
+   "inflated": 20912,
+   "names": 263,
+   "bones": 34,
+   "records_at": "0x110",
+   "page_at": "0x457F7010",
+   "named": 34,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 19,
+    "RH_": 10,
+    "FACIAL_": 5
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_PelvicFin1"
+   ]
+  },
+  {
+   "offset": 1166000144,
+   "offset_hex": "0x457FC010",
+   "stored": 6737,
+   "resource": "crf_porgy_littlehead_m_00.#ft",
+   "inflated": 20256,
+   "names": 265,
+   "bones": 36,
+   "records_at": "0x110",
+   "page_at": "0x45809010",
+   "named": 36,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 5
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_TopFinFront1"
+   ]
+  },
+  {
+   "offset": 1166053392,
+   "offset_hex": "0x45809010",
+   "stored": 7982,
+   "resource": "crf_sailfish_atlantic_m_00.#ft",
+   "inflated": 23728,
+   "names": 339,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x45824010",
+   "named": 36,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 5,
+    "bone_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_Fin1"
+   ]
+  },
+  {
+   "offset": 1166065680,
+   "offset_hex": "0x4580C010",
+   "stored": 13397,
+   "resource": "crf_shark_blacktip_m_00.#ft",
+   "inflated": 29680,
+   "names": 530,
+   "bones": 60,
+   "records_at": "0x110",
+   "page_at": "0x45810010",
+   "named": 60,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 48,
+    "OH_": 3,
+    "RH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Mover",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166082064,
+   "offset_hex": "0x45810010",
+   "stored": 13477,
+   "resource": "crf_shark_bull_m_00.#ft",
+   "inflated": 29936,
+   "names": 512,
+   "bones": 60,
+   "records_at": "0x110",
+   "page_at": "0x45814010",
+   "named": 60,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 48,
+    "OH_": 3,
+    "RH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Mover",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166098448,
+   "offset_hex": "0x45814010",
+   "stored": 13777,
+   "resource": "crf_shark_hammerheadgreat_m_00.#ft",
+   "inflated": 30416,
+   "names": 531,
+   "bones": 57,
+   "records_at": "0x110",
+   "page_at": "0x45818010",
+   "named": 56,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 45,
+    "OH_": 3,
+    "RH_": 7,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Mover",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166163984,
+   "offset_hex": "0x45824010",
+   "stored": 7591,
+   "resource": "crf_snapper_rednorthern_m_00.#ft",
+   "inflated": 23424,
+   "names": 348,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x45826010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_PelvicFin1"
+   ]
+  },
+  {
+   "offset": 1166172176,
+   "offset_hex": "0x45826010",
+   "stored": 6831,
+   "resource": "crf_snapper_yellowtail_m_00.#ft",
+   "inflated": 20288,
+   "names": 281,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x45828010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_PelvicFin1"
+   ]
+  },
+  {
+   "offset": 1166180368,
+   "offset_hex": "0x45828010",
+   "stored": 7918,
+   "resource": "crf_snook_common_m_00.#ft",
+   "inflated": 21856,
+   "names": 350,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x4582B010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_PelvicFin1"
+   ]
+  },
+  {
+   "offset": 1166192656,
+   "offset_hex": "0x4582B010",
+   "stored": 6772,
+   "resource": "crf_spadefish_atlantic_m_00.#ft",
+   "inflated": 19808,
+   "names": 286,
+   "bones": 37,
+   "records_at": "0x110",
+   "page_at": "0x45830010",
+   "named": 37,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 6
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_PelvicFin1"
+   ]
+  },
+  {
+   "offset": 1166213136,
+   "offset_hex": "0x45830010",
+   "stored": 6680,
+   "resource": "crf_sunfish_redbreast_m_00.#ft",
+   "inflated": 19808,
+   "names": 293,
+   "bones": 36,
+   "records_at": "0x110",
+   "page_at": "0x45836010",
+   "named": 36,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 5
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_Fin1"
+   ]
+  },
+  {
+   "offset": 1166237712,
+   "offset_hex": "0x45836010",
+   "stored": 7184,
+   "resource": "crf_tuna_bluefinatlantic_m_00.#ft",
+   "inflated": 22272,
+   "names": 325,
+   "bones": 36,
+   "records_at": "0x110",
+   "page_at": "0x45838010",
+   "named": 36,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 20,
+    "RH_": 11,
+    "FACIAL_": 5
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "RH_L_Fin1"
+   ]
+  },
+  {
+   "offset": 1166323728,
+   "offset_hex": "0x4584B010",
+   "stored": 27860,
+   "resource": "crm_bear_blackamerican_m_00.#ft",
+   "inflated": 62544,
+   "names": 1271,
+   "bones": 154,
+   "records_at": "0x110",
+   "page_at": "0x45852010",
+   "named": 148,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 61,
+    "OH_": 23,
+    "MH_": 48,
+    "bone_": 6,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166352400,
+   "offset_hex": "0x45852010",
+   "stored": 28722,
+   "resource": "crm_bear_legendary_m_00.#ft",
+   "inflated": 64288,
+   "names": 1284,
+   "bones": 148,
+   "records_at": "0x110",
+   "page_at": "0x4585A010",
+   "named": 148,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 61,
+    "OH_": 23,
+    "MH_": 48,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "MH_Tail_End"
+   ]
+  },
+  {
+   "offset": 1166385168,
+   "offset_hex": "0x4585A010",
+   "stored": 27771,
+   "resource": "crm_bear_polar_f_00.#ft",
+   "inflated": 62544,
+   "names": 1254,
+   "bones": 131,
+   "records_at": "0x110",
+   "page_at": "0x45866010",
+   "named": 125,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 45,
+    "OH_": 23,
+    "MH_": 41,
+    "IK_": 4,
+    "bone_": 6,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166413840,
+   "offset_hex": "0x45861010",
+   "stored": 19624,
+   "resource": "crm_bear_polar_m_00.#ft",
+   "inflated": 38128,
+   "names": 737,
+   "bones": 105,
+   "records_at": "0x110",
+   "page_at": "0x4586D010",
+   "named": 105,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 4,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166434320,
+   "offset_hex": "0x45866010",
+   "stored": 25890,
+   "resource": "crm_boar_legendary_m_00.#ft",
+   "inflated": 59840,
+   "names": 1045,
+   "bones": 131,
+   "records_at": "0x110",
+   "page_at": "0x45872010",
+   "named": 131,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 49,
+    "OH_": 23,
+    "MH_": 41,
+    "IK_": 6,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166462992,
+   "offset_hex": "0x4586D010",
+   "stored": 19629,
+   "resource": "crm_boar_rarespotted_m_00.#ft",
+   "inflated": 38144,
+   "names": 737,
+   "bones": 105,
+   "records_at": "0x110",
+   "page_at": "0x45881010",
+   "named": 105,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 4,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166516240,
+   "offset_hex": "0x4587A010",
+   "stored": 26297,
+   "resource": "crm_bobcat_florida_m_00.#ft",
+   "inflated": 60944,
+   "names": 1136,
+   "bones": 138,
+   "records_at": "0x110",
+   "page_at": "0x4588B010",
+   "named": 136,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 57,
+    "OH_": 23,
+    "MH_": 40,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166544912,
+   "offset_hex": "0x45881010",
+   "stored": 19629,
+   "resource": "crm_bobcat_rareblack_m_00.#ft",
+   "inflated": 38144,
+   "names": 737,
+   "bones": 105,
+   "records_at": "0x110",
+   "page_at": "0x45886010",
+   "named": 105,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 4,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166585872,
+   "offset_hex": "0x4588B010",
+   "stored": 27007,
+   "resource": "crm_cat_feral_m_00.#ft",
+   "inflated": 60304,
+   "names": 1149,
+   "bones": 143,
+   "records_at": "0x110",
+   "page_at": "0x45892010",
+   "named": 138,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 59,
+    "OH_": 23,
+    "MH_": 40,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 5,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166643216,
+   "offset_hex": "0x45899010",
+   "stored": 25586,
+   "resource": "crm_cattle_holstein_f_00.#ft",
+   "inflated": 62416,
+   "names": 1035,
+   "bones": 127,
+   "records_at": "0x110",
+   "page_at": "0x458A0010",
+   "named": 126,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 50,
+    "OH_": 23,
+    "MH_": 38,
+    "IK_": 4,
+    "PH_": 8,
+    "BM_": 2,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166671888,
+   "offset_hex": "0x458A0010",
+   "stored": 25245,
+   "resource": "crm_cattle_holstein_m_00.#ft",
+   "inflated": 62480,
+   "names": 1044,
+   "bones": 126,
+   "records_at": "0x110",
+   "page_at": "0x458A7010",
+   "named": 126,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 50,
+    "OH_": 23,
+    "MH_": 38,
+    "IK_": 4,
+    "PH_": 8,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166700560,
+   "offset_hex": "0x458A7010",
+   "stored": 25584,
+   "resource": "crm_cattle_runaway_f_00.#ft",
+   "inflated": 62416,
+   "names": 1035,
+   "bones": 126,
+   "records_at": "0x110",
+   "page_at": "0x458AE010",
+   "named": 126,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 50,
+    "OH_": 23,
+    "MH_": 38,
+    "IK_": 4,
+    "PH_": 8,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166814304,
+   "offset_hex": "0x458C2C60",
+   "stored": 2249,
+   "resource": "crm_chimpanzee_western_m_00.#ft",
+   "inflated": 7952,
+   "names": 252,
+   "bones": 160,
+   "records_at": "0x110",
+   "page_at": "0x458C4010",
+   "named": 160,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 97,
+    "OH_": 4,
+    "MH_": 43,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Pelvis"
+   ]
+  },
+  {
+   "offset": 1166860304,
+   "offset_hex": "0x458CE010",
+   "stored": 27077,
+   "resource": "crm_coyote_legendary_m_00.#ft",
+   "inflated": 60944,
+   "names": 1121,
+   "bones": 140,
+   "records_at": "0x110",
+   "page_at": "0x458D5010",
+   "named": 139,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 23,
+    "MH_": 40,
+    "bone_": 1,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166888976,
+   "offset_hex": "0x458D5010",
+   "stored": 27004,
+   "resource": "crm_coyote_m_00.#ft",
+   "inflated": 60912,
+   "names": 1105,
+   "bones": 129,
+   "records_at": "0x110",
+   "page_at": "0x458DC010",
+   "named": 125,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 47,
+    "OH_": 23,
+    "MH_": 39,
+    "bone_": 4,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166917648,
+   "offset_hex": "0x458DC010",
+   "stored": 24316,
+   "resource": "crm_deer_agh_f_00.#ft",
+   "inflated": 59152,
+   "names": 1053,
+   "bones": 129,
+   "records_at": "0x110",
+   "page_at": "0x458FD010",
+   "named": 129,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 49,
+    "OH_": 23,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166946320,
+   "offset_hex": "0x458E3010",
+   "stored": 25760,
+   "resource": "crm_deer_agh_m_00.#ft",
+   "inflated": 61616,
+   "names": 1071,
+   "bones": 134,
+   "records_at": "0x110",
+   "page_at": "0x458EA010",
+   "named": 134,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 48,
+    "OH_": 23,
+    "MH_": 47,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1166974992,
+   "offset_hex": "0x458EA010",
+   "stored": 25719,
+   "resource": "crm_deer_aghlegendary_m_00.#ft",
+   "inflated": 61664,
+   "names": 1070,
+   "bones": 134,
+   "records_at": "0x110",
+   "page_at": "0x458F1010",
+   "named": 134,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 48,
+    "OH_": 23,
+    "MH_": 47,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167003664,
+   "offset_hex": "0x458F1010",
+   "stored": 25718,
+   "resource": "crm_deer_legendary_m_00.#ft",
+   "inflated": 61664,
+   "names": 1070,
+   "bones": 129,
+   "records_at": "0x110",
+   "page_at": "0x458FD010",
+   "named": 126,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 48,
+    "OH_": 23,
+    "MH_": 39,
+    "bone_": 3,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167110160,
+   "offset_hex": "0x4590B010",
+   "stored": 27053,
+   "resource": "crm_dog_boxer_f_00.#ft",
+   "inflated": 61936,
+   "names": 1117,
+   "bones": 141,
+   "records_at": "0x110",
+   "page_at": "0x45912010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167138832,
+   "offset_hex": "0x45912010",
+   "stored": 26908,
+   "resource": "crm_dog_boxer_m_00.#ft",
+   "inflated": 61936,
+   "names": 1113,
+   "bones": 141,
+   "records_at": "0x110",
+   "page_at": "0x45919010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167167504,
+   "offset_hex": "0x45919010",
+   "stored": 26887,
+   "resource": "crm_dog_boxerstray_m_00.#ft",
+   "inflated": 61936,
+   "names": 1125,
+   "bones": 138,
+   "records_at": "0x110",
+   "page_at": "0x45920010",
+   "named": 137,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 56,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167196176,
+   "offset_hex": "0x45920010",
+   "stored": 26136,
+   "resource": "crm_dog_bulldogfrench_f_00.#ft",
+   "inflated": 59632,
+   "names": 1043,
+   "bones": 144,
+   "records_at": "0x110",
+   "page_at": "0x45927010",
+   "named": 138,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 56,
+    "OH_": 25,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 6,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167224848,
+   "offset_hex": "0x45927010",
+   "stored": 27101,
+   "resource": "crm_dog_bulldogfrench_m_00.#ft",
+   "inflated": 61344,
+   "names": 1100,
+   "bones": 140,
+   "records_at": "0x110",
+   "page_at": "0x4592E010",
+   "named": 140,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 56,
+    "OH_": 25,
+    "MH_": 43,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167253520,
+   "offset_hex": "0x4592E010",
+   "stored": 26202,
+   "resource": "crm_dog_bulldogfrenchstray_m_00.#ft",
+   "inflated": 60224,
+   "names": 1063,
+   "bones": 142,
+   "records_at": "0x110",
+   "page_at": "0x45935010",
+   "named": 138,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 56,
+    "OH_": 25,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 4,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167282192,
+   "offset_hex": "0x45935010",
+   "stored": 27805,
+   "resource": "crm_dog_carolina_m_00.#ft",
+   "inflated": 61520,
+   "names": 1104,
+   "bones": 142,
+   "records_at": "0x110",
+   "page_at": "0x4593C010",
+   "named": 142,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 25,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167310864,
+   "offset_hex": "0x4593C010",
+   "stored": 27815,
+   "resource": "crm_dog_carolinastray_f_00.#ft",
+   "inflated": 61520,
+   "names": 1104,
+   "bones": 142,
+   "records_at": "0x110",
+   "page_at": "0x45943010",
+   "named": 142,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 25,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167339536,
+   "offset_hex": "0x45943010",
+   "stored": 27820,
+   "resource": "crm_dog_carolinastray_m_00.#ft",
+   "inflated": 61520,
+   "names": 1103,
+   "bones": 140,
+   "records_at": "0x110",
+   "page_at": "0x4594A010",
+   "named": 140,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 40,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167368208,
+   "offset_hex": "0x4594A010",
+   "stored": 27134,
+   "resource": "crm_dog_catahoulacur_f_00.#ft",
+   "inflated": 61072,
+   "names": 1080,
+   "bones": 140,
+   "records_at": "0x110",
+   "page_at": "0x45951010",
+   "named": 140,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 40,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167396880,
+   "offset_hex": "0x45951010",
+   "stored": 27391,
+   "resource": "crm_dog_catahoulacur_m_00.#ft",
+   "inflated": 61072,
+   "names": 1078,
+   "bones": 140,
+   "records_at": "0x110",
+   "page_at": "0x45958010",
+   "named": 140,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 40,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167425552,
+   "offset_hex": "0x45958010",
+   "stored": 27395,
+   "resource": "crm_dog_catahoulacurstray_m_00.#ft",
+   "inflated": 61088,
+   "names": 1086,
+   "bones": 142,
+   "records_at": "0x110",
+   "page_at": "0x4595F010",
+   "named": 140,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 40,
+    "bone_": 2,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167454224,
+   "offset_hex": "0x4595F010",
+   "stored": 27095,
+   "resource": "crm_dog_chihuahua_f_00.#ft",
+   "inflated": 61376,
+   "names": 1086,
+   "bones": 142,
+   "records_at": "0x110",
+   "page_at": "0x45966010",
+   "named": 142,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 25,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167482896,
+   "offset_hex": "0x45966010",
+   "stored": 27195,
+   "resource": "crm_dog_chihuahua_m_00.#ft",
+   "inflated": 61376,
+   "names": 1064,
+   "bones": 141,
+   "records_at": "0x110",
+   "page_at": "0x4596D010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167511568,
+   "offset_hex": "0x4596D010",
+   "stored": 26898,
+   "resource": "crm_dog_chihuahuastray_m_00.#ft",
+   "inflated": 61088,
+   "names": 1080,
+   "bones": 141,
+   "records_at": "0x110",
+   "page_at": "0x45974010",
+   "named": 140,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 23,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167540240,
+   "offset_hex": "0x45974010",
+   "stored": 27809,
+   "resource": "crm_dog_collieborder_f_00.#ft",
+   "inflated": 61232,
+   "names": 1104,
+   "bones": 141,
+   "records_at": "0x110",
+   "page_at": "0x4597B010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167568912,
+   "offset_hex": "0x4597B010",
+   "stored": 27733,
+   "resource": "crm_dog_collieborder_m_00.#ft",
+   "inflated": 61232,
+   "names": 1080,
+   "bones": 141,
+   "records_at": "0x110",
+   "page_at": "0x45982010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167597584,
+   "offset_hex": "0x45982010",
+   "stored": 27797,
+   "resource": "crm_dog_collieborderstray_m_00.#ft",
+   "inflated": 61248,
+   "names": 1099,
+   "bones": 133,
+   "records_at": "0x110",
+   "page_at": "0x45989010",
+   "named": 133,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 59,
+    "OH_": 23,
+    "MH_": 38,
+    "IK_": 4,
+    "PH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167654928,
+   "offset_hex": "0x45990010",
+   "stored": 27260,
+   "resource": "crm_dog_foxhoundamerican_f_00.#ft",
+   "inflated": 61344,
+   "names": 1094,
+   "bones": 141,
+   "records_at": "0x110",
+   "page_at": "0x45997010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167683600,
+   "offset_hex": "0x45997010",
+   "stored": 27348,
+   "resource": "crm_dog_foxhoundamerican_m_00.#ft",
+   "inflated": 61344,
+   "names": 1105,
+   "bones": 141,
+   "records_at": "0x110",
+   "page_at": "0x459A3010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167732752,
+   "offset_hex": "0x459A3010",
+   "stored": 26447,
+   "resource": "crm_dog_malinoisbelgian_f_00.#ft",
+   "inflated": 61328,
+   "names": 1099,
+   "bones": 144,
+   "records_at": "0x110",
+   "page_at": "0x459AA010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 3,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167761424,
+   "offset_hex": "0x459AA010",
+   "stored": 26931,
+   "resource": "crm_dog_malinoisbelgian_m_00.#ft",
+   "inflated": 62176,
+   "names": 1125,
+   "bones": 142,
+   "records_at": "0x110",
+   "page_at": "0x459B1010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167790096,
+   "offset_hex": "0x459B1010",
+   "stored": 27401,
+   "resource": "crm_dog_maltese_f_00.#ft",
+   "inflated": 61648,
+   "names": 1093,
+   "bones": 143,
+   "records_at": "0x110",
+   "page_at": "0x459B8010",
+   "named": 142,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 25,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167818768,
+   "offset_hex": "0x459B8010",
+   "stored": 27622,
+   "resource": "crm_dog_maltese_m_00.#ft",
+   "inflated": 61952,
+   "names": 1073,
+   "bones": 142,
+   "records_at": "0x110",
+   "page_at": "0x459BF010",
+   "named": 142,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 25,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167847440,
+   "offset_hex": "0x459BF010",
+   "stored": 26615,
+   "resource": "crm_dog_pinscherdoberman_f_00.#ft",
+   "inflated": 61568,
+   "names": 1063,
+   "bones": 142,
+   "records_at": "0x110",
+   "page_at": "0x459C6010",
+   "named": 142,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 25,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167876112,
+   "offset_hex": "0x459C6010",
+   "stored": 26572,
+   "resource": "crm_dog_pinscherdoberman_m_00.#ft",
+   "inflated": 61568,
+   "names": 1052,
+   "bones": 141,
+   "records_at": "0x110",
+   "page_at": "0x459CD010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167904784,
+   "offset_hex": "0x459CD010",
+   "stored": 27488,
+   "resource": "crm_dog_poodlestandard_f_00.#ft",
+   "inflated": 61344,
+   "names": 1106,
+   "bones": 142,
+   "records_at": "0x110",
+   "page_at": "0x459D4010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167933456,
+   "offset_hex": "0x459D4010",
+   "stored": 27536,
+   "resource": "crm_dog_poodlestandard_m_00.#ft",
+   "inflated": 61632,
+   "names": 1125,
+   "bones": 142,
+   "records_at": "0x110",
+   "page_at": "0x459DB010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167962128,
+   "offset_hex": "0x459DB010",
+   "stored": 27316,
+   "resource": "crm_dog_retrieverlabrador_m_00.#ft",
+   "inflated": 61536,
+   "names": 1083,
+   "bones": 142,
+   "records_at": "0x110",
+   "page_at": "0x459E2010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1167990800,
+   "offset_hex": "0x459E2010",
+   "stored": 27316,
+   "resource": "crm_dog_retrieverlabradorstray_f_00.#ft",
+   "inflated": 61552,
+   "names": 1079,
+   "bones": 141,
+   "records_at": "0x110",
+   "page_at": "0x459E9010",
+   "named": 140,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 23,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168019472,
+   "offset_hex": "0x459E9010",
+   "stored": 27150,
+   "resource": "crm_dog_retrieverlabradorstray_m_00.#ft",
+   "inflated": 61264,
+   "names": 1078,
+   "bones": 141,
+   "records_at": "0x110",
+   "page_at": "0x459F0010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168048144,
+   "offset_hex": "0x459F0010",
+   "stored": 26550,
+   "resource": "crm_dog_rottweiler_f_00.#ft",
+   "inflated": 61264,
+   "names": 1069,
+   "bones": 142,
+   "records_at": "0x110",
+   "page_at": "0x459F7010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168076816,
+   "offset_hex": "0x459F7010",
+   "stored": 26789,
+   "resource": "crm_dog_rottweiler_m_00.#ft",
+   "inflated": 61552,
+   "names": 1079,
+   "bones": 141,
+   "records_at": "0x110",
+   "page_at": "0x459FE010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168105488,
+   "offset_hex": "0x459FE010",
+   "stored": 26642,
+   "resource": "crm_dog_rottweilerstray_m_00.#ft",
+   "inflated": 61280,
+   "names": 1060,
+   "bones": 141,
+   "records_at": "0x110",
+   "page_at": "0x45A05010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168134160,
+   "offset_hex": "0x45A05010",
+   "stored": 27733,
+   "resource": "crm_dog_shepherdaustralian_m_00.#ft",
+   "inflated": 61376,
+   "names": 1098,
+   "bones": 146,
+   "records_at": "0x110",
+   "page_at": "0x45A0C010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 5,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168162832,
+   "offset_hex": "0x45A0C010",
+   "stored": 26982,
+   "resource": "crm_dog_shepherdgerman_f_00.#ft",
+   "inflated": 62704,
+   "names": 1092,
+   "bones": 143,
+   "records_at": "0x110",
+   "page_at": "0x45A13010",
+   "named": 142,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 25,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168191504,
+   "offset_hex": "0x45A13010",
+   "stored": 26669,
+   "resource": "crm_dog_shepherdgerman_m_00.#ft",
+   "inflated": 61840,
+   "names": 1082,
+   "bones": 142,
+   "records_at": "0x110",
+   "page_at": "0x45A1A010",
+   "named": 142,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 25,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168220176,
+   "offset_hex": "0x45A1A010",
+   "stored": 26532,
+   "resource": "crm_dog_shepherdgermanstray_m_00.#ft",
+   "inflated": 61584,
+   "names": 1071,
+   "bones": 141,
+   "records_at": "0x110",
+   "page_at": "0x45A21010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168248848,
+   "offset_hex": "0x45A21010",
+   "stored": 26461,
+   "resource": "crm_dog_terrierbullpitamerican_f_00.#ft",
+   "inflated": 61296,
+   "names": 1065,
+   "bones": 141,
+   "records_at": "0x110",
+   "page_at": "0x45A28010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168277520,
+   "offset_hex": "0x45A28010",
+   "stored": 26457,
+   "resource": "crm_dog_terrierbullpitamerican_m_00.#ft",
+   "inflated": 61296,
+   "names": 1060,
+   "bones": 141,
+   "records_at": "0x110",
+   "page_at": "0x45A2F010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168306192,
+   "offset_hex": "0x45A2F010",
+   "stored": 26452,
+   "resource": "crm_dog_terrierbullpitamericanstray_m_00.#ft",
+   "inflated": 61296,
+   "names": 1075,
+   "bones": 143,
+   "records_at": "0x110",
+   "page_at": "0x45A36010",
+   "named": 141,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 24,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168334864,
+   "offset_hex": "0x45A36010",
+   "stored": 27486,
+   "resource": "crm_dog_terrieryorkshire_f_00.#ft",
+   "inflated": 61632,
+   "names": 1048,
+   "bones": 142,
+   "records_at": "0x110",
+   "page_at": "0x45A3D010",
+   "named": 142,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 25,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168363536,
+   "offset_hex": "0x45A3D010",
+   "stored": 27485,
+   "resource": "crm_dog_terrieryorkshire_m_00.#ft",
+   "inflated": 61328,
+   "names": 1038,
+   "bones": 140,
+   "records_at": "0x110",
+   "page_at": "0x45A4F010",
+   "named": 140,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 23,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168392208,
+   "offset_hex": "0x45A44010",
+   "stored": 19648,
+   "resource": "crm_dog_terrieryorkshirestray_m_00.#ft",
+   "inflated": 38176,
+   "names": 737,
+   "bones": 105,
+   "records_at": "0x110",
+   "page_at": "0x45A5D010",
+   "named": 105,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 4,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168412688,
+   "offset_hex": "0x45A49010",
+   "stored": 10649,
+   "resource": "crm_dolphin_bottlenosecommon_m_00.#ft",
+   "inflated": 29216,
+   "names": 424,
+   "bones": 52,
+   "records_at": "0x110",
+   "page_at": "0x45A4C010",
+   "named": 52,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 25,
+    "OH_": 21,
+    "RH_": 5,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168437264,
+   "offset_hex": "0x45A4F010",
+   "stored": 27585,
+   "resource": "crm_fox_gray_m_00.#ft",
+   "inflated": 61600,
+   "names": 1104,
+   "bones": 139,
+   "records_at": "0x110",
+   "page_at": "0x45A56010",
+   "named": 139,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 23,
+    "MH_": 40,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168465936,
+   "offset_hex": "0x45A56010",
+   "stored": 26996,
+   "resource": "crm_fox_legendary_m_00.#ft",
+   "inflated": 61424,
+   "names": 1084,
+   "bones": 140,
+   "records_at": "0x110",
+   "page_at": "0x45A67010",
+   "named": 139,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 60,
+    "OH_": 23,
+    "MH_": 40,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168494608,
+   "offset_hex": "0x45A5D010",
+   "stored": 19631,
+   "resource": "crm_fox_rareblack_m_00.#ft",
+   "inflated": 38144,
+   "names": 737,
+   "bones": 105,
+   "records_at": "0x110",
+   "page_at": "0x45A62010",
+   "named": 105,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 4,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168515088,
+   "offset_hex": "0x45A62010",
+   "stored": 19626,
+   "resource": "crm_fox_raregolden_m_00.#ft",
+   "inflated": 38144,
+   "names": 737,
+   "bones": 105,
+   "records_at": "0x110",
+   "page_at": "0x45A74010",
+   "named": 105,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 4,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168535568,
+   "offset_hex": "0x45A67010",
+   "stored": 27297,
+   "resource": "crm_fox_redamerican_m_00.#ft",
+   "inflated": 61712,
+   "names": 1089,
+   "bones": 127,
+   "records_at": "0x110",
+   "page_at": "0x45A6E010",
+   "named": 124,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 45,
+    "OH_": 24,
+    "MH_": 39,
+    "bone_": 3,
+    "IK_": 4,
+    "PH_": 9,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168564240,
+   "offset_hex": "0x45A6E010",
+   "stored": 23197,
+   "resource": "crm_goat_alpine_f_00.#ft",
+   "inflated": 58240,
+   "names": 983,
+   "bones": 120,
+   "records_at": "0x110",
+   "page_at": "0x45A7E010",
+   "named": 114,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 37,
+    "OH_": 23,
+    "MH_": 39,
+    "bone_": 6,
+    "IK_": 4,
+    "PH_": 8,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168588816,
+   "offset_hex": "0x45A74010",
+   "stored": 19626,
+   "resource": "crm_goat_alpine_m_00.#ft",
+   "inflated": 38144,
+   "names": 737,
+   "bones": 105,
+   "records_at": "0x110",
+   "page_at": "0x45A79010",
+   "named": 105,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 4,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168609296,
+   "offset_hex": "0x45A79010",
+   "stored": 19628,
+   "resource": "crm_goat_dtchdt_m_00.#ft",
+   "inflated": 38144,
+   "names": 737,
+   "bones": 105,
+   "records_at": "0x110",
+   "page_at": "0x45A87010",
+   "named": 105,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 4,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168629776,
+   "offset_hex": "0x45A7E010",
+   "stored": 23399,
+   "resource": "crm_horse_generic_m_00.#ft",
+   "inflated": 57696,
+   "names": 938,
+   "bones": 78,
+   "records_at": "0x110",
+   "page_at": "0x45A84010",
+   "named": 77,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 41,
+    "IK_": 4,
+    "PH_": 8,
+    "OH_": 23,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis",
+    "SKEL_L_Thigh"
+   ]
+  },
+  {
+   "offset": 1168717088,
+   "offset_hex": "0x45A93520",
+   "stored": 3652,
+   "resource": "crm_macaque_rhesus_m_00.#ft",
+   "inflated": 10976,
+   "names": 282,
+   "bones": 186,
+   "records_at": "0x110",
+   "page_at": "0x45A9A010",
+   "named": 185,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 102,
+    "OH_": 26,
+    "MH_": 43,
+    "IK_": 4,
+    "PH_": 9,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "OH_TorsoDir"
+   ]
+  },
+  {
+   "offset": 1168810000,
+   "offset_hex": "0x45AAA010",
+   "stored": 24386,
+   "resource": "crm_muskrat_roundtailed_m_00.#ft",
+   "inflated": 57536,
+   "names": 992,
+   "bones": 131,
+   "records_at": "0x110",
+   "page_at": "0x45AB1010",
+   "named": 131,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 63,
+    "OH_": 23,
+    "MH_": 32,
+    "IK_": 4,
+    "PH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168949264,
+   "offset_hex": "0x45ACC010",
+   "stored": 28400,
+   "resource": "crm_panther_black_m_00.#ft",
+   "inflated": 64656,
+   "names": 1134,
+   "bones": 149,
+   "records_at": "0x110",
+   "page_at": "0x45AD5010",
+   "named": 148,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 64,
+    "OH_": 23,
+    "MH_": 47,
+    "IK_": 4,
+    "PH_": 8,
+    "BM_": 2,
+    "bone_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1168986128,
+   "offset_hex": "0x45AD5010",
+   "stored": 28661,
+   "resource": "crm_panther_florida_m_00.#ft",
+   "inflated": 64960,
+   "names": 1149,
+   "bones": 149,
+   "records_at": "0x110",
+   "page_at": "0x45ADD010",
+   "named": 149,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 64,
+    "OH_": 23,
+    "MH_": 47,
+    "IK_": 4,
+    "PH_": 8,
+    "BM_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169018896,
+   "offset_hex": "0x45ADD010",
+   "stored": 29009,
+   "resource": "crm_panther_legendary_m_00.#ft",
+   "inflated": 65264,
+   "names": 1177,
+   "bones": 129,
+   "records_at": "0x110",
+   "page_at": "0x45AEA010",
+   "named": 128,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 49,
+    "OH_": 23,
+    "MH_": 41,
+    "IK_": 4,
+    "PH_": 8,
+    "BM_": 2,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169072144,
+   "offset_hex": "0x45AEA010",
+   "stored": 24894,
+   "resource": "crm_pig_yorkshireamerican_m_00.#ft",
+   "inflated": 57312,
+   "names": 1017,
+   "bones": 98,
+   "records_at": "0x110",
+   "page_at": "0x45AF1010",
+   "named": 94,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 39,
+    "OH_": 23,
+    "MH_": 19,
+    "bone_": 4,
+    "IK_": 4,
+    "PH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169100816,
+   "offset_hex": "0x45AF1010",
+   "stored": 19179,
+   "resource": "crm_rabbit_cottontaileastern_m_00.#ft",
+   "inflated": 46464,
+   "names": 805,
+   "bones": 98,
+   "records_at": "0x110",
+   "page_at": "0x45AF6010",
+   "named": 98,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 43,
+    "OH_": 23,
+    "MH_": 19,
+    "IK_": 4,
+    "PH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169145872,
+   "offset_hex": "0x45AFC010",
+   "stored": 26839,
+   "resource": "crm_raccoon_northern_m_00.#ft",
+   "inflated": 62432,
+   "names": 1072,
+   "bones": 124,
+   "records_at": "0x110",
+   "page_at": "0x45B03010",
+   "named": 121,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 53,
+    "OH_": 23,
+    "MH_": 32,
+    "IK_": 4,
+    "PH_": 8,
+    "bone_": 3,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169174544,
+   "offset_hex": "0x45B03010",
+   "stored": 24378,
+   "resource": "crm_rat_brown_m_00.#ft",
+   "inflated": 55088,
+   "names": 942,
+   "bones": 95,
+   "records_at": "0x110",
+   "page_at": "0x45B18010",
+   "named": 95,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 55,
+    "OH_": 23,
+    "IK_": 4,
+    "MH_": 4,
+    "PH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169231888,
+   "offset_hex": "0x45B11010",
+   "stored": 25905,
+   "resource": "crm_skunk_spottedeastern_m_00.#ft",
+   "inflated": 59184,
+   "names": 1050,
+   "bones": 95,
+   "records_at": "0x110",
+   "page_at": "0x45B18010",
+   "named": 94,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 54,
+    "OH_": 23,
+    "IK_": 4,
+    "MH_": 4,
+    "PH_": 8,
+    "bone_": 1,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169313808,
+   "offset_hex": "0x45B25010",
+   "stored": 13395,
+   "resource": "crm_whale_humpback_m_00.#ft",
+   "inflated": 34816,
+   "names": 522,
+   "bones": 58,
+   "records_at": "0x110",
+   "page_at": "0x45B29010",
+   "named": 58,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 38,
+    "OH_": 20
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "SKEL_Spine_Root",
+    "SKEL_Pelvis"
+   ]
+  },
+  {
+   "offset": 1169342480,
+   "offset_hex": "0x45B2C010",
+   "stored": 10593,
+   "resource": "crm_whale_orca_m_00.#ft",
+   "inflated": 28816,
+   "names": 404,
+   "bones": 55,
+   "records_at": "0x110",
+   "page_at": "0x45B2F010",
+   "named": 55,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 28,
+    "OH_": 21,
+    "RH_": 5,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169383440,
+   "offset_hex": "0x45B36010",
+   "stored": 23497,
+   "resource": "crr_alligator_american_m_00.#ft",
+   "inflated": 56112,
+   "names": 887,
+   "bones": 116,
+   "records_at": "0x110",
+   "page_at": "0x45B3C010",
+   "named": 116,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 71,
+    "OH_": 24,
+    "IK_": 4,
+    "MH_": 7,
+    "PH_": 9,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169408016,
+   "offset_hex": "0x45B3C010",
+   "stored": 23763,
+   "resource": "crr_alligator_american_m_01.#ft",
+   "inflated": 57104,
+   "names": 911,
+   "bones": 116,
+   "records_at": "0x110",
+   "page_at": "0x45B42010",
+   "named": 116,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 71,
+    "OH_": 24,
+    "IK_": 4,
+    "MH_": 7,
+    "PH_": 9,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169432592,
+   "offset_hex": "0x45B42010",
+   "stored": 23497,
+   "resource": "crr_alligator_american_m_02.#ft",
+   "inflated": 56112,
+   "names": 887,
+   "bones": 121,
+   "records_at": "0x110",
+   "page_at": "0x45B48010",
+   "named": 115,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 71,
+    "OH_": 23,
+    "IK_": 4,
+    "MH_": 7,
+    "PH_": 9,
+    "bone_": 6,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169457168,
+   "offset_hex": "0x45B48010",
+   "stored": 23158,
+   "resource": "crr_alligator_legendary_m_00.#ft",
+   "inflated": 55712,
+   "names": 916,
+   "bones": 64,
+   "records_at": "0x110",
+   "page_at": "0x45B4E010",
+   "named": 64,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 35,
+    "OH_": 21,
+    "IK_": 2,
+    "PH_": 5,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169498128,
+   "offset_hex": "0x45B52010",
+   "stored": 23469,
+   "resource": "crr_caiman_spectacled_m_00.#ft",
+   "inflated": 56144,
+   "names": 923,
+   "bones": 115,
+   "records_at": "0x110",
+   "page_at": "0x45B58010",
+   "named": 115,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 71,
+    "OH_": 23,
+    "IK_": 4,
+    "MH_": 7,
+    "PH_": 9,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169522704,
+   "offset_hex": "0x45B58010",
+   "stored": 23275,
+   "resource": "crr_crocodile_american_m_00.#ft",
+   "inflated": 55872,
+   "names": 857,
+   "bones": 115,
+   "records_at": "0x110",
+   "page_at": "0x45B5E010",
+   "named": 115,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 71,
+    "OH_": 23,
+    "IK_": 4,
+    "MH_": 7,
+    "PH_": 9,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169547280,
+   "offset_hex": "0x45B5E010",
+   "stored": 23435,
+   "resource": "crr_crocodile_american_m_01.#ft",
+   "inflated": 55888,
+   "names": 862,
+   "bones": 115,
+   "records_at": "0x110",
+   "page_at": "0x45B64010",
+   "named": 115,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 71,
+    "OH_": 23,
+    "IK_": 4,
+    "MH_": 7,
+    "PH_": 9,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169571856,
+   "offset_hex": "0x45B64010",
+   "stored": 23362,
+   "resource": "crr_crocodile_american_m_02.#ft",
+   "inflated": 55888,
+   "names": 908,
+   "bones": 115,
+   "records_at": "0x110",
+   "page_at": "0x45B6A010",
+   "named": 115,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 71,
+    "OH_": 23,
+    "IK_": 4,
+    "MH_": 7,
+    "PH_": 9,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169596432,
+   "offset_hex": "0x45B6A010",
+   "stored": 23277,
+   "resource": "crr_crocodile_legendary_m_00.#ft",
+   "inflated": 55888,
+   "names": 857,
+   "bones": 118,
+   "records_at": "0x110",
+   "page_at": "0x45B70010",
+   "named": 115,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 71,
+    "OH_": 23,
+    "IK_": 4,
+    "MH_": 7,
+    "PH_": 9,
+    "bone_": 3,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169621008,
+   "offset_hex": "0x45B70010",
+   "stored": 23813,
+   "resource": "crr_crocodile_mutated_m_00.#ft",
+   "inflated": 57328,
+   "names": 914,
+   "bones": 116,
+   "records_at": "0x110",
+   "page_at": "0x45B92010",
+   "named": 112,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 69,
+    "OH_": 23,
+    "IK_": 4,
+    "MH_": 7,
+    "PH_": 8,
+    "bone_": 4,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169645584,
+   "offset_hex": "0x45B76010",
+   "stored": 22040,
+   "resource": "crr_iguana_green_m_00.#ft",
+   "inflated": 53600,
+   "names": 830,
+   "bones": 117,
+   "records_at": "0x110",
+   "page_at": "0x45B7C010",
+   "named": 113,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 75,
+    "OH_": 23,
+    "IK_": 4,
+    "bone_": 4,
+    "PH_": 8,
+    "MH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169670160,
+   "offset_hex": "0x45B7C010",
+   "stored": 21765,
+   "resource": "crr_iguana_green_m_01.#ft",
+   "inflated": 53664,
+   "names": 875,
+   "bones": 113,
+   "records_at": "0x110",
+   "page_at": "0x45B82010",
+   "named": 113,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 75,
+    "OH_": 23,
+    "IK_": 4,
+    "PH_": 8,
+    "MH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169719312,
+   "offset_hex": "0x45B88010",
+   "stored": 19633,
+   "resource": "crr_iguana_rareblue_m_00.#ft",
+   "inflated": 38144,
+   "names": 737,
+   "bones": 105,
+   "records_at": "0x110",
+   "page_at": "0x45B8D010",
+   "named": 105,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 98,
+    "OH_": 4,
+    "PH_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169797136,
+   "offset_hex": "0x45B9B010",
+   "stored": 13067,
+   "resource": "crr_snake_corn_m_00.#ft",
+   "inflated": 37536,
+   "names": 485,
+   "bones": 67,
+   "records_at": "0x110",
+   "page_at": "0x45B9F010",
+   "named": 67,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 45,
+    "OH_": 21,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169813520,
+   "offset_hex": "0x45B9F010",
+   "stored": 13269,
+   "resource": "crr_snake_cottonmouthflorida_m_00.#ft",
+   "inflated": 37584,
+   "names": 485,
+   "bones": 67,
+   "records_at": "0x110",
+   "page_at": "0x45BA3010",
+   "named": 67,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 45,
+    "OH_": 21,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169829904,
+   "offset_hex": "0x45BA3010",
+   "stored": 13246,
+   "resource": "crr_snake_kingflorida_m_00.#ft",
+   "inflated": 36304,
+   "names": 472,
+   "bones": 67,
+   "records_at": "0x110",
+   "page_at": "0x45BB1010",
+   "named": 67,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 45,
+    "OH_": 21,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169846288,
+   "offset_hex": "0x45BA7010",
+   "stored": 13040,
+   "resource": "crr_snake_pythonburmese_m_00.#ft",
+   "inflated": 47424,
+   "names": 487,
+   "bones": 81,
+   "records_at": "0x110",
+   "page_at": "0x45BAB010",
+   "named": 81,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 59,
+    "OH_": 21,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169862672,
+   "offset_hex": "0x45BAB010",
+   "stored": 7697,
+   "resource": "crr_snake_pythonburmese_m_01.#ft",
+   "inflated": 28608,
+   "names": 289,
+   "bones": 67,
+   "records_at": "0x110",
+   "page_at": "0x45BB1010",
+   "named": 67,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 45,
+    "OH_": 21,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169870864,
+   "offset_hex": "0x45BAD010",
+   "stored": 13858,
+   "resource": "crr_snake_pythoninfluencer_m_00.#ft",
+   "inflated": 42736,
+   "names": 564,
+   "bones": 67,
+   "records_at": "0x110",
+   "page_at": "0x45BB1010",
+   "named": 65,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 43,
+    "OH_": 21,
+    "bone_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169899536,
+   "offset_hex": "0x45BB4010",
+   "stored": 16046,
+   "resource": "crr_tortoise_bedazzled_m_00.#ft",
+   "inflated": 36576,
+   "names": 644,
+   "bones": 90,
+   "records_at": "0x110",
+   "page_at": "0x45BB8010",
+   "named": 90,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 50,
+    "OH_": 23,
+    "IK_": 4,
+    "MH_": 4,
+    "PH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169915920,
+   "offset_hex": "0x45BB8010",
+   "stored": 16042,
+   "resource": "crr_tortoise_gopher_m_00.#ft",
+   "inflated": 36560,
+   "names": 642,
+   "bones": 90,
+   "records_at": "0x110",
+   "page_at": "0x45BBC010",
+   "named": 90,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 50,
+    "OH_": 23,
+    "IK_": 4,
+    "MH_": 4,
+    "PH_": 8,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  },
+  {
+   "offset": 1169932304,
+   "offset_hex": "0x45BBC010",
+   "stored": 15709,
+   "resource": "crr_turtle_boxflorida_m_00.#ft",
+   "inflated": 36576,
+   "names": 621,
+   "bones": 91,
+   "records_at": "0x110",
+   "page_at": "0x45BC4010",
+   "named": 89,
+   "kind": "unknown",
+   "families": {
+    "SKEL_": 49,
+    "OH_": 23,
+    "IK_": 4,
+    "MH_": 4,
+    "PH_": 8,
+    "bone_": 2,
+    "XH_": 1
+   },
+   "sample": [
+    "SKEL_ROOT",
+    "OH_FacingDir",
+    "OH_Pelvis",
+    "SKEL_Spine_Root"
+   ]
+  }
+ ]
+}
