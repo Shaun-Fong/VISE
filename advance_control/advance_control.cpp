@@ -1328,6 +1328,10 @@ using LookPullFn = void(__fastcall*)(void* block, int mode, void* a3, void* a4);
 
 constexpr std::uintptr_t kLookPullRva = 0x00E4E3D0;
 constexpr std::uint8_t kLookPullPrologue[8] = {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53};
+// look_pull 开头 24 字节（prologue + 栈帧 + 两个 vmovups）：RVA 对不上时按它全进程找。
+constexpr std::uint8_t kLookPullSignature[24] = {
+    0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x58,
+    0xC5, 0x78, 0x29, 0x44, 0x24, 0x40, 0xC5, 0xF8, 0x29, 0x7C, 0x24, 0x30};
 constexpr std::uintptr_t kLookHeadingOff = 0x00;
 constexpr std::uintptr_t kLookPitchOff = 0x04;
 constexpr std::uintptr_t kLookZoomXOff = 0x30;
@@ -1337,6 +1341,8 @@ constexpr std::uintptr_t kLookMagnitudeOff = 0x8C;
 LookPullFn g_real_look_pull = nullptr;
 void* g_look_target = nullptr;
 std::atomic<bool> g_look_hooked{false};
+std::atomic<int> g_look_src{0};          // 0=未挂 1=RVA 直挂 2=特征码兜底
+std::atomic<int> g_look_mh_status{0};    // 最近一次 MH_CreateHook 的返回值
 std::atomic<std::uint64_t> g_look_calls{0};
 std::atomic<std::uint64_t> g_look_applied{0};
 std::atomic<int> g_aim_dx{0};
@@ -1404,6 +1410,70 @@ std::uint8_t* find_game_image_for(std::uintptr_t rva, const std::uint8_t* prolog
         *identity_out = fallback_identity;
     }
     return fallback;
+}
+
+// 兜底：RVA/prologue 对不上时，直接在进程的 MEM_IMAGE 区里按字节序列找函数开头。
+// 只认可读、已提交、非 GUARD 的镜像区（.text/.rdata），找到多处时只记第一处。
+std::uint8_t* find_code_pattern(const std::uint8_t* pattern, std::size_t size,
+                                std::size_t* hits_out) {
+    if (hits_out != nullptr) {
+        *hits_out = 0;
+    }
+    if (pattern == nullptr || size < 8) {
+        return nullptr;
+    }
+    SYSTEM_INFO system_info{};
+    GetSystemInfo(&system_info);
+    const auto min_address =
+        reinterpret_cast<std::uintptr_t>(system_info.lpMinimumApplicationAddress);
+    const auto max_address =
+        reinterpret_cast<std::uintptr_t>(system_info.lpMaximumApplicationAddress);
+    std::uintptr_t address = min_address;
+    std::uint8_t* first = nullptr;
+    std::size_t hits = 0;
+    MEMORY_BASIC_INFORMATION mbi{};
+    while (address < max_address) {
+        if (VirtualQuery(reinterpret_cast<LPCVOID>(address), &mbi, sizeof(mbi)) != sizeof(mbi)) {
+            break;
+        }
+        const auto region_base = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
+        const auto region_size = static_cast<std::uintptr_t>(mbi.RegionSize);
+        if (region_size == 0) {
+            break;
+        }
+        if (mbi.State == MEM_COMMIT && mbi.Type == MEM_IMAGE && region_size > size &&
+            is_readable_protection(mbi.Protect) &&
+            (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0) {
+            const auto* begin = reinterpret_cast<const std::uint8_t*>(region_base);
+            const auto* end = begin + region_size - size;
+            for (const std::uint8_t* cursor = begin; cursor <= end; ++cursor) {
+                if (cursor[0] != pattern[0]) {
+                    continue;
+                }
+                if (std::memcmp(cursor, pattern, size) == 0) {
+                    ++hits;
+                    if (first == nullptr) {
+                        first = const_cast<std::uint8_t*>(cursor);
+                    }
+                    if (hits >= 8) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (region_base > max_address - region_size) {
+            break;
+        }
+        const std::uintptr_t next_address = region_base + region_size;
+        if (next_address <= address) {
+            break;
+        }
+        address = next_address;
+    }
+    if (hits_out != nullptr) {
+        *hits_out = hits;
+    }
+    return first;
 }
 
 void feed_native_mouse(int dx, int dy) {
@@ -1480,35 +1550,59 @@ bool install_look_hook() {
     PeIdentity identity{};
     std::uint8_t* image = find_game_image_for(kLookPullRva, kLookPullPrologue,
                                               sizeof(kLookPullPrologue), &exact, &identity);
-    if (image == nullptr) {
-        static std::atomic<bool> warned{false};
-        if (!warned.exchange(true, std::memory_order_relaxed)) {
-            log("瞄准: 找不到 1.0.2.1 的 look_pull（+0x00E4E3D0 的 prologue 不匹配；不是 1.0.2.1 或游戏还没加载），每 3 秒重试");
+    void* target = nullptr;
+    if (image != nullptr) {
+        target = image + kLookPullRva;
+    } else {
+        // 运行时镜像的 prologue 对不上（保护壳/不同子版本）：按函数开头的字节序列全进程找。
+        std::size_t hits = 0;
+        std::uint8_t* found =
+            find_code_pattern(kLookPullSignature, sizeof(kLookPullSignature), &hits);
+        if (found == nullptr) {
+            static std::atomic<bool> warned{false};
+            if (!warned.exchange(true, std::memory_order_relaxed)) {
+                log("瞄准: 找不到 look_pull —— RVA 0x%X 的 prologue 不匹配，全进程也没搜到特征码；"
+                    "把诊断文件里的 exe: 行发我（能看出运行时镜像是不是 1.0.2.1）",
+                    static_cast<unsigned>(kLookPullRva));
+            }
+            return false;
         }
-        return false;
+        log("瞄准: RVA 0x%llX 的 prologue 对不上（可能被保护壳改过），按 24 字节特征码找到 "
+            "look_pull @ 0x%llX（命中 %zu 处），改挂这一处",
+            static_cast<unsigned long long>(kLookPullRva),
+            static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(found)), hits);
+        target = found;
     }
     if (!ensure_minhook()) {
         return false;
     }
-    void* target = image + kLookPullRva;
     const MH_STATUS status = MH_CreateHook(target, reinterpret_cast<void*>(&detour_look_pull),
                                            reinterpret_cast<void**>(&g_real_look_pull));
+    g_look_mh_status.store(static_cast<int>(status), std::memory_order_relaxed);
     if (status != MH_OK) {
         log("瞄准: 挂钩 look_pull 失败（MinHook %d）", static_cast<int>(status));
         g_real_look_pull = nullptr;
         return false;
     }
     MH_EnableHook(target);
-    const auto base = reinterpret_cast<std::uintptr_t>(image);
-    if (g_game_base.load(std::memory_order_relaxed) == 0) {
-        g_game_base.store(base, std::memory_order_release);
+    if (image != nullptr) {
+        const auto base = reinterpret_cast<std::uintptr_t>(image);
+        if (g_game_base.load(std::memory_order_relaxed) == 0) {
+            g_game_base.store(base, std::memory_order_release);
+        }
     }
     g_look_target = target;
+    g_look_src.store(image != nullptr ? 1 : 2, std::memory_order_relaxed);
     g_look_hooked.store(true, std::memory_order_release);
-    log("瞄准: 已挂钩 look_pull @ 0x%llX（image_size=0x%X timestamp=0x%08X%s），原生 1:1 可用",
-        static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(target)),
-        identity.image_size, identity.timestamp,
-        exact ? "，与 1.0.2.1 一致" : "，prologue 匹配但镜像版本不同");
+    if (image != nullptr) {
+        log("瞄准: 已挂钩 look_pull @ 0x%llX（image_size=0x%X timestamp=0x%08X%s），原生 1:1 可用",
+            static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(target)),
+            identity.image_size, identity.timestamp,
+            exact ? "，与 1.0.2.1 一致" : "，prologue 匹配但镜像版本不同");
+    } else {
+        log("瞄准: 已挂钩 look_pull @ 0x%llX（特征码定位），原生 1:1 可用",
+            static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(target)));
+    }
     return true;
 }
 
@@ -6384,6 +6478,34 @@ void write_keymap_diag(const char* reason) {
     if (!any_caller) {
         std::fprintf(file, "  caller: (无)\n");
     }
+    // 运行时主模块：路径、基址、PE 身份、looa_pull 处 8 字节。
+    // look=preset 表示和 1.0.2.1 磁盘镜像一致；mismatch 说明运行的是别的镜像/被壳改过，
+    // 这时靠特征码兜底（日志里写“按 24 字节特征码找到”）。
+    {
+        std::wstring exe(MAX_PATH, L'\0');
+        const DWORD length = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
+        std::string exe_utf8;
+        if (length > 0) {
+            exe.resize(length);
+            exe_utf8 = utf8_from_wide(exe);
+        }
+        const auto* base = reinterpret_cast<const std::uint8_t*>(GetModuleHandleW(nullptr));
+        PeIdentity identity{};
+        const bool pe_ok = base != nullptr && read_pe_identity(base, &identity);
+        std::uint8_t look[8]{};
+        const bool look_read =
+            base != nullptr && read_guarded(base + kLookPullRva, look, sizeof(look));
+        const bool look_match =
+            look_read && std::memcmp(look, kLookPullPrologue, sizeof(look)) == 0;
+        std::fprintf(file,
+                     "  exe: %s base=0x%llX pe=%d size=0x%X ts=0x%08X look=%s "
+                     "bytes=%02X%02X%02X%02X%02X%02X%02X%02X\n",
+                     exe_utf8.c_str(),
+                     static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(base)),
+                     pe_ok ? 1 : 0, identity.image_size, identity.timestamp,
+                     look_match ? "preset" : "mismatch", look[0], look[1], look[2], look[3],
+                     look[4], look[5], look[6], look[7]);
+    }
     std::fprintf(file, "  modules: xinput1_4=%d xinput1_3=%d xinput9_1_0=%d GameInput=%d "
                        "dinput8=%d\n",
                  GetModuleHandleW(L"xinput1_4.dll") != nullptr ? 1 : 0,
@@ -6400,8 +6522,12 @@ void write_keymap_diag(const char* reason) {
                  g_raw_buffer_calls.load(std::memory_order_relaxed));
     std::fprintf(file, "  mods: %s\n", input_module_list().c_str());
     // 原生 1:1 瞄准：hook=1 才说明 look_pull 挂上了；applied 是真正注入鼠标位移的帧数。
-    std::fprintf(file, "  native: hook=%d calls=%llu applied=%llu sens_x=%.5f sens_y=%.5f invert=%d\n",
+    std::fprintf(file,
+                 "  native: hook=%d src=%d mh=%d calls=%llu applied=%llu sens_x=%.5f sens_y=%.5f "
+                 "invert=%d\n",
                  g_look_hooked.load(std::memory_order_relaxed) ? 1 : 0,
+                 g_look_src.load(std::memory_order_relaxed),
+                 g_look_mh_status.load(std::memory_order_relaxed),
                  g_look_calls.load(std::memory_order_relaxed),
                  g_look_applied.load(std::memory_order_relaxed),
                  static_cast<double>(ac_keymap::aim_sensitivity_x()),
@@ -6412,7 +6538,7 @@ void write_keymap_diag(const char* reason) {
     // 解析 HID 报文的次数（不为 0 说明它绕过 GetMouseState）。dinput 是 DInput8Create 次数。
     std::fprintf(file,
                  "  gameinput: hooked=%d read_m=%llu read_p=%llu read_k=%llu mouse=%llu "
-                 "zeroed=%llu key=%llu trimmed=%llu raw=%llu dinput=%llu block=%d\n",
+                 "zeroed=%llu key=%llu trimmed=%llu raw=%llu dinput=%llu dll=%d block=%d\n",
                  g_gi_hooked.load(std::memory_order_relaxed) ? 1 : 0,
                  g_gi_read_mouse.load(std::memory_order_relaxed),
                  g_gi_read_gamepad.load(std::memory_order_relaxed),
@@ -6423,6 +6549,7 @@ void write_keymap_diag(const char* reason) {
                  g_gi_key_trimmed.load(std::memory_order_relaxed),
                  g_gi_raw_calls.load(std::memory_order_relaxed),
                  g_dinput8_calls.load(std::memory_order_relaxed),
+                 GetModuleHandleW(L"GameInput.dll") != nullptr ? 1 : 0,
                  g_rt.block.load(std::memory_order_relaxed) ? 1 : 0);
     const std::string body = ac_keymap::describe();
     std::fprintf(file, "%s\n", body.c_str());
@@ -6666,7 +6793,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.13.3", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.13.4", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
