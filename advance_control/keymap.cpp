@@ -802,14 +802,15 @@ void update() {
             for (const int vk : g_layout.sticks[5].keys) rs_down = rs_down || down(vk);
             for (const int vk : g_layout.sticks[6].keys) rs_left = rs_left || down(vk);
             for (const int vk : g_layout.sticks[7].keys) rs_right = rs_right || down(vk);
+            // XInput 约定：左/右摇杆 Y 负值 = 上，正值 = 下（sThumbLY / sThumbRY）。
             if (ls_left) frame_data.left_x = -32767;
             if (ls_right) frame_data.left_x = 32767;
-            if (ls_up) frame_data.left_y = 32767;
-            if (ls_down) frame_data.left_y = -32767;
+            if (ls_up) frame_data.left_y = -32767;
+            if (ls_down) frame_data.left_y = 32767;
             if (rs_left) frame_data.right_x = -32767;
             if (rs_right) frame_data.right_x = 32767;
-            if (rs_up) frame_data.right_y = 32767;
-            if (rs_down) frame_data.right_y = -32767;
+            if (rs_up) frame_data.right_y = -32767;
+            if (rs_down) frame_data.right_y = 32767;
             frame_data.stick_active =
                 ls_left || ls_right || ls_up || ls_down || rs_left || rs_right || rs_up || rs_down;
         }
