@@ -5994,7 +5994,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.12.3", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.12.4", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
