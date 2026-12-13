@@ -1,0 +1,3663 @@
+// 图标影片：接管启动器的影片地址槽、改写 / 缓存 / 服务图标影片、
+// getDefinition 重定向，以及菜单里的图标屏蔽 / 替换测试开关。
+#include "ac_common.hpp"
+
+
+// ---------------------------------------------------------------------------
+// 启动器按键图标屏蔽（启动器的 prompts 钩子）
+//
+// 启动器在游戏镜像里把「影片地址构建函数」的指针槽（1.0.2.1：0x0062F3388）
+// 换成自己的 detour。游戏加载按键图标影片（platform_xbsx.input_icons.*）时，
+// 启动器把影片换成自己重画的那份，手柄图标因此变成键帽 / PS 图标。
+//
+// 本插件在游戏镜像出现后接管同一个指针槽：
+//   - 【高级控制】打开 → 直接调用游戏镜像里的原函数，启动器收不到请求，
+//     游戏加载原版影片，图标回到 Xbox 样式；
+//   - 【高级控制】关闭 → 调用接管前的那个函数（启动器 detour），功能照旧。
+//
+// 不能「链到启动器再改答案」：启动器的 getDefinition 钩子会在它的 serve 里把
+// 图标的 EXPORTED 位置位，之后即使把地址换成原影片，图标类仍会被重定向到只
+// 存在于它副本里的 live 类 → 图标缺失。直接绕过才干净。
+// ---------------------------------------------------------------------------
+
+using MovieAddressFn = void (*)(void* self, void* out, const void* location);
+
+constexpr std::uintptr_t kMovieSlotRva = 0x0062F3388;     // 影片地址构建函数指针槽
+constexpr std::uintptr_t kMovieBuilderRva = 0x001A30040;  // 原始构建函数（文件里槽的初值）
+constexpr std::uint8_t kMovieBuilderPrologue[12] = {0x41, 0x57, 0x41, 0x56, 0x56, 0x57,
+                                                    0x53, 0x48, 0x83, 0xEC, 0x40, 0x48};
+
+std::uint8_t* g_icon_base = nullptr;
+void** g_icon_slot = nullptr;
+MovieAddressFn g_prev_movie_address = nullptr;
+MovieAddressFn g_original_movie_address = nullptr;
+bool g_icon_active = false;
+bool g_icon_launcher_detected = false;
+bool g_icon_install_failed_logged = false;
+std::atomic<bool> g_icon_block{false};
+std::atomic<std::uint64_t> g_icon_bypass_count{0};
+// 请求统计：只有名字里带 input_icons 的影片才算“图标影片”，其余算“其它影片”。
+// 这样日志里的次数才能证明游戏到底有没有重新加载图标影片（决定了能否不重启动态切换）。
+std::atomic<std::uint64_t> g_icon_request_count{0};
+std::atomic<std::uint64_t> g_other_movie_count{0};
+IconRequestSample g_icon_samples[kIconNameSamples]{};
+std::atomic<int> g_icon_name_sample_count{0};
+std::atomic<bool> g_icon_names_logged{false};
+
+// location 的布局：+0x00 = kind（u32），+0x08 = UiString 名字。
+// UiString：指针低 2 位是标志，块地址 = 指针 & ~3，文本在块 + 0x0C。
+bool read_movie_name(const void* location, std::uint32_t& kind, char* out, std::size_t capacity) {
+    if (location == nullptr || capacity < 2) {
+        return false;
+    }
+    const auto* bytes = static_cast<const std::uint8_t*>(location);
+    if (!read_guarded(bytes, &kind, sizeof(kind))) {
+        kind = 0xFFFFFFFFu;
+    }
+    std::uintptr_t raw = 0;
+    if (!read_guarded(bytes + 8, &raw, sizeof(raw))) {
+        return false;
+    }
+    const std::uintptr_t block = raw & ~static_cast<std::uintptr_t>(3);
+    if (block == 0) {
+        return false;
+    }
+    char buffer[96]{};
+    if (!read_guarded(reinterpret_cast<const void*>(block + 12), buffer, sizeof(buffer))) {
+        char tiny[16]{};
+        if (!read_guarded(reinterpret_cast<const void*>(block + 12), tiny, sizeof(tiny))) {
+            return false;
+        }
+        std::memcpy(buffer, tiny, sizeof(tiny));
+    }
+    const std::size_t limit = capacity - 1 < sizeof(buffer) ? capacity - 1 : sizeof(buffer) - 1;
+    std::size_t length = 0;
+    while (length < limit && buffer[length] != '\0') {
+        ++length;
+    }
+    std::memcpy(out, buffer, length);
+    out[length] = '\0';
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 按键图标影片改写（【图标替换测试】）
+//
+// 思路（C 方案）：
+//   1. 在影片地址构建函数的答案上做文章——如果请求的是图标影片，就把影片
+//      字节拷贝出来，解析 GFX tag 流，把每个图标给的 sprite 换成一个显示
+//      “TEST” 的新 sprite，并把新字符以 `vise_test.input_icons.Main_Button_<N>`
+//      的名字加进 SymbolClass 表；
+//   2. 返回我们这份改写后的副本（文本仍是 memory:$<地址>,<长度>,0:<tag>）；
+//   3. 钩住 ApplicationDomain.getDefinition，当【图标替换测试】打开时，把
+//      图标类名的查询换成上面的测试类名。这样已经缓存的界面根也能立刻切换，
+//      不需要重启——也是以后动态图片要用的同一套机制。
+// ---------------------------------------------------------------------------
+
+constexpr std::uintptr_t kStringAssignRva = 0x000EBBA60;   // UiString 赋值函数
+constexpr std::uintptr_t kGetDefinitionRva = 0x0058F2B90;  // ApplicationDomain.getDefinition
+constexpr std::uint8_t kGetDefinitionEntry[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x60};
+constexpr char kIconClassPrefix[] = "platform_xbsx.input_icons.Main_Button_";
+constexpr char kTestClassPrefix[] = "vise_test.input_icons.Main_Button_";
+constexpr char kOrigClassPrefix[] = "vise_orig.input_icons.Main_Button_";
+constexpr std::uint8_t kTestFill[4] = {0x39, 0xFF, 0x14, 0xFF};  // 亮绿色，便于肉眼确认
+constexpr std::size_t kMaxMovieBytes = 16u * 1024u * 1024u;
+
+constexpr std::uint16_t kTagEnd = 0;
+constexpr std::uint16_t kTagShowFrame = 1;
+constexpr std::uint16_t kTagDefineShape3 = 32;
+constexpr std::uint16_t kTagDefineBitsLossless2 = 36;
+constexpr std::uint16_t kTagDefineSprite = 39;
+constexpr std::uint16_t kTagExportAssets = 56;
+constexpr std::uint16_t kTagSymbolClass = 76;
+constexpr std::uint16_t kTagDoAbc = 82;
+constexpr std::uint16_t kTagLong = 0x3F;
+
+// false（默认）= 只追加测试类 + DoABC，原字符定义不动，靠 getDefinition 重定向切换。
+//                实测游戏确实按类名查图标（trace 里 alt-hit 命中），所以开关打开/关闭
+//                只影响 getDefinition 的返回值：界面不用重新加载影片也能切。
+// true = 原地替换原字符定义：TEST 一定能显示，但关掉开关后已经加载的界面仍是 TEST，
+//        要等重新加载影片才恢复，只作为兜底模式保留。
+// 1 = 只追加测试类 + 靠 getDefinition 重定向，绝不动原字符定义。这样开关关掉后任何
+// 界面都能恢复原版；代价是设置页这类缓存了原始类实例的界面永远保持原版，不显示图片。
+
+// 测试图片的呈现方式（ini 键 icon_test_image）：
+//   3 = 色块拼图（默认：把图缩成 20x20 色块，用纯色矩形画出来；只用已验证的纯色填充）
+//   2 = 位图填充（DefineBitsLossless2 + 0x41 位图填充；这版 Scaleform 会崩，留作对照）
+//   1 = 只加 DefineBitsLossless2 标签，形状仍画 TEST 字母（对照用）
+//   0 = 完全不碰位图，回到纯字母版本
+
+// 图标格子的边长（Twips）。0 = 按原图标的形状边界自动测量；量出来不合理时可以用
+// ini 键 icon_test_cell 强制指定（例如 icon_test_cell=1220）。
+
+struct GfxTag {
+    std::uint16_t code = 0;
+    std::size_t start = 0;
+    std::size_t body = 0;
+    std::size_t end = 0;
+};
+
+struct GfxClass {
+    std::uint16_t id = 0;
+    std::string name;
+};
+
+std::uint16_t gfx_u16(const std::vector<std::uint8_t>& bytes, std::size_t at) {
+    return static_cast<std::uint16_t>(bytes[at]) |
+           static_cast<std::uint16_t>(static_cast<std::uint16_t>(bytes[at + 1]) << 8);
+}
+
+void gfx_put_u16(std::vector<std::uint8_t>& out, std::uint16_t value) {
+    out.push_back(static_cast<std::uint8_t>(value & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>((value >> 8) & 0xFFu));
+}
+
+// 按 SWF 的 tag 流遍历 [first, limit) 区间；clips 里遇到 END 就停。
+bool gfx_tag_stream(const std::vector<std::uint8_t>& bytes, std::size_t first,
+                    std::size_t limit, std::vector<GfxTag>& out) {
+    std::size_t at = first;
+    while (at + 2 <= limit) {
+        const std::uint16_t head = gfx_u16(bytes, at);
+        const std::uint16_t code = static_cast<std::uint16_t>(head >> 6);
+        std::size_t body = at + 2;
+        std::size_t length = static_cast<std::size_t>(head & 0x3Fu);
+        if ((head & 0x3Fu) == kTagLong) {
+            if (at + 6 > limit) {
+                return false;
+            }
+            length = static_cast<std::size_t>(bytes[at + 2]) |
+                     (static_cast<std::size_t>(bytes[at + 3]) << 8) |
+                     (static_cast<std::size_t>(bytes[at + 4]) << 16) |
+                     (static_cast<std::size_t>(bytes[at + 5]) << 24);
+            body = at + 6;
+        }
+        if (body > limit || length > limit - body) {
+            return false;
+        }
+        out.push_back(GfxTag{code, at, body, body + length});
+        at = body + length;
+        if (code == kTagEnd) {
+            return true;
+        }
+    }
+    return at == limit;
+}
+
+// 校验 GFX 头（8 字节 magic+长度），返回第一个 tag 的偏移并解析整个 tag 流。
+void trace_stage(const char* stage);
+
+bool gfx_split_movie(const std::vector<std::uint8_t>& bytes, std::size_t& first,
+                     std::vector<GfxTag>& tags) {
+    if (bytes.size() < 13 || bytes[0] != 'G' || bytes[1] != 'F' || bytes[2] != 'X') {
+        return false;
+    }
+    const std::uint32_t declared = static_cast<std::uint32_t>(bytes[4]) |
+                                   (static_cast<std::uint32_t>(bytes[5]) << 8) |
+                                   (static_cast<std::uint32_t>(bytes[6]) << 16) |
+                                   (static_cast<std::uint32_t>(bytes[7]) << 24);
+    if (static_cast<std::size_t>(declared) != bytes.size()) {
+        return false;
+    }
+    const unsigned field_bits = static_cast<unsigned>(bytes[8] >> 3);
+    const std::size_t rect_bytes = (5u + 4u * field_bits + 7u) / 8u;
+    first = 8 + rect_bytes + 4;
+    if (first >= bytes.size()) {
+        return false;
+    }
+    {
+        char marker[128]{};
+        std::snprintf(marker, sizeof(marker), "aug:hdr bits=%u first=%zu size=%zu",
+                      field_bits, first, bytes.size());
+        trace_stage(marker);
+    }
+    if (!gfx_tag_stream(bytes, first, bytes.size(), tags)) {
+        return false;
+    }
+    {
+        char marker[96]{};
+        std::snprintf(marker, sizeof(marker), "aug:tags %zu", tags.size());
+        trace_stage(marker);
+    }
+    return true;
+}
+
+void gfx_append_tag(std::vector<std::uint8_t>& out, std::uint16_t code,
+                    const std::vector<std::uint8_t>& body) {
+    if (body.size() < 0x3Fu) {
+        gfx_put_u16(out, static_cast<std::uint16_t>((code << 6) | body.size()));
+    } else {
+        gfx_put_u16(out, static_cast<std::uint16_t>((code << 6) | kTagLong));
+        const std::uint32_t length = static_cast<std::uint32_t>(body.size());
+        out.push_back(static_cast<std::uint8_t>(length & 0xFFu));
+        out.push_back(static_cast<std::uint8_t>((length >> 8) & 0xFFu));
+        out.push_back(static_cast<std::uint8_t>((length >> 16) & 0xFFu));
+        out.push_back(static_cast<std::uint8_t>((length >> 24) & 0xFFu));
+    }
+    out.insert(out.end(), body.begin(), body.end());
+}
+
+// MSB 先写的位流（GFX shape 编码用）。
+struct GfxBits {
+    std::vector<std::uint8_t> bytes;
+    int free = 0;
+
+    void put(std::uint32_t value, int count) {
+        for (int bit = count - 1; bit >= 0; --bit) {
+            const std::uint32_t one = (value >> bit) & 1u;
+            if (free == 0) {
+                bytes.push_back(0);
+                free = 8;
+            }
+            bytes.back() = static_cast<std::uint8_t>(bytes.back() |
+                                                     static_cast<std::uint8_t>(one << (free - 1)));
+            --free;
+        }
+    }
+
+    void put_signed(std::int32_t value, int count) {
+        const std::uint32_t raw = static_cast<std::uint32_t>(value);
+        const std::uint32_t mask = (count >= 32) ? 0xFFFFFFFFu : ((1u << count) - 1u);
+        put(raw & mask, count);
+    }
+
+    static int width(std::uint32_t value) {
+        std::uint32_t spread = value ^ (value >> 31);
+        int bits = 1;
+        while (spread > 1u) {
+            spread >>= 1;
+            ++bits;
+        }
+        return bits;
+    }
+
+    // SWF 的有符号字段：位宽必须能同时容纳符号位（100 用 7 位会被读成 -28，
+    // 所以这里求的是二补数的最小位宽，100 -> 8）。
+    static int signed_width(std::int32_t value) {
+        for (int bits = 1; bits < 32; ++bits) {
+            const std::int64_t min = -(static_cast<std::int64_t>(1) << (bits - 1));
+            const std::int64_t max = (static_cast<std::int64_t>(1) << (bits - 1)) - 1;
+            if (value >= min && value <= max) {
+                return bits;
+            }
+        }
+        return 32;
+    }
+};
+
+// 读 DefineShape3 的包围盒：body+2 起是 RECT = 5 位字段宽度 + 4 个有符号字段
+// （字段紧接着 5 位宽度，整个 RECT 结束后才按字节对齐，中间没有 3 位填充）。
+bool gfx_shape_bounds(const std::vector<std::uint8_t>& bytes, const GfxTag& tag, ShapeBounds& bounds) {
+    if (tag.end < tag.body + 6) {
+        return false;
+    }
+    std::size_t bit = (tag.body + 2) * 8;
+    const std::size_t end_bit = tag.end * 8;
+    const auto read = [&](int width, std::uint32_t& value) -> bool {
+        if (bit + static_cast<std::size_t>(width) > end_bit) {
+            return false;
+        }
+        std::uint32_t result = 0;
+        for (int i = 0; i < width; ++i) {
+            const std::size_t index = bit / 8;
+            result = (result << 1) | ((bytes[index] >> (7 - bit % 8)) & 1u);
+            ++bit;
+        }
+        value = result;
+        return true;
+    };
+    std::uint32_t width = 0;
+    if (!read(5, width) || width == 0 || width > 31) {
+        return false;
+    }
+    std::int32_t values[4]{};
+    for (int i = 0; i < 4; ++i) {
+        std::uint32_t value = 0;
+        if (!read(static_cast<int>(width), value)) {
+            return false;
+        }
+        if ((value & (1u << (width - 1))) != 0) {
+            value |= ~((1u << width) - 1u);
+        }
+        values[i] = static_cast<std::int32_t>(value);
+    }
+    bounds.left = values[0];
+    bounds.right = values[1];
+    bounds.top = values[2];
+    bounds.bottom = values[3];
+    return bounds.right > bounds.left && bounds.bottom > bounds.top;
+}
+
+void gfx_add_rect(std::vector<std::vector<GfxPoint>>& contours, std::int32_t x1, std::int32_t y1,
+                  std::int32_t x2, std::int32_t y2) {
+    contours.push_back({GfxPoint{x1, y1}, GfxPoint{x2, y1}, GfxPoint{x2, y2}, GfxPoint{x1, y2}});
+}
+
+// 用纯色填充生成一个 DefineShape3 body（id + 包围盒 + 一条填充样式 + 若干闭合轮廓）。
+bool gfx_make_shape(std::uint16_t id, const std::vector<std::vector<GfxPoint>>& contours,
+                    std::vector<std::uint8_t>& out, const std::uint8_t* fill = kTestFill) {
+    std::int32_t left = 0;
+    std::int32_t right = 0;
+    std::int32_t top = 0;
+    std::int32_t bottom = 0;
+    bool first = true;
+    for (const auto& contour : contours) {
+        if (contour.size() < 2) {
+            continue;
+        }
+        for (const GfxPoint& point : contour) {
+            if (first) {
+                left = right = point.x;
+                top = bottom = point.y;
+                first = false;
+            } else {
+                left = std::min(left, point.x);
+                right = std::max(right, point.x);
+                top = std::min(top, point.y);
+                bottom = std::max(bottom, point.y);
+            }
+        }
+    }
+    if (first) {
+        return false;
+    }
+    const int field_bits = std::min(31, std::max({GfxBits::signed_width(left),
+                                                  GfxBits::signed_width(right),
+                                                  GfxBits::signed_width(top),
+                                                  GfxBits::signed_width(bottom)}));
+    GfxBits bits;
+    bits.bytes.push_back(static_cast<std::uint8_t>(id & 0xFFu));
+    bits.bytes.push_back(static_cast<std::uint8_t>((id >> 8) & 0xFFu));
+    bits.free = 0;
+    bits.put(static_cast<std::uint32_t>(field_bits), 5);
+    bits.put_signed(left, field_bits);
+    bits.put_signed(right, field_bits);
+    bits.put_signed(top, field_bits);
+    bits.put_signed(bottom, field_bits);
+    bits.free = 0;  // 对齐
+    bits.bytes.push_back(1);  // 填充样式数量
+    bits.bytes.push_back(0);  // 纯色
+    bits.bytes.insert(bits.bytes.end(), fill, fill + 4);
+    bits.bytes.push_back(0);   // 线样式数量
+    bits.bytes.push_back(0x10);  // NumFillBits = 1, NumLineBits = 0
+
+    bool first_contour = true;
+    for (const auto& contour : contours) {
+        if (contour.size() < 2) {
+            continue;
+        }
+        bits.put(0, 1);
+        bits.put(first_contour ? 0b00011u : 0b00001u, 5);
+        bits.put(static_cast<std::uint32_t>(field_bits), 5);  // moveto 的字段宽度
+        bits.put_signed(contour[0].x, field_bits);
+        bits.put_signed(contour[0].y, field_bits);
+        if (first_contour) {
+            bits.put(1, 1);
+            first_contour = false;
+        }
+        for (std::size_t i = 0; i < contour.size(); ++i) {
+            const GfxPoint& from = contour[i];
+            const GfxPoint& to = contour[(i + 1) % contour.size()];
+            const int edge_width = std::max(2, GfxBits::signed_width(
+                                                   std::max(std::abs(from.x - to.x),
+                                                            std::abs(from.y - to.y))));
+            if (edge_width > 17) {
+                return false;
+            }            bits.put(0b11u, 2);
+            bits.put(static_cast<std::uint32_t>(edge_width - 2), 4);
+            bits.put(1, 1);
+            bits.put_signed(to.x - from.x, edge_width);
+            bits.put_signed(to.y - from.y, edge_width);
+        }
+    }
+    bits.put(0, 6);  // 结束记录
+    out = bits.bytes;
+    return true;
+}
+
+// ---- 测试图片：把一张图铺到每个图标上 ----------------------------------------
+// 只做“一张图铺满所有图标”的验证，所以 zlib 用 stored 块（BTYPE=00）直通，不压缩、
+// 也不引入 zlib 依赖；图标影片本来就小，多几十 KB 无所谓。
+TestImage g_test_image;
+
+std::uint32_t zlib_adler32(const std::uint8_t* data, std::size_t size) {
+    std::uint32_t a = 1;
+    std::uint32_t b = 0;
+    for (std::size_t i = 0; i < size; ++i) {
+        a = (a + data[i]) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    return (b << 16) | a;
+}
+
+std::vector<std::uint8_t> zlib_store(const std::uint8_t* data, std::size_t size) {
+    std::vector<std::uint8_t> out;
+    out.reserve(size + (size / 65535u + 1u) * 5u + 16u);
+    out.push_back(0x78);  // CMF：deflate，32K 窗口
+    out.push_back(0x01);  // FLG：无预设字典
+    std::size_t offset = 0;
+    do {
+        const std::size_t chunk = std::min<std::size_t>(65535, size - offset);
+        const bool last = offset + chunk >= size;
+        out.push_back(last ? 1u : 0u);  // BFINAL + BTYPE=00（stored）
+        out.push_back(static_cast<std::uint8_t>(chunk & 0xFFu));
+        out.push_back(static_cast<std::uint8_t>((chunk >> 8) & 0xFFu));
+        const std::uint16_t inverse = static_cast<std::uint16_t>(~static_cast<std::uint16_t>(chunk));
+        out.push_back(static_cast<std::uint8_t>(inverse & 0xFFu));
+        out.push_back(static_cast<std::uint8_t>((inverse >> 8) & 0xFFu));
+        if (chunk != 0) {
+            out.insert(out.end(), data + offset, data + offset + chunk);
+        }
+        offset += chunk;
+    } while (offset < size);
+    const std::uint32_t check = zlib_adler32(data, size);
+    out.push_back(static_cast<std::uint8_t>((check >> 24) & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>((check >> 16) & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>((check >> 8) & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>(check & 0xFFu));
+    return out;
+}
+
+// DefineBitsLossless2（tag 36）：id + 格式 5（32 位 ARGB）+ 宽高 + zlib 像素。
+bool gfx_make_bitmap_tag(std::uint16_t id, const TestImage& image, std::vector<std::uint8_t>& body) {
+    if (!image.ok || image.width <= 0 || image.height <= 0) {
+        return false;
+    }
+    const std::size_t expected = static_cast<std::size_t>(image.width) *
+                                 static_cast<std::size_t>(image.height) * 4u;
+    if (image.argb.size() != expected || image.width > 0xFFFF || image.height > 0xFFFF) {
+        return false;
+    }
+    body.clear();
+    gfx_put_u16(body, id);
+    body.push_back(5);
+    gfx_put_u16(body, static_cast<std::uint16_t>(image.width));
+    gfx_put_u16(body, static_cast<std::uint16_t>(image.height));
+    const std::vector<std::uint8_t> compressed = zlib_store(image.argb.data(), image.argb.size());
+    body.insert(body.end(), compressed.begin(), compressed.end());
+    return true;
+}
+
+// 用位图填充画一个矩形：填充样式 0x41（裁剪位图）+ 把图片缩放到包围盒的 MATRIX。
+bool gfx_make_bitmap_shape(std::uint16_t id, int width, int height, std::uint16_t bitmap_id,
+                           int image_width, int image_height, std::vector<std::uint8_t>& out) {
+    if (width <= 0 || height <= 0 || image_width <= 0 || image_height <= 0) {
+        return false;
+    }
+    const std::int32_t right = width;
+    const std::int32_t bottom = height;
+    const int field_bits =
+        std::min(31, std::max(GfxBits::signed_width(right), GfxBits::signed_width(bottom)));
+    GfxBits bits;
+    bits.bytes.push_back(static_cast<std::uint8_t>(id & 0xFFu));
+    bits.bytes.push_back(static_cast<std::uint8_t>((id >> 8) & 0xFFu));
+    bits.free = 0;
+    bits.put(static_cast<std::uint32_t>(field_bits), 5);
+    bits.put_signed(0, field_bits);
+    bits.put_signed(right, field_bits);
+    bits.put_signed(0, field_bits);
+    bits.put_signed(bottom, field_bits);
+    bits.free = 0;  // 对齐
+    bits.bytes.push_back(1);     // 填充样式数量
+    bits.bytes.push_back(0x41);  // 裁剪位图填充
+    // MATRIX：ScaleX/ScaleY 是 16.16 定点数，位宽 = 能装下 raw 值的位数。
+    const std::int32_t scale_x =
+        std::max<std::int32_t>(1, static_cast<std::int32_t>((static_cast<std::int64_t>(width) << 16) /
+                                                            image_width));
+    const std::int32_t scale_y =
+        std::max<std::int32_t>(1, static_cast<std::int32_t>((static_cast<std::int64_t>(height) << 16) /
+                                                            image_height));
+    const int scale_bits =
+        std::min(31, std::max(GfxBits::signed_width(scale_x), GfxBits::signed_width(scale_y)));
+    bits.put(1, 1);  // HasScale
+    bits.put(static_cast<std::uint32_t>(scale_bits), 5);
+    bits.put_signed(scale_x, scale_bits);
+    bits.put_signed(scale_y, scale_bits);
+    bits.put(0, 1);  // HasRotate
+    bits.put(1, 5);  // NTranslateBits
+    bits.put_signed(0, 1);
+    bits.put_signed(0, 1);
+    // 形状记录从 RECT 之后就是一整条位流：矩阵后面紧接 BitmapId，再紧接线样式数量
+    // 和 NumFillBits/NumLineBits，中间不能对齐，否则解码器会读到错位的填充数据。
+    bits.put(bitmap_id, 16);
+    bits.put(0, 8);     // 线样式数量
+    bits.put(0x10, 8);  // NumFillBits = 1, NumLineBits = 0
+    // 一条矩形轮廓，填充样式 1。
+    bits.put(0, 1);
+    bits.put(0b00011u, 5);  // MoveTo + FillStyle1
+    bits.put(static_cast<std::uint32_t>(field_bits), 5);
+    bits.put_signed(0, field_bits);
+    bits.put_signed(0, field_bits);
+    bits.put(1, 1);
+    const auto edge = [&](std::int32_t dx, std::int32_t dy) {
+        const int edge_bits =
+            std::max(2, GfxBits::signed_width(std::max(std::abs(dx), std::abs(dy))));
+        bits.put(0b11u, 2);
+        bits.put(static_cast<std::uint32_t>(edge_bits - 2), 4);
+        bits.put(1, 1);
+        bits.put_signed(dx, edge_bits);
+        bits.put_signed(dy, edge_bits);
+    };
+    edge(right, 0);
+    edge(0, bottom);
+    edge(-right, 0);
+    edge(0, -bottom);
+    bits.put(0, 6);  // 结束记录
+    out = bits.bytes;
+    return true;
+}
+
+// 用纯色矩形拼图：把图片按 20x20 采样、相邻同色格子合并成矩形，每个矩形一条填充轮廓。
+// 不用位图标签 —— DefineBitsLossless2 加位图填充在这版 Scaleform 上会让游戏崩溃，
+// 而纯色填充（TEST 字母用的就是它）已验证可用，所以这条路只用纯色矩形。
+bool gfx_make_mosaic_shape(std::uint16_t id, int width, int height, const TestImage& image,
+                           std::vector<std::uint8_t>& out) {
+    if (width <= 0 || height <= 0 || !image.ok || image.width <= 0 || image.height <= 0) {
+        return false;
+    }
+    const int grid = 16;
+    std::vector<std::uint32_t> palette;
+    std::vector<int> cells(static_cast<std::size_t>(grid) * static_cast<std::size_t>(grid), 0);
+    const auto palette_index = [&palette](std::uint32_t color) {
+        for (std::size_t i = 0; i < palette.size(); ++i) {
+            if (palette[i] == color) {
+                return static_cast<int>(i);
+            }
+        }
+        palette.push_back(color);
+        return static_cast<int>(palette.size() - 1);
+    };
+    for (int gy = 0; gy < grid; ++gy) {
+        for (int gx = 0; gx < grid; ++gx) {
+            const int px =
+                std::min(image.width - 1, (2 * gx * image.width + image.width) / (2 * grid));
+            const int py =
+                std::min(image.height - 1, (2 * gy * image.height + image.height) / (2 * grid));
+            const std::size_t at = (static_cast<std::size_t>(py) *
+                                        static_cast<std::size_t>(image.width) +
+                                    static_cast<std::size_t>(px)) *
+                                   4u;
+            std::uint32_t a = image.argb[at + 0];
+            std::uint32_t r = image.argb[at + 1];
+            std::uint32_t g = image.argb[at + 2];
+            std::uint32_t b = image.argb[at + 3];
+            if (a == 0) {
+                r = g = b = 0;
+            } else if (a != 255) {
+                r = std::min(255u, r * 255u / a);
+                g = std::min(255u, g * 255u / a);
+                b = std::min(255u, b * 255u / a);
+            }
+            // 每通道量化到 5 位，限制填充样式数量。
+            r &= 0xF8u;
+            g &= 0xF8u;
+            b &= 0xF8u;
+            cells[static_cast<std::size_t>(gy) * static_cast<std::size_t>(grid) +
+                  static_cast<std::size_t>(gx)] = palette_index((a << 24) | (r << 16) | (g << 8) | b);
+        }
+    }
+    if (palette.empty() || palette.size() > 0x7FFFu) {
+        return false;
+    }
+    // 填充索引是 1..palette.size()，所以位宽要能表示 palette.size() 本身（之前用 < 会让
+    // 两种颜色的拼图只留 1 位，索引 2 被截断成 0，形状就变成没有填充的空记录）。
+    int fill_bits = 1;
+    while (fill_bits < 15 && (std::size_t{1} << fill_bits) <= palette.size()) {
+        ++fill_bits;
+    }
+    struct MosaicRect {
+        int x0 = 0;
+        int y0 = 0;
+        int x1 = 0;
+        int y1 = 0;
+        int color = 0;
+    };
+    std::vector<MosaicRect> rects;
+    std::vector<char> used(static_cast<std::size_t>(grid) * static_cast<std::size_t>(grid), 0);
+    for (int gy = 0; gy < grid; ++gy) {
+        for (int gx = 0; gx < grid; ++gx) {
+            const std::size_t at = static_cast<std::size_t>(gy) * static_cast<std::size_t>(grid) +
+                                   static_cast<std::size_t>(gx);
+            if (used[at] != 0) {
+                continue;
+            }
+            const int color = cells[at];
+            int x1 = gx;
+            while (x1 + 1 < grid &&
+                   used[static_cast<std::size_t>(gy) * static_cast<std::size_t>(grid) +
+                        static_cast<std::size_t>(x1 + 1)] == 0 &&
+                   cells[static_cast<std::size_t>(gy) * static_cast<std::size_t>(grid) +
+                         static_cast<std::size_t>(x1 + 1)] == color) {
+                ++x1;
+            }
+            int y1 = gy;
+            bool grow = true;
+            while (grow && y1 + 1 < grid) {
+                for (int x = gx; x <= x1; ++x) {
+                    const std::size_t probe =
+                        static_cast<std::size_t>(y1 + 1) * static_cast<std::size_t>(grid) +
+                        static_cast<std::size_t>(x);
+                    if (used[probe] != 0 || cells[probe] != color) {
+                        grow = false;
+                        break;
+                    }
+                }
+                if (grow) {
+                    ++y1;
+                }
+            }
+            for (int y = gy; y <= y1; ++y) {
+                for (int x = gx; x <= x1; ++x) {
+                    used[static_cast<std::size_t>(y) * static_cast<std::size_t>(grid) +
+                         static_cast<std::size_t>(x)] = 1;
+                }
+            }
+            rects.push_back(MosaicRect{gx, gy, x1 + 1, y1 + 1, color});
+        }
+    }
+    const auto to_x = [width, grid](int cell) {
+        return static_cast<std::int32_t>(static_cast<std::int64_t>(cell) * width / grid);
+    };
+    const auto to_y = [height, grid](int cell) {
+        return static_cast<std::int32_t>(static_cast<std::int64_t>(cell) * height / grid);
+    };
+    const int field_bits =
+        std::min(31, std::max(GfxBits::signed_width(width), GfxBits::signed_width(height)));
+    GfxBits bits;
+    bits.bytes.push_back(static_cast<std::uint8_t>(id & 0xFFu));
+    bits.bytes.push_back(static_cast<std::uint8_t>((id >> 8) & 0xFFu));
+    bits.free = 0;
+    bits.put(static_cast<std::uint32_t>(field_bits), 5);
+    bits.put_signed(0, field_bits);
+    bits.put_signed(width, field_bits);
+    bits.put_signed(0, field_bits);
+    bits.put_signed(height, field_bits);
+    bits.free = 0;  // 对齐
+    if (palette.size() < 255) {
+        bits.bytes.push_back(static_cast<std::uint8_t>(palette.size()));
+    } else {
+        bits.bytes.push_back(0xFF);
+        bits.bytes.push_back(static_cast<std::uint8_t>(palette.size() & 0xFFu));
+        bits.bytes.push_back(static_cast<std::uint8_t>((palette.size() >> 8) & 0xFFu));
+    }
+    for (std::uint32_t color : palette) {
+        bits.bytes.push_back(0);  // 纯色
+        bits.bytes.push_back(static_cast<std::uint8_t>((color >> 16) & 0xFFu));  // R
+        bits.bytes.push_back(static_cast<std::uint8_t>((color >> 8) & 0xFFu));   // G
+        bits.bytes.push_back(static_cast<std::uint8_t>(color & 0xFFu));          // B
+        bits.bytes.push_back(static_cast<std::uint8_t>((color >> 24) & 0xFFu));  // A
+    }
+    bits.bytes.push_back(0);  // 线样式数量
+    bits.bytes.push_back(
+        static_cast<std::uint8_t>((static_cast<unsigned>(fill_bits) << 4) & 0xF0u));
+    for (const MosaicRect& rect : rects) {
+        const std::int32_t x0 = to_x(rect.x0);
+        const std::int32_t y0 = to_y(rect.y0);
+        const std::int32_t x1 = to_x(rect.x1);
+        const std::int32_t y1 = to_y(rect.y1);
+        bits.put(0, 1);
+        bits.put(0b00011u, 5);  // FillStyle0 + MoveTo
+        bits.put(static_cast<std::uint32_t>(rect.color + 1), fill_bits);
+        bits.put(static_cast<std::uint32_t>(field_bits), 5);
+        bits.put_signed(x0, field_bits);
+        bits.put_signed(y0, field_bits);
+        bits.put(1, 1);
+        const auto edge = [&bits](std::int32_t dx, std::int32_t dy) {
+            const int edge_bits =
+                std::max(2, GfxBits::signed_width(std::max(std::abs(dx), std::abs(dy))));
+            bits.put(0b11u, 2);
+            bits.put(static_cast<std::uint32_t>(edge_bits - 2), 4);
+            bits.put(1, 1);
+            bits.put_signed(dx, edge_bits);
+            bits.put_signed(dy, edge_bits);
+        };
+        edge(x1 - x0, 0);
+        edge(0, y1 - y0);
+        edge(-(x1 - x0), 0);
+        edge(0, -(y1 - y0));
+    }
+    bits.put(0, 6);  // 结束记录
+    out = bits.bytes;
+    return true;
+}
+
+// 把测试图片量化成若干纯色矩形（图标坐标）。每个矩形之后各自变成一张“单填充、
+// 单轮廓”的形状，再用精灵把它们摞起来——这套编码和 TEST 字母完全一样，是实测
+// 能显示的；多填充样式 + 每条记录自带填充索引那套这版 Scaleform 画不出来。
+struct MosaicQuad {
+    std::int32_t x0 = 0;
+    std::int32_t y0 = 0;
+    std::int32_t x1 = 0;
+    std::int32_t y1 = 0;
+    std::uint8_t rgba[4] = {0, 0, 0, 0};
+};
+
+bool gfx_mosaic_rects(int width, int height, const TestImage& image,
+                      std::vector<MosaicQuad>& out, int uniform_box = 0) {
+    if (width <= 0 || height <= 0 || !image.ok || image.width <= 0 || image.height <= 0) {
+        return false;
+    }
+    // 图片怎么放进图标的格子里：全影片统一尺寸。所有图标都用同一个边长（uniform_box），
+    // 保持图片宽高比、居中，超出格子/边长的部分裁掉 —— 图标格子大小不一时视觉尺寸也一致。
+    const int edge = uniform_box > 0 ? uniform_box : std::min(width, height);
+    const double sx = static_cast<double>(edge) / static_cast<double>(image.width);
+    const double sy = static_cast<double>(edge) / static_cast<double>(image.height);
+    const double scale = std::min(sx, sy);
+    int box_w = std::max(1, static_cast<int>(image.width * scale));
+    int box_h = std::max(1, static_cast<int>(image.height * scale));
+    const int offset_x = (width - box_w) / 2;
+    const int offset_y = (height - box_h) / 2;
+    const int grid = 16;
+    std::vector<std::uint32_t> palette;
+    std::vector<int> cells(static_cast<std::size_t>(grid) * static_cast<std::size_t>(grid), 0);
+    const auto palette_index = [&palette](std::uint32_t color) {
+        for (std::size_t i = 0; i < palette.size(); ++i) {
+            if (palette[i] == color) {
+                return static_cast<int>(i);
+            }
+        }
+        palette.push_back(color);
+        return static_cast<int>(palette.size() - 1);
+    };
+    for (int gy = 0; gy < grid; ++gy) {
+        for (int gx = 0; gx < grid; ++gx) {
+            const int px =
+                std::min(image.width - 1, (2 * gx * image.width + image.width) / (2 * grid));
+            const int py =
+                std::min(image.height - 1, (2 * gy * image.height + image.height) / (2 * grid));
+            const std::size_t at = (static_cast<std::size_t>(py) *
+                                        static_cast<std::size_t>(image.width) +
+                                    static_cast<std::size_t>(px)) *
+                                   4u;
+            std::uint32_t a = image.argb[at + 0];
+            std::uint32_t r = image.argb[at + 1];
+            std::uint32_t g = image.argb[at + 2];
+            std::uint32_t b = image.argb[at + 3];
+            if (a == 0) {
+                r = g = b = 0;
+            } else if (a != 255) {
+                r = std::min(255u, r * 255u / a);
+                g = std::min(255u, g * 255u / a);
+                b = std::min(255u, b * 255u / a);
+            }
+            // 每通道量化到 5 位：相近的格子能合并成更大的矩形，形状数量少很多。
+            r &= 0xF8u;
+            g &= 0xF8u;
+            b &= 0xF8u;
+            cells[static_cast<std::size_t>(gy) * static_cast<std::size_t>(grid) +
+                  static_cast<std::size_t>(gx)] =
+                palette_index((a << 24) | (r << 16) | (g << 8) | b);
+        }
+    }
+    if (palette.empty()) {
+        return false;
+    }
+    std::vector<char> used(static_cast<std::size_t>(grid) * static_cast<std::size_t>(grid), 0);
+    const auto to_x = [box_w, grid, offset_x](int cell) {
+        return static_cast<std::int32_t>(offset_x + static_cast<std::int64_t>(cell) * box_w / grid);
+    };
+    const auto to_y = [box_h, grid, offset_y](int cell) {
+        return static_cast<std::int32_t>(offset_y + static_cast<std::int64_t>(cell) * box_h / grid);
+    };
+    for (int gy = 0; gy < grid; ++gy) {
+        for (int gx = 0; gx < grid; ++gx) {
+            const std::size_t at = static_cast<std::size_t>(gy) * static_cast<std::size_t>(grid) +
+                                   static_cast<std::size_t>(gx);
+            if (used[at] != 0) {
+                continue;
+            }
+            const int color = cells[at];
+            int x1 = gx;
+            while (x1 + 1 < grid &&
+                   used[static_cast<std::size_t>(gy) * static_cast<std::size_t>(grid) +
+                        static_cast<std::size_t>(x1 + 1)] == 0 &&
+                   cells[static_cast<std::size_t>(gy) * static_cast<std::size_t>(grid) +
+                         static_cast<std::size_t>(x1 + 1)] == color) {
+                ++x1;
+            }
+            int y1 = gy;
+            bool grow = true;
+            while (grow && y1 + 1 < grid) {
+                for (int x = gx; x <= x1; ++x) {
+                    const std::size_t probe =
+                        static_cast<std::size_t>(y1 + 1) * static_cast<std::size_t>(grid) +
+                        static_cast<std::size_t>(x);
+                    if (used[probe] != 0 || cells[probe] != color) {
+                        grow = false;
+                        break;
+                    }
+                }
+                if (grow) {
+                    ++y1;
+                }
+            }
+            for (int y = gy; y <= y1; ++y) {
+                for (int x = gx; x <= x1; ++x) {
+                    used[static_cast<std::size_t>(y) * static_cast<std::size_t>(grid) +
+                         static_cast<std::size_t>(x)] = 1;
+                }
+            }
+            MosaicQuad quad;
+            quad.x0 = to_x(gx);
+            quad.y0 = to_y(gy);
+            quad.x1 = to_x(x1 + 1);
+            quad.y1 = to_y(y1 + 1);
+            if (quad.x1 <= quad.x0 || quad.y1 <= quad.y0) {
+                continue;
+            }
+            const std::uint32_t packed = palette[static_cast<std::size_t>(color)];
+            quad.rgba[0] = static_cast<std::uint8_t>((packed >> 16) & 0xFFu);
+            quad.rgba[1] = static_cast<std::uint8_t>((packed >> 8) & 0xFFu);
+            quad.rgba[2] = static_cast<std::uint8_t>(packed & 0xFFu);
+            quad.rgba[3] = static_cast<std::uint8_t>((packed >> 24) & 0xFFu);
+            out.push_back(quad);
+        }
+    }
+    return !out.empty();
+}
+
+// 把一串色块拼成“一张形状”：每种颜色一个填充样式，每个矩形一条轮廓。
+// 关键是记录内的字段顺序必须是 flags → moveto → 填充索引 → 边：TEST 字母就是这么
+// 写的（单填充时 moveto 后面那个 put(1,1) 就是填充索引），顺序反过来这版 Scaleform
+// 会解析错位、整条形状画不出来（实测图标位置全空）。
+bool gfx_make_quads_shape(std::uint16_t id, const std::vector<MosaicQuad>& quads,
+                          std::vector<std::uint8_t>& out) {
+    if (quads.empty() || quads.size() > 255) {
+        return false;
+    }
+    std::int32_t left = quads[0].x0;
+    std::int32_t top = quads[0].y0;
+    std::int32_t right = quads[0].x1;
+    std::int32_t bottom = quads[0].y1;
+    for (const MosaicQuad& quad : quads) {
+        left = std::min(left, quad.x0);
+        top = std::min(top, quad.y0);
+        right = std::max(right, quad.x1);
+        bottom = std::max(bottom, quad.y1);
+    }
+    if (right <= left || bottom <= top) {
+        return false;
+    }
+    const int field_bits =
+        std::min(31, std::max({GfxBits::signed_width(left), GfxBits::signed_width(right),
+                               GfxBits::signed_width(top), GfxBits::signed_width(bottom)}));
+    int fill_bits = 1;
+    while ((1 << fill_bits) < static_cast<int>(quads.size()) + 1 && fill_bits < 15) {
+        ++fill_bits;
+    }
+    GfxBits bits;
+    bits.bytes.push_back(static_cast<std::uint8_t>(id & 0xFFu));
+    bits.bytes.push_back(static_cast<std::uint8_t>((id >> 8) & 0xFFu));
+    bits.free = 0;
+    bits.put(static_cast<std::uint32_t>(field_bits), 5);
+    bits.put_signed(left, field_bits);
+    bits.put_signed(right, field_bits);
+    bits.put_signed(top, field_bits);
+    bits.put_signed(bottom, field_bits);
+    bits.free = 0;
+    bits.bytes.push_back(static_cast<std::uint8_t>(quads.size()));
+    for (const MosaicQuad& quad : quads) {
+        bits.bytes.push_back(0x00);  // 纯色填充
+        bits.bytes.insert(bits.bytes.end(), quad.rgba, quad.rgba + 4);
+    }
+    bits.bytes.push_back(0);  // 线样式数量
+    bits.bytes.push_back(static_cast<std::uint8_t>((fill_bits << 4) | 0));  // NumFillBits / NumLineBits
+    for (std::size_t i = 0; i < quads.size(); ++i) {
+        const MosaicQuad& quad = quads[i];
+        bits.put(0, 1);
+        bits.put(0b00011u, 5);  // FillStyle0 + MoveTo
+        bits.put(static_cast<std::uint32_t>(field_bits), 5);
+        bits.put_signed(quad.x0, field_bits);
+        bits.put_signed(quad.y0, field_bits);
+        bits.put(static_cast<std::uint32_t>(i + 1), fill_bits);  // 填充索引（1 起）
+        const auto edge = [&bits](std::int32_t dx, std::int32_t dy) {
+            const int edge_bits =
+                std::max(2, GfxBits::signed_width(std::max(std::abs(dx), std::abs(dy))));
+            bits.put(0b11u, 2);
+            bits.put(static_cast<std::uint32_t>(edge_bits - 2), 4);
+            bits.put(1, 1);
+            bits.put_signed(dx, edge_bits);
+            bits.put_signed(dy, edge_bits);
+        };
+        edge(quad.x1 - quad.x0, 0);
+        edge(0, quad.y1 - quad.y0);
+        edge(-(quad.x1 - quad.x0), 0);
+        edge(0, -(quad.y1 - quad.y0));
+    }
+    bits.put(0, 6);  // 结束记录
+    out = bits.bytes;
+    return true;
+}
+
+
+// 用 WIC 解码任意常见格式（PNG / JPEG / BMP / GIF），统一成预乘 alpha 的 A R G B。
+bool decode_test_image(const std::wstring& path, TestImage& out) {
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool uninitialize = SUCCEEDED(initialized);
+    IWICImagingFactory* factory = nullptr;
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICBitmapScaler* scaler = nullptr;
+    IWICFormatConverter* converter = nullptr;
+    IWICBitmapSource* source = nullptr;
+    bool ok = false;
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&factory));
+    if (SUCCEEDED(hr)) {
+        hr = factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                                                WICDecodeMetadataCacheOnLoad, &decoder);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = decoder->GetFrame(0, &frame);
+    }
+    UINT width = 0;
+    UINT height = 0;
+    if (SUCCEEDED(hr)) {
+        hr = frame->GetSize(&width, &height);
+    }
+    if (SUCCEEDED(hr) && width > 0 && height > 0) {
+        source = frame;
+        // 大图缩到 256 以内，避免把几十 MB 的贴图塞进影片。
+        if (width > 256 || height > 256) {
+            const double ratio = 256.0 / static_cast<double>(width > height ? width : height);
+            hr = factory->CreateBitmapScaler(&scaler);
+            if (SUCCEEDED(hr)) {
+                hr = scaler->Initialize(frame, static_cast<UINT>(width * ratio),
+                                        static_cast<UINT>(height * ratio),
+                                        WICBitmapInterpolationModeFant);
+            }
+            if (SUCCEEDED(hr)) {
+                source = scaler;
+                width = static_cast<UINT>(width * ratio);
+                height = static_cast<UINT>(height * ratio);
+            }
+        }
+        if (SUCCEEDED(hr)) {
+            hr = factory->CreateFormatConverter(&converter);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = converter->Initialize(source, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+                                       nullptr, 0.0, WICBitmapPaletteTypeCustom);
+        }
+        if (SUCCEEDED(hr)) {
+            UINT actual_width = 0;
+            UINT actual_height = 0;
+            hr = converter->GetSize(&actual_width, &actual_height);
+            if (SUCCEEDED(hr) && actual_width > 0 && actual_height > 0) {
+                const std::size_t stride = static_cast<std::size_t>(actual_width) * 4u;
+                std::vector<std::uint8_t> bgra(stride * actual_height);
+                hr = converter->CopyPixels(nullptr, static_cast<UINT>(stride),
+                                           static_cast<UINT>(bgra.size()), bgra.data());
+                if (SUCCEEDED(hr)) {
+                    out.width = static_cast<int>(actual_width);
+                    out.height = static_cast<int>(actual_height);
+                    out.argb.resize(bgra.size());
+                    for (std::size_t i = 0; i + 3 < bgra.size(); i += 4) {
+                        out.argb[i + 0] = bgra[i + 3];  // A（已预乘）
+                        out.argb[i + 1] = bgra[i + 2];  // R
+                        out.argb[i + 2] = bgra[i + 1];  // G
+                        out.argb[i + 3] = bgra[i + 0];  // B
+                    }
+                    out.ok = true;
+                    ok = true;
+                }
+            }
+        }
+    }
+    if (converter != nullptr) {
+        converter->Release();
+    }
+    if (scaler != nullptr) {
+        scaler->Release();
+    }
+    if (frame != nullptr) {
+        frame->Release();
+    }
+    if (decoder != nullptr) {
+        decoder->Release();
+    }
+    if (factory != nullptr) {
+        factory->Release();
+    }
+    if (uninitialize) {
+        CoUninitialize();
+    }
+    return ok;
+}
+
+// 没给图片时的内置测试图案：四色方块 + 白色边 + 中心黑点，一眼能认出来。
+void make_builtin_test_image(TestImage& out) {
+    const int size = 64;
+    out.width = size;
+    out.height = size;
+    out.argb.assign(static_cast<std::size_t>(size) * size * 4u, 0);
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            std::uint8_t r = 0;
+            std::uint8_t g = 0;
+            std::uint8_t b = 0;
+            if (x < size / 2) {
+                if (y < size / 2) {
+                    r = 0xE5;
+                    g = 0x39;
+                    b = 0x35;
+                } else {
+                    r = 0x1E;
+                    g = 0x88;
+                    b = 0xE5;
+                }
+            } else if (y < size / 2) {
+                r = 0x43;
+                g = 0xA0;
+                b = 0x47;
+            } else {
+                r = 0xFD;
+                g = 0xD8;
+                b = 0x35;
+            }
+            const int border = std::min({x, y, size - 1 - x, size - 1 - y});
+            if (border < 3) {
+                r = g = b = 0xFF;
+            }
+            const int dx = x - size / 2;
+            const int dy = y - size / 2;
+            if (dx * dx + dy * dy < 36) {
+                r = g = b = 0x00;
+            }
+            const std::size_t at = (static_cast<std::size_t>(y) * size + x) * 4u;
+            out.argb[at + 0] = 0xFF;
+            out.argb[at + 1] = r;
+            out.argb[at + 2] = g;
+            out.argb[at + 3] = b;
+        }
+    }
+    out.source = "built-in 64x64";
+    out.ok = true;
+}
+
+void ensure_test_image() {
+    if (g_test_image.ok) {
+        return;
+    }
+    const wchar_t* names[] = {L"advance_control-test-icon.png", L"advance_control-test-icon.jpg",
+                              L"advance_control-test-icon.bmp"};
+    for (const wchar_t* name : names) {
+        const std::wstring path = plugin_path(name);
+        if (path.empty() || !std::filesystem::exists(path)) {
+            continue;
+        }
+        TestImage image;
+        if (decode_test_image(path, image)) {
+            image.source = std::filesystem::path(path).filename().string() + " " +
+                           std::to_string(image.width) + "x" + std::to_string(image.height);
+            g_test_image = std::move(image);
+            log("图标测试: 已载入测试图片 %s", g_test_image.source.c_str());
+            return;
+        }
+        log("图标测试: 测试图片解码失败：%s",
+            std::filesystem::path(path).filename().string().c_str());
+    }
+    make_builtin_test_image(g_test_image);
+    log("图标测试: 没找到测试图片，用内置四色图案（64x64）；把图片放到插件目录并命名为 "
+        "advance_control-test-icon.png 可替换");
+}
+
+// 把精灵外壳（DefineSprite + PlaceObject2 + ShowFrame + End）拼出来。
+// 精灵内容也是 tag 流：PlaceObject2 必须带 tag 头（code 26），否则解析器会把
+// 标志字节当成 tag 头，后面的 ShowFrame/End 全部错位。
+void gfx_make_wrapper_sprite(std::uint16_t sprite_id, std::uint16_t child_id,
+                             std::vector<std::uint8_t>& out) {
+    std::vector<std::uint8_t> body;
+    gfx_put_u16(body, sprite_id);
+    gfx_put_u16(body, 1);  // 帧数
+    std::vector<std::uint8_t> placement;
+    placement.push_back(0x02);  // PlaceObject2：HasCharacter
+    gfx_put_u16(placement, 1);  // 深度
+    gfx_put_u16(placement, child_id);
+    gfx_append_tag(body, 26, placement);
+    gfx_append_tag(body, kTagShowFrame, std::vector<std::uint8_t>{});
+    gfx_append_tag(body, kTagEnd, std::vector<std::uint8_t>{});
+    out = std::move(body);
+}
+
+// 一帧里按顺序摆一串子形状（色块拼图用）：每个子对象占一层，坐标由形状自己带，
+// 所以矩阵可以省略。
+void gfx_make_multi_sprite(std::uint16_t sprite_id, const std::vector<std::uint16_t>& children,
+                           std::vector<std::uint8_t>& out) {
+    std::vector<std::uint8_t> body;
+    gfx_put_u16(body, sprite_id);
+    gfx_put_u16(body, 1);  // 帧数
+    for (std::size_t i = 0; i < children.size(); ++i) {
+        std::vector<std::uint8_t> placement;
+        placement.push_back(0x02);  // PlaceObject2：HasCharacter
+        gfx_put_u16(placement, static_cast<std::uint16_t>(i + 1));  // 深度
+        gfx_put_u16(placement, children[i]);
+        gfx_append_tag(body, 26, placement);
+    }
+    gfx_append_tag(body, kTagShowFrame, std::vector<std::uint8_t>{});
+    gfx_append_tag(body, kTagEnd, std::vector<std::uint8_t>{});
+    out = std::move(body);
+}
+
+
+// 把 “TEST” 四个字母画成横排矩形轮廓（大写 T/E/S/T 用矩形拼）。
+void gfx_test_letters(int width, std::vector<std::vector<GfxPoint>>& contours) {
+    const int cell = std::max(1, width / 24);
+    const int glyph = std::max(3, width / 5);
+    const int gap = std::max(1, cell);
+    const int top = cell;
+    const int bottom = static_cast<int>(glyph * 0.72f);
+    auto bar = [&](int x, int y, int w, int h) {
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        gfx_add_rect(contours, x, y, x + w, y + h);
+    };
+    int x = gap;
+    // T
+    {
+        const int thick = std::max(1, glyph / 6);
+        bar(x, top, glyph, thick);
+        bar(x + (glyph - thick) / 2, top, thick, bottom - top);
+        x += glyph + gap;
+    }
+    // E
+    {
+        const int thick = std::max(1, glyph / 5);
+        bar(x, top, glyph, thick);
+        bar(x, top, thick, bottom - top);
+        bar(x, top + (bottom - top) / 2, glyph * 9 / 10, thick);
+        bar(x, bottom - thick, glyph, thick);
+        x += glyph + gap;
+    }
+    // S
+    {
+        const int thick = std::max(1, glyph / 5);
+        const int mid = top + (bottom - top) / 2;
+        bar(x, top, glyph, thick);
+        bar(x, top, thick, (mid - top) + thick);
+        bar(x, mid - thick, glyph, thick);
+        bar(x + glyph - thick, mid - thick, thick, (bottom - mid) + thick);
+        bar(x, bottom - thick, glyph, thick);
+        x += glyph + gap;
+    }
+    // T
+    {
+        const int thick = std::max(1, glyph / 6);
+        bar(x, top, glyph, thick);
+        bar(x + (glyph - thick) / 2, top, thick, bottom - top);
+    }
+}
+
+// 读 SymbolClass 表（只支持唯一一张表，就是图标影片里的那张）。
+bool gfx_symbol_classes(const std::vector<std::uint8_t>& bytes, const std::vector<GfxTag>& tags,
+                        std::size_t& class_index, std::vector<GfxClass>& out) {
+    // 一个影片可以有多张 SymbolClass 表（vodka 也是另加一张），全部合并解析。
+    std::size_t found = 0;
+    for (std::size_t i = 0; i < tags.size(); ++i) {
+        if (tags[i].code != kTagSymbolClass) {
+            continue;
+        }
+        if (found == 0) {
+            class_index = i;
+        }
+        ++found;
+        const GfxTag& tag = tags[i];
+        if (tag.end - tag.body < 2) {
+            return false;
+        }
+        const std::uint16_t count = gfx_u16(bytes, tag.body);
+        std::size_t at = tag.body + 2;
+        for (std::uint16_t entry = 0; entry < count; ++entry) {
+            if (at + 2 > tag.end) {
+                return false;
+            }
+            const std::uint16_t id = gfx_u16(bytes, at);
+            at += 2;
+            const std::size_t start = at;
+            while (at < tag.end && bytes[at] != 0) {
+                ++at;
+            }
+            if (at >= tag.end) {
+                return false;
+            }
+            out.push_back(GfxClass{id, std::string(reinterpret_cast<const char*>(bytes.data() + start),
+                                                   at - start)});
+            ++at;
+        }
+    }
+    return found != 0;
+}
+
+// 求某个字符（图标）的横向宽度：先直接找 shape，再找 sprite 里摆放的第一个 shape。
+// 影片内容不可信：sprite 可能自引用/成环，递归必须限深，否则会栈溢出。
+// 量一个字符（DefineShape3，或 DefineSprite 里摆放的形状）的宽高（twips）。
+bool gfx_character_size(const std::vector<std::uint8_t>& bytes, const std::vector<GfxTag>& tags,
+                        std::uint16_t id, int& out_width, int& out_height, int depth = 0) {
+    if (depth > 6) {
+        return false;
+    }
+    for (const GfxTag& tag : tags) {
+        if (tag.code != kTagDefineShape3 || tag.end < tag.body + 2 || gfx_u16(bytes, tag.body) != id) {
+            continue;
+        }
+        ShapeBounds bounds{};
+        if (!gfx_shape_bounds(bytes, tag, bounds)) {
+            return false;
+        }
+        out_width = bounds.right - bounds.left;
+        out_height = bounds.bottom - bounds.top;
+        return out_width > 0 && out_height > 0;
+    }
+    for (const GfxTag& tag : tags) {
+        if (tag.code != kTagDefineSprite || tag.end < tag.body + 4 || gfx_u16(bytes, tag.body) != id) {
+            continue;
+        }
+        std::vector<GfxTag> inner;
+        if (!gfx_tag_stream(bytes, tag.body + 4, tag.end, inner)) {
+            return false;
+        }
+        for (const GfxTag& placement : inner) {
+            if (placement.code != 26 || placement.end < placement.body + 5) {
+                continue;
+            }
+            if ((bytes[placement.body] & 0x02u) == 0) {
+                continue;
+            }
+            const std::uint16_t child = gfx_u16(bytes, placement.body + 3);
+            int width = 0;
+            int height = 0;
+            if (gfx_character_size(bytes, tags, child, width, height, depth + 1)) {
+                out_width = width;
+                out_height = height;
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+int gfx_character_width(const std::vector<std::uint8_t>& bytes, const std::vector<GfxTag>& tags,
+                        std::uint16_t id, int depth = 0) {
+    int width = 0;
+    int height = 0;
+    return gfx_character_size(bytes, tags, id, width, height, depth) ? width : 0;
+}
+
+// 取角色自身的坐标范围。精灵只往下找第一个带角色的放置记录，返回的是子形状自己的
+// 范围——放置矩阵会被原样保留（见 gfx_make_sprite_like），所以这里不需要换算。
+bool gfx_character_bounds(const std::vector<std::uint8_t>& bytes, const std::vector<GfxTag>& tags,
+                          std::uint16_t id, ShapeBounds& out, int depth = 0) {
+    if (depth > 6) {
+        return false;
+    }
+    for (const GfxTag& tag : tags) {
+        if (tag.code != kTagDefineShape3 || tag.end < tag.body + 2 || gfx_u16(bytes, tag.body) != id) {
+            continue;
+        }
+        return gfx_shape_bounds(bytes, tag, out);
+    }
+    for (const GfxTag& tag : tags) {
+        if (tag.code != kTagDefineSprite || tag.end < tag.body + 4 || gfx_u16(bytes, tag.body) != id) {
+            continue;
+        }
+        std::vector<GfxTag> inner;
+        if (!gfx_tag_stream(bytes, tag.body + 4, tag.end, inner)) {
+            return false;
+        }
+        for (const GfxTag& placement : inner) {
+            if (placement.code != 26 || placement.end < placement.body + 5) {
+                continue;
+            }
+            if ((bytes[placement.body] & 0x02u) == 0) {
+                continue;
+            }
+            return gfx_character_bounds(bytes, tags, gfx_u16(bytes, placement.body + 3), out,
+                                        depth + 1);
+        }
+        return false;
+    }
+    return false;
+}
+
+// 原精灵的放置记录（PlaceObject2）连同矩阵原样复制，只把角色 id 换成新形状。
+// 这样新图标在原界面里的位置、缩放和原来完全一致（比如 910 高的图原来是在 1220 的
+// 格子里垂直居中的，靠矩阵的平移位）。
+bool gfx_make_sprite_like(const std::vector<std::uint8_t>& bytes, const std::vector<GfxTag>& tags,
+                          std::uint16_t sprite_id, std::uint16_t child_id,
+                          std::vector<std::uint8_t>& out) {
+    for (const GfxTag& tag : tags) {
+        if (tag.code != kTagDefineSprite || tag.end < tag.body + 4 ||
+            gfx_u16(bytes, tag.body) != sprite_id) {
+            continue;
+        }
+        std::vector<GfxTag> inner;
+        if (!gfx_tag_stream(bytes, tag.body + 4, tag.end, inner)) {
+            return false;
+        }
+        for (const GfxTag& placement : inner) {
+            if (placement.code != 26 || placement.end < placement.body + 5) {
+                continue;
+            }
+            if ((bytes[placement.body] & 0x02u) == 0) {
+                continue;
+            }
+            std::vector<std::uint8_t> body;
+            gfx_put_u16(body, sprite_id);
+            gfx_put_u16(body, 1);  // 帧数
+            std::vector<std::uint8_t> copy(bytes.begin() + static_cast<std::ptrdiff_t>(placement.body),
+                                           bytes.begin() + static_cast<std::ptrdiff_t>(placement.end));
+            copy[3] = static_cast<std::uint8_t>(child_id & 0xFFu);
+            copy[4] = static_cast<std::uint8_t>((child_id >> 8) & 0xFFu);
+            gfx_append_tag(body, 26, copy);
+            gfx_append_tag(body, kTagShowFrame, std::vector<std::uint8_t>{});
+            gfx_append_tag(body, kTagEnd, std::vector<std::uint8_t>{});
+            out = std::move(body);
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+struct IconTestMovie {
+    std::uintptr_t source = 0;
+    std::size_t source_len = 0;
+    std::vector<std::uint8_t> bytes;
+    // 改写前的原始字节：关掉测试开关后要把原版交回去，否则存储会一直沿用改写过的副本。
+    std::vector<std::uint8_t> original;
+    std::vector<std::string> class_names;
+    std::size_t replaced = 0;
+    std::size_t added = 0;
+    std::string error;
+    bool ok = false;
+    // 这份副本是否把原图标字符原地换成了 TEST：开关打开时加载交回的就是这一版，
+    // 这样缓存了原始类的界面（设置页）也会显示 TEST。
+    bool inplace = false;
+};
+
+void trace_stage(const char* stage);
+void trace_fmt(const char* format, ...);
+
+// 游戏自己的图标影片：启动器接管时界面上加载的是启动器那份美术，想在“关掉测试 / 只开屏蔽”
+// 时还原成游戏原版，只能等游戏自己把 38 个主按键图标读进来（kind 0 里约 28KB 的 GFX）。
+// 只要看见一份“含图标类的 GFX 影片”就留下来，并尽量落盘，下次启动也能直接用。
+constexpr std::size_t kIconArtMinBytes = 4096;
+constexpr std::size_t kIconArtMaxBytes = 512 * 1024;
+
+std::mutex g_icon_art_mutex;
+std::vector<std::uint8_t> g_icon_art;
+std::vector<GfxTag> g_icon_art_tags;
+std::vector<GfxClass> g_icon_art_classes;
+
+std::size_t icon_class_count(const std::vector<GfxClass>& classes) {
+    const std::size_t prefix = sizeof(kIconClassPrefix) - 1;
+    std::size_t count = 0;
+    for (const GfxClass& entry : classes) {
+        if (entry.name.size() > prefix && entry.name.compare(0, prefix, kIconClassPrefix) == 0) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+// 这份字节是不是一份“带图标类”的 GFX 影片。
+bool icon_art_is_movie(const std::vector<std::uint8_t>& bytes, std::size_t& icons,
+                       std::vector<GfxTag>* tags_out, std::vector<GfxClass>* classes_out) {
+    if (bytes.size() < kIconArtMinBytes || bytes.size() > kIconArtMaxBytes) {
+        return false;
+    }
+    std::vector<std::uint8_t> copy = bytes;
+    std::size_t first = 0;
+    std::vector<GfxTag> tags;
+    if (!gfx_split_movie(copy, first, tags)) {
+        return false;
+    }
+    std::size_t class_index = 0;
+    std::vector<GfxClass> classes;
+    if (!gfx_symbol_classes(copy, tags, class_index, classes)) {
+        return false;
+    }
+    icons = icon_class_count(classes);
+    if (icons == 0) {
+        return false;
+    }
+    if (tags_out != nullptr) {
+        *tags_out = std::move(tags);
+    }
+    if (classes_out != nullptr) {
+        *classes_out = std::move(classes);
+    }
+    return true;
+}
+
+std::wstring icon_art_path() {
+    return plugin_path(L"advance_control-original-icons.gfx");
+}
+
+void save_icon_art_file(const std::vector<std::uint8_t>& bytes) {
+    const std::wstring path = icon_art_path();
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        trace_stage("aug:art write_failed");
+        return;
+    }
+    DWORD written = 0;
+    const BOOL ok = WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
+    CloseHandle(file);
+    if (ok && written == bytes.size()) {
+        trace_fmt("aug:art saved %zu", bytes.size());
+    } else {
+        trace_stage("aug:art write_failed");
+    }
+}
+
+void capture_icon_art(const std::vector<std::uint8_t>& bytes, const char* stage) {
+    std::size_t icons = 0;
+    std::vector<GfxTag> tags;
+    std::vector<GfxClass> classes;
+    if (!icon_art_is_movie(bytes, icons, &tags, &classes)) {
+        return;
+    }
+    bool stored = false;
+    {
+        std::lock_guard<std::mutex> guard(g_icon_art_mutex);
+        if (g_icon_art.empty()) {
+            g_icon_art = bytes;
+            g_icon_art_tags = std::move(tags);
+            g_icon_art_classes = std::move(classes);
+            stored = true;
+        }
+    }
+    if (!stored) {
+        return;
+    }
+    trace_fmt("aug:art captured %zu icons=%zu via %s", bytes.size(), icons, stage);
+    save_icon_art_file(bytes);
+}
+
+void load_icon_art_file() {
+    {
+        std::lock_guard<std::mutex> guard(g_icon_art_mutex);
+        if (!g_icon_art.empty()) {
+            return;
+        }
+    }
+    const std::wstring path = icon_art_path();
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file, &size) || size.QuadPart < 64 || size.QuadPart > 4 * 1024 * 1024) {
+        CloseHandle(file);
+        return;
+    }
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size.QuadPart));
+    DWORD read = 0;
+    const BOOL ok = ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr);
+    CloseHandle(file);
+    if (!ok || read != bytes.size()) {
+        return;
+    }
+    std::size_t icons = 0;
+    std::vector<GfxTag> tags;
+    std::vector<GfxClass> classes;
+    if (!icon_art_is_movie(bytes, icons, &tags, &classes)) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> guard(g_icon_art_mutex);
+        if (!g_icon_art.empty()) {
+            return;
+        }
+        g_icon_art = std::move(bytes);
+        g_icon_art_tags = std::move(tags);
+        g_icon_art_classes = std::move(classes);
+    }
+    trace_fmt("aug:art loaded icons=%zu from disk", icons);
+}
+
+// 按类名在一份影片里找角色 id。
+bool icon_art_find(const std::vector<GfxClass>& classes, const std::string& name,
+                   std::uint16_t& id) {
+    for (const GfxClass& entry : classes) {
+        if (entry.name == name) {
+            id = entry.id;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out, bool inplace) {
+    {
+        char marker[160]{};
+        std::snprintf(marker, sizeof(marker), "aug:enter %zu %02X%02X%02X%02X %02X%02X%02X%02X",
+                      input.size(), input.size() > 0 ? input[0] : 0, input.size() > 1 ? input[1] : 0,
+                      input.size() > 2 ? input[2] : 0, input.size() > 3 ? input[3] : 0,
+                      input.size() > 4 ? input[4] : 0, input.size() > 5 ? input[5] : 0,
+                      input.size() > 6 ? input[6] : 0, input.size() > 7 ? input[7] : 0);
+        trace_stage(marker);
+    }
+    out.bytes.clear();
+    out.class_names.clear();
+    out.error.clear();
+    out.ok = false;
+    trace_stage("aug:c1");
+    // 有的存储会带上对齐填充：按头部声明的长度收一下，头部比实际还大就放弃。
+    if (input.size() >= 8) {
+        const std::uint32_t declared = static_cast<std::uint32_t>(input[4]) |
+                                       (static_cast<std::uint32_t>(input[5]) << 8) |
+                                       (static_cast<std::uint32_t>(input[6]) << 16) |
+                                       (static_cast<std::uint32_t>(input[7]) << 24);
+        if (declared >= 16 && static_cast<std::size_t>(declared) < input.size()) {
+            input.resize(declared);
+        }
+    }
+    trace_stage("aug:c2");
+    out.original = input;
+    std::size_t first = 0;
+    std::vector<GfxTag> tags;
+    if (!gfx_split_movie(input, first, tags)) {
+        trace_stage("aug:splitfail");
+        out.error = "影片头或 tag 流不可解析";
+        trace_stage("aug:c3");
+        return false;
+    }
+    {
+        char marker[96]{};
+        std::snprintf(marker, sizeof(marker), "aug:split tags=%zu", tags.size());
+        trace_stage(marker);
+    }
+    std::size_t class_index = 0;
+    std::vector<GfxClass> classes;
+    if (!gfx_symbol_classes(input, tags, class_index, classes)) {
+        out.error = "找不到唯一的 SymbolClass 表";
+        return false;
+    }
+    const std::size_t prefix_len = sizeof(kIconClassPrefix) - 1;
+    std::uint32_t max_id = 0;
+    for (const GfxClass& entry : classes) {
+        max_id = std::max<std::uint32_t>(max_id, entry.id);
+    }
+    for (const GfxTag& tag : tags) {
+        // 扫描所有“带字符 id 的定义”，不只是 shape/sprite：影片里还有字体、文本、位图、
+        // 按钮、声音等字符，id 可能比 shape/sprite 更大。只看 shape/sprite 会让我们新分配
+        // 的 id 撞上它们，把原定义顶掉（实测撞掉 125 个）。
+        bool has_id = false;
+        switch (tag.code) {
+        case 2:   // DefineShape
+        case 10:  // DefineFont
+        case 11:  // DefineText
+        case 14:  // DefineSound
+        case 20:  // DefineBitsLossless
+        case 21:  // DefineBitsJPEG2
+        case 22:  // DefineShape2
+        case 23:  // DefineButton
+        case 32:  // DefineShape3
+        case 33:  // DefineText2
+        case 34:  // DefineButton2
+        case 35:  // DefineBitsJPEG3
+        case 36:  // DefineBitsLossless2
+        case 37:  // DefineEditText
+        case 39:  // DefineSprite
+        case 46:  // DefineMorphShape
+        case 48:  // DefineFont2
+        case 60:  // DefineVideoStream
+        case 73:  // DefineFontAlignZones
+        case 75:  // DefineFont3
+        case 76:  // DefineFontInfo2 之类
+        case 83:  // DefineShape4
+        case 84:  // DefineMorphShape2
+        case 90:  // DefineBitsJPEG4
+        case 91:  // DefineFont4
+            has_id = true;
+            break;
+        default:
+            break;
+        }
+        if (has_id && tag.end >= tag.body + 2) {
+            max_id = std::max<std::uint32_t>(max_id, gfx_u16(input, tag.body));
+        }
+    }
+    trace_fmt("aug:maxid %u", static_cast<unsigned>(max_id));
+
+    std::vector<std::pair<std::uint16_t, std::string>> icons;
+    // 诊断：图标名存在、但目标 id 没有 shape/sprite 定义（通常是位图，改不了），
+    // 以及影片里其它非图标类——用来解释“还有图标没变”。
+    std::vector<std::string> unshapeable;
+    std::vector<std::string> other_classes;
+    for (std::size_t i = 0; i < classes.size(); ++i) {
+        const std::string& name = classes[i].name;
+        if (name.size() <= prefix_len || name.compare(0, prefix_len, kIconClassPrefix) != 0) {
+            if (other_classes.size() < 8) {
+                other_classes.push_back(name);
+            }
+            continue;
+        }
+        bool digits = true;
+        for (std::size_t at = prefix_len; at < name.size(); ++at) {
+            if (name[at] < '0' || name[at] > '9') {
+                digits = false;
+                break;
+            }
+        }
+        if (!digits) {
+            continue;
+        }
+        std::uint16_t character = classes[i].id;
+        // 只要求这个 id 在影片里有 shape/sprite 定义；宽度读不出来时用默认尺寸，
+        // 别让“量不到边界”把整类图标漏掉（不同版本的摆放 tag 布局不一样）。
+        const auto defines = [&tags, &input](std::uint16_t id) {
+            if (id == 0) {
+                return false;
+            }
+            for (const GfxTag& tag : tags) {
+                if ((tag.code == kTagDefineShape3 || tag.code == kTagDefineSprite) &&
+                    tag.end >= tag.body + 2 && gfx_u16(input, tag.body) == id) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (!defines(character)) {
+            character = 0;
+            for (std::size_t j = 0; j < classes.size(); ++j) {
+                if (j != i && classes[j].name == classes[i].name && defines(classes[j].id)) {
+                    character = classes[j].id;
+                    break;
+                }
+            }
+        }
+        if (character == 0) {
+            unshapeable.push_back(name);
+            continue;
+        }
+        icons.emplace_back(character, name);
+    }
+    if (icons.empty()) {
+        std::string sample;
+        for (std::size_t i = 0; i < classes.size() && i < 3; ++i) {
+            if (!sample.empty()) {
+                sample += ", ";
+            }
+            sample += classes[i].name;
+        }
+        out.error = "影片里没有找到图标类（类 " + std::to_string(classes.size()) + " 个：" +
+                    sample + "）";
+        return false;
+    }
+    {
+        char marker[96]{};
+        std::snprintf(marker, sizeof(marker), "aug:icons %zu", icons.size());
+        trace_stage(marker);
+    }
+    {
+        const auto join = [](const std::vector<std::string>& names, std::size_t limit) {
+            std::string text;
+            for (std::size_t i = 0; i < names.size() && i < limit; ++i) {
+                if (!text.empty()) {
+                    text += ", ";
+                }
+                text += names[i];
+            }
+            if (names.size() > limit) {
+                text += " …";
+            }
+            return text;
+        };
+        if (!unshapeable.empty()) {
+            log("图标测试: %zu 个图标类没有 shape/sprite 定义（可能是位图），无法替换：%s",
+                unshapeable.size(), join(unshapeable, 6).c_str());
+        }
+        if (!other_classes.empty()) {
+            log("图标测试: 影片里还有 %zu 个非图标类：%s", other_classes.size(),
+                join(other_classes, 6).c_str());
+        }
+    }
+
+    // 只保留文件头（第一个 tag 之前）；各 tag 在下面的循环里按顺序重新拼一遍。
+    std::vector<std::uint8_t> rebuilt(input.begin(),
+                                      input.begin() + static_cast<std::ptrdiff_t>(tags[0].start));
+    struct AddedTag {
+        std::uint16_t code = 0;
+        std::uint16_t id = 0;
+        std::vector<std::uint8_t> body;
+    };
+    std::vector<AddedTag> added;
+    std::vector<std::pair<std::uint16_t, std::string>> new_classes;
+    // ExportAssets（tag 56）才是游戏查类名时的“符号导出表”：实测原影片里
+    // 38 个 Main_Button_N 都登记在这里。只加 SymbolClass 不会让新符号可查。
+    std::vector<std::pair<std::uint16_t, std::string>> new_exports;
+    // 原地替换：getDefinition 被启动器占了也能生效（只影响之后重新加载的界面）。
+    struct ReplacedTag {
+        std::uint16_t code = 0;
+        std::uint16_t id = 0;
+        std::vector<std::uint8_t> body;
+    };
+    std::vector<ReplacedTag> replaced;
+
+    // 有测试图片就用位图填充（整张图缩放到每个图标的包围盒）；没有就退回 TEST 字母。
+    const int image_mode = g_test_image_mode.load(std::memory_order_relaxed);
+    std::uint16_t bitmap_id = 0;
+    bool use_bitmap = false;
+    if (g_test_image.ok && image_mode >= 1 && image_mode <= 2 && max_id < 0xFFF0u) {
+        std::vector<std::uint8_t> bitmap_body;
+        if (gfx_make_bitmap_tag(static_cast<std::uint16_t>(max_id + 1), g_test_image, bitmap_body)) {
+            bitmap_id = static_cast<std::uint16_t>(max_id + 1);
+            max_id += 1;
+            added.push_back(AddedTag{kTagDefineBitsLossless2, bitmap_id, std::move(bitmap_body)});
+            use_bitmap = image_mode >= 2;
+            trace_fmt("aug:bitmap id=%u %dx%d %s mode=%d", bitmap_id, g_test_image.width,
+                      g_test_image.height, g_test_image.source.c_str(), image_mode);
+        } else {
+            log("图标测试: 生成测试图片标签失败，退回 TEST 字母");
+        }
+    }
+
+    // 统一尺寸：先扫一遍图标，取所有图标格子边长的最大值当统一边长。
+    int uniform_box = 0;
+    if (image_mode == 3 && g_test_image.ok) {
+        for (const auto& [character, name] : icons) {
+            ShapeBounds bounds{0, 64, 0, 64};
+            if (!gfx_character_bounds(input, tags, character, bounds)) {
+                continue;
+            }
+            const int width = bounds.right - bounds.left;
+            const int height = bounds.bottom - bounds.top;
+            uniform_box = std::max(uniform_box, std::max(width, height));
+        }
+        const int forced = g_test_cell_override.load(std::memory_order_relaxed);
+        if (forced > 0 && forced <= 4096) {
+            uniform_box = forced;
+        }
+        trace_fmt("aug:uniform %d", uniform_box);
+    }
+
+    // 原版美术副本：优先从“游戏自己那份图标影片”里克隆（启动器影片里只有启动器的
+    // 美术），没有就退回当前影片。精灵连同放置矩阵、帧一起复制，子形状也克隆一份并
+    // 改 id，所以即使原定义被换成测试图，这份副本仍是原版。
+    std::function<bool(const std::vector<std::uint8_t>&, const std::vector<GfxTag>&,
+                       std::uint16_t, std::uint16_t&, int)>
+        clone_from;
+    clone_from = [&](const std::vector<std::uint8_t>& src, const std::vector<GfxTag>& src_tags,
+                     std::uint16_t source, std::uint16_t& out_id, int depth) -> bool {
+        if (depth > 3 || max_id >= 0xFFF0u) {
+            return false;
+        }
+        for (const GfxTag& tag : src_tags) {
+            if ((tag.code != kTagDefineShape3 && tag.code != kTagDefineSprite) ||
+                tag.end < tag.body + 2 || gfx_u16(src, tag.body) != source) {
+                continue;
+            }
+            const std::uint16_t clone_id = static_cast<std::uint16_t>(max_id + 1);
+            // 先占住这个 id：下面递归克隆子形状时还要从 max_id 取下一个 id，否则
+            // 子克隆会拿到同一个号，精灵就指向自己了。
+            max_id = clone_id;
+            if (tag.code == kTagDefineShape3) {
+                std::vector<std::uint8_t> body(
+                    src.begin() + static_cast<std::ptrdiff_t>(tag.body),
+                    src.begin() + static_cast<std::ptrdiff_t>(tag.end));
+                body[0] = static_cast<std::uint8_t>(clone_id & 0xFFu);
+                body[1] = static_cast<std::uint8_t>(clone_id >> 8);
+                added.push_back(AddedTag{kTagDefineShape3, clone_id, std::move(body)});
+                out_id = clone_id;
+                return true;
+            }
+            // 精灵可能由多个子对象叠出来（背景 + 图案），也可能带帧。
+            // 整个内部 tag 流原样复制（ShowFrame 等一律保留），只把
+            // PlaceObject2 里“放置新角色”的 id 换成克隆件；子角色不是
+            // 形状 / 精灵（例如文本、字体）时保持原 id，画面仍是原版。
+            std::vector<GfxTag> inner;
+            std::vector<std::uint8_t> body;
+            bool has_placement = false;
+            if (gfx_tag_stream(src, tag.body + 4, tag.end, inner)) {
+                gfx_put_u16(body, clone_id);
+                gfx_put_u16(body, gfx_u16(src, tag.body + 2));
+                for (const GfxTag& placement : inner) {
+                    std::vector<std::uint8_t> copy(
+                        src.begin() + static_cast<std::ptrdiff_t>(placement.body),
+                        src.begin() + static_cast<std::ptrdiff_t>(placement.end));
+                    if (placement.code == 26 && placement.end >= placement.body + 5) {
+                        if ((src[placement.body] & 0x02u) != 0) {
+                            const std::uint16_t child = gfx_u16(src, placement.body + 3);
+                            std::uint16_t child_clone = 0;
+                            if (clone_from(src, src_tags, child, child_clone, depth + 1)) {
+                                copy[3] = static_cast<std::uint8_t>(child_clone & 0xFFu);
+                                copy[4] = static_cast<std::uint8_t>(child_clone >> 8);
+                            }
+                        }
+                        has_placement = true;
+                    }
+                    gfx_append_tag(body, placement.code, copy);
+                }
+            }
+            if (has_placement) {
+                trace_fmt("aug:clone %u from %u body=%zu", clone_id, source, body.size());
+                gfx_append_tag(body, kTagEnd, std::vector<std::uint8_t>{});
+                added.push_back(AddedTag{kTagDefineSprite, clone_id, std::move(body)});
+                out_id = clone_id;
+                return true;
+            }
+            std::vector<std::uint8_t> raw(src.begin() + static_cast<std::ptrdiff_t>(tag.body),
+                                          src.begin() + static_cast<std::ptrdiff_t>(tag.end));
+            raw[0] = static_cast<std::uint8_t>(clone_id & 0xFFu);
+            raw[1] = static_cast<std::uint8_t>(clone_id >> 8);
+
+            added.push_back(AddedTag{tag.code, clone_id, std::move(raw)});
+            out_id = clone_id;
+            return true;
+        }
+        return false;
+    };
+
+    // 克隆原版美术时优先用“游戏自己那份图标影片”；没有就退回当前影片。
+    std::vector<std::uint8_t> art_bytes;
+    std::vector<GfxTag> art_tags;
+    std::vector<GfxClass> art_classes;
+    {
+        std::lock_guard<std::mutex> guard(g_icon_art_mutex);
+        art_bytes = g_icon_art;
+        art_tags = g_icon_art_tags;
+        art_classes = g_icon_art_classes;
+    }
+    if (!art_bytes.empty()) {
+        trace_fmt("aug:art using %zu bytes", art_bytes.size());
+    }
+
+    for (const auto& [character, name] : icons) {
+        if (max_id >= 0xFFF0u) {
+            out.error = "字符 id 用完了";
+            return false;
+        }
+        const std::uint16_t wrapper = static_cast<std::uint16_t>(max_id + 1);
+        max_id = wrapper;
+        int measured_width = 0;
+        int measured_height = 0;
+        ShapeBounds cell_bounds{0, 64, 0, 64};
+        if (!gfx_character_bounds(input, tags, character, cell_bounds)) {
+            cell_bounds = ShapeBounds{0, 64, 0, 64};
+        }
+        measured_width = cell_bounds.right - cell_bounds.left;
+        measured_height = cell_bounds.bottom - cell_bounds.top;
+        if (measured_width <= 0 || measured_height <= 0) {
+            cell_bounds = ShapeBounds{0, 64, 0, 64};
+            measured_width = 64;
+            measured_height = 64;
+        }
+        const int cell_left = cell_bounds.left;
+        const int cell_top = cell_bounds.top;
+        const int forced_cell = g_test_cell_override.load(std::memory_order_relaxed);
+        const int cell_width =
+            (forced_cell > 0 && forced_cell <= 4096) ? forced_cell
+                                                     : ((measured_width > 0 && measured_width <= 4096)
+                                                            ? measured_width
+                                                            : 64);
+        const int cell_height =
+            (forced_cell > 0 && forced_cell <= 4096)
+                ? forced_cell
+                : ((measured_height > 0 && measured_height <= 4096) ? measured_height : cell_width);
+        trace_fmt("aug:cell %d x %d measured=%d x %d forced=%d", cell_width, cell_height,
+                  measured_width, measured_height, forced_cell);
+        // 色块坐标从 (cell_left, cell_top) 开始，和原形状自己的坐标范围对齐。
+        const auto shift_quads = [&](std::vector<MosaicQuad>& quads) {
+            for (MosaicQuad& quad : quads) {
+                quad.x0 += cell_left;
+                quad.x1 += cell_left;
+                quad.y0 += cell_top;
+                quad.y1 += cell_top;
+            }
+        };
+        const auto build_shape = [&](std::uint16_t target, std::vector<std::uint8_t>& body) {
+            if (use_bitmap) {
+                return gfx_make_bitmap_shape(target, cell_width, cell_height, bitmap_id,
+                                             g_test_image.width, g_test_image.height, body);
+            }
+            if (image_mode == 3 && g_test_image.ok &&
+                gfx_make_mosaic_shape(target, cell_width, cell_height, g_test_image, body)) {
+                return true;
+            }
+            std::vector<std::vector<GfxPoint>> contours;
+            gfx_test_letters(cell_width, contours);
+            for (std::vector<GfxPoint>& contour : contours) {
+                for (GfxPoint& point : contour) {
+                    point.x += cell_left;
+                    point.y += cell_top;
+                }
+            }
+            return gfx_make_shape(target, contours, body);
+        };
+
+        // 色块模式：整张图变成“一张形状、多种填充”，再用只含一个子对象的精灵包起来
+        // （单子对象精灵是实测能显示的；多子对象精灵实测画不出来）。
+        std::vector<std::uint16_t> children;
+        std::uint16_t mosaic_id = 0;
+        std::vector<std::uint8_t> mosaic_body;
+        if (image_mode == 3 && g_test_image.ok) {
+            std::vector<MosaicQuad> quads;
+            gfx_mosaic_rects(cell_width, cell_height, g_test_image, quads, uniform_box);
+            if (!quads.empty()) {
+                shift_quads(quads);
+                const std::uint16_t qid = static_cast<std::uint16_t>(max_id + 1);
+                if (gfx_make_quads_shape(qid, quads, mosaic_body)) {
+                    max_id = qid;
+                    mosaic_id = qid;
+                    added.push_back(AddedTag{kTagDefineShape3, qid, mosaic_body});
+                    trace_fmt("aug:quads %zu", quads.size());
+                }
+            }
+            if (mosaic_id == 0) {
+                trace_fmt("aug:quads_failed %d x %d", cell_width, cell_height);
+            }
+        } else if (image_mode == 4 || image_mode == 5) {
+            std::vector<MosaicQuad> quads;
+            if (image_mode == 4) {
+                // 单个满格色块：验证“一张形状 + 一个子对象”的精灵能不能显示。
+                quads.push_back(MosaicQuad{0, 0, cell_width, cell_height, {255, 0, 255, 255}});
+            } else {
+                // 四个象限四种颜色：验证多填充样式一张形状。
+                const int half_w = cell_width / 2;
+                const int half_h = cell_height / 2;
+                quads.push_back(MosaicQuad{0, 0, half_w, half_h, {255, 0, 255, 255}});
+                quads.push_back(MosaicQuad{half_w, 0, cell_width, half_h, {0, 255, 255, 255}});
+                quads.push_back(MosaicQuad{0, half_h, half_w, cell_height, {255, 255, 0, 255}});
+                quads.push_back(
+                    MosaicQuad{half_w, half_h, cell_width, cell_height, {0, 0, 0, 255}});
+            }
+            const std::uint16_t qid = static_cast<std::uint16_t>(max_id + 1);
+            shift_quads(quads);
+            if (gfx_make_quads_shape(qid, quads, mosaic_body)) {
+                max_id = qid;
+                mosaic_id = qid;
+                added.push_back(AddedTag{kTagDefineShape3, qid, mosaic_body});
+                trace_fmt("aug:quads %zu mode=%d", quads.size(), image_mode);
+            }
+        }
+
+        bool original_is_sprite = false;
+        for (const GfxTag& tag : tags) {
+            if (tag.code == kTagDefineSprite && tag.end >= tag.body + 2 &&
+                gfx_u16(input, tag.body) == character) {
+                original_is_sprite = true;
+                break;
+            }
+        }
+
+        std::vector<std::uint8_t> sprite_body;
+        std::uint16_t single_shape = mosaic_id;
+        if (single_shape == 0) {
+            if (children.empty()) {
+                const std::uint16_t shape = static_cast<std::uint16_t>(max_id + 1);
+                max_id = shape;
+                single_shape = shape;
+                std::vector<std::uint8_t> shape_body;
+                if (!build_shape(shape, shape_body)) {
+                    out.error = use_bitmap ? "生成位图图标形状失败" : "生成 TEST 形状失败";
+                    return false;
+                }
+                added.push_back(AddedTag{kTagDefineShape3, shape, std::move(shape_body)});
+            }
+        }
+        if (mosaic_id != 0 || children.empty()) {
+            // 原角色是精灵时，连它的放置矩阵一起复制：910 高的图在 1220 的格子里是靠
+            // 矩阵平移居中的，自己新写一个 (0,0) 的放置会把图标顶到格子左上角。
+            if (!(original_is_sprite &&
+                  gfx_make_sprite_like(input, tags, wrapper, single_shape, sprite_body))) {
+                gfx_make_wrapper_sprite(wrapper, single_shape, sprite_body);
+            }
+            trace_fmt("aug:sprite %u children=1 body=%zu like=%d", wrapper, sprite_body.size(),
+                      original_is_sprite ? 1 : 0);
+        } else {
+            gfx_make_multi_sprite(wrapper, children, sprite_body);
+            trace_fmt("aug:sprite %u children=%zu body=%zu", wrapper, children.size(),
+                      sprite_body.size());
+        }
+        added.push_back(AddedTag{kTagDefineSprite, wrapper, std::move(sprite_body)});
+        const std::string test_name =
+            std::string(kTestClassPrefix) + name.substr(prefix_len);
+        new_classes.emplace_back(wrapper, test_name);
+        new_exports.emplace_back(wrapper, test_name);
+
+        // 原版美术副本：优先照“游戏自己那份图标影片”克隆，这样启动器接管过的画面
+        // 关掉测试也能回到真正的原版；没有这份数据时才退回克隆当前影片。
+        {
+            std::uint16_t orig_clone = 0;
+            std::uint16_t art_source = 0;
+            bool cloned = false;
+            if (!art_bytes.empty() && icon_art_find(art_classes, name, art_source)) {
+                cloned = clone_from(art_bytes, art_tags, art_source, orig_clone, 0);
+                if (cloned) {
+                    trace_fmt("aug:orig art %u -> %u", art_source, orig_clone);
+                }
+            }
+            if (!cloned) {
+                cloned = clone_from(input, tags, character, orig_clone, 0);
+            }
+            if (cloned) {
+                const std::string orig_name =
+                    std::string(kOrigClassPrefix) + name.substr(prefix_len);
+                new_classes.emplace_back(orig_clone, orig_name);
+                new_exports.emplace_back(orig_clone, orig_name);
+            }
+        }
+
+        // inplace = true 时把原定义也换成 TEST：有些界面（设置页）在 VM 建好时就把
+        // 原始类实例缓存住了，重定向改不到它们，只能改原字符自己的 shape。
+        if (inplace) {
+            for (const GfxTag& tag : tags) {
+                if ((tag.code != kTagDefineShape3 && tag.code != kTagDefineSprite) ||
+                    tag.end < tag.body + 2 || gfx_u16(input, tag.body) != character) {
+                    continue;
+                }
+                ReplacedTag replacement;
+                replacement.code = tag.code;
+                replacement.id = character;
+                if (tag.code == kTagDefineShape3) {
+                    if (mosaic_id != 0) {
+                        replacement.body = mosaic_body;  // 色块形状直接顶替原形状
+                    } else if (!build_shape(character, replacement.body)) {
+                        break;
+                    }
+                } else if (children.empty()) {
+                    if (!(gfx_make_sprite_like(input, tags, character, single_shape,
+                                               replacement.body))) {
+                        gfx_make_wrapper_sprite(character, single_shape, replacement.body);
+                    }
+                } else {
+                    gfx_make_multi_sprite(character, children, replacement.body);
+                }
+                replaced.push_back(std::move(replacement));
+                break;
+            }
+        }
+    }
+
+    // 新定义必须放在第一帧之前：放在帧之后的符号在加载期不可见，
+    // getDefinition 也就查不到我们的测试类（vodka 的 with_sprite_copies 同样这么做）。
+    std::size_t insert_at = tags.size();
+    for (std::size_t i = 0; i < tags.size(); ++i) {
+        if (tags[i].code == kTagShowFrame) {
+            insert_at = i;
+            break;
+        }
+    }
+    if (insert_at == tags.size()) {
+        for (std::size_t i = 0; i < tags.size(); ++i) {
+            if (tags[i].code == kTagEnd) {
+                insert_at = i;
+                break;
+            }
+        }
+    }
+
+    // 新字符定义要放在“第一个字符定义”之前：原地替换的图标形状在文件里可能很靠前，
+    // 形状引用的位图必须更早定义，否则 Scaleform 流式解析会读到未定义的 id 而崩溃。
+    // 但绝不能插到 FileAttributes(69) / Metadata(77) / SetBackgroundColor(9) 之前：
+    // 这些必须留在影片开头，插到它们前面会让整部影片失效（实测整个界面只剩背景、字全没了）。
+    std::size_t defs_at = tags.size();
+    for (std::size_t i = 0; i < tags.size(); ++i) {
+        if (tags[i].code == kTagDefineShape3 || tags[i].code == kTagDefineSprite) {
+            defs_at = i;
+            break;
+        }
+    }
+    if (defs_at == tags.size()) {
+        defs_at = insert_at;
+    }
+
+    std::size_t swap_hits = 0;
+    std::size_t swap_bytes = 0;
+    std::size_t dup_skips = 0;
+    std::size_t swap_shape = 0;
+    std::size_t swap_sprite = 0;
+    std::size_t tag_shape = 0;
+    std::size_t tag_sprite = 0;
+    for (const GfxTag& t : tags) {
+        if (t.code == kTagDefineShape3) {
+            ++tag_shape;
+        } else if (t.code == kTagDefineSprite) {
+            ++tag_sprite;
+        }
+    }
+    trace_fmt("aug:tagcount %zu shape3=%zu sprite=%zu", tags.size(), tag_shape, tag_sprite);
+    for (std::size_t r = 0; r < replaced.size() && r < 3; ++r) {
+        trace_fmt("aug:rep[%zu] code=%u id=%u body=%zu", r, replaced[r].code, replaced[r].id,
+                  replaced[r].body.size());
+    }
+    for (std::size_t i = 0; i < tags.size(); ++i) {
+        const GfxTag& tag = tags[i];
+        if (i == defs_at) {
+            for (const AddedTag& extra : added) {
+                gfx_append_tag(rebuilt, extra.code, extra.body);
+            }
+            trace_fmt("aug:defs_at %zu/%zu first=%u", i, tags.size(), tag.code);
+        }
+        if (i == insert_at) {
+            // 只给测试符号建一张新的导出表：原有表不动，避免破坏原影片。
+            if (!new_exports.empty()) {
+                if (new_exports.size() > 0xFFFFu) {
+                    out.error = "ExportAssets 项数过多";
+                    return false;
+                }
+                std::vector<std::uint8_t> table;
+                gfx_put_u16(table, static_cast<std::uint16_t>(new_exports.size()));
+                for (const auto& [id, name] : new_exports) {
+                    gfx_put_u16(table, id);
+                    table.insert(table.end(), name.begin(), name.end());
+                    table.push_back(0);
+                }
+                trace_fmt("aug:export %zu", new_exports.size());
+                gfx_append_tag(rebuilt, kTagExportAssets, table);
+            }
+            if (!new_classes.empty()) {
+                vise_abc::Writer writer;
+                bool defined = true;
+                for (const auto& entry : new_classes) {
+                    if (!writer.sprite_asset(entry.second)) {
+                        defined = false;
+                        break;
+                    }
+                }
+                if (defined) {
+                    std::vector<std::uint8_t> abc = writer.do_abc();
+                    trace_stage("aug:abc");
+                    gfx_append_tag(rebuilt, kTagDoAbc, abc);
+                } else {
+                    out.error = "生成 AS3 类定义失败";
+                    return false;
+                }
+                if (new_classes.size() > 0xFFFFu) {
+                    out.error = "SymbolClass 项数过多";
+                    return false;
+                }
+                std::vector<std::uint8_t> table;
+                gfx_put_u16(table, static_cast<std::uint16_t>(new_classes.size()));
+                for (const auto& [id, name] : new_classes) {
+                    gfx_put_u16(table, id);
+                    table.insert(table.end(), name.begin(), name.end());
+                    table.push_back(0);
+                }
+                gfx_append_tag(rebuilt, kTagSymbolClass, table);
+            }
+        }
+        if (tag.code == kTagEnd) {
+            rebuilt.insert(rebuilt.end(),
+                           input.begin() + static_cast<std::ptrdiff_t>(tag.start), input.end());
+            break;
+        }
+        bool swapped = false;
+        if (tag.end >= tag.body + 2) {
+            const std::uint16_t id = gfx_u16(input, tag.body);
+            for (const ReplacedTag& replacement : replaced) {
+                if (replacement.id == id && replacement.code == tag.code) {
+                    gfx_append_tag(rebuilt, replacement.code, replacement.body);
+                    swapped = true;
+                    ++swap_hits;
+                    if (tag.code == kTagDefineShape3) {
+                        ++swap_shape;
+                    } else {
+                        ++swap_sprite;
+                    }
+                    swap_bytes += tag.end - tag.start;
+                    break;
+                }
+            }
+        }
+        if (swapped) {
+            continue;
+        }
+        bool duplicated = false;
+        for (const AddedTag& extra : added) {
+            if (tag.end >= tag.body + 2 && extra.id != 0 && gfx_u16(input, tag.body) == extra.id) {
+                duplicated = true;
+                ++dup_skips;
+                break;
+            }
+        }
+        if (duplicated) {
+            continue;
+        }
+        rebuilt.insert(rebuilt.end(),
+                       input.begin() + static_cast<std::ptrdiff_t>(tag.start),
+                       input.begin() + static_cast<std::ptrdiff_t>(tag.end));
+    }
+    if (rebuilt.size() > 0xFFFFFFFFu) {
+        out.error = "改写后的影片过大";
+        return false;
+    }
+    {
+        char marker[160]{};
+        std::snprintf(marker, sizeof(marker),
+                      "aug:rebuilt %zu swaps=%zu replaced_bytes=%zu added=%zu/%zu replaced=%zu/%zu dups=%zu", 
+                      rebuilt.size(), swap_hits, swap_bytes, added.size(),
+                      [&] { std::size_t n = 0; for (const AddedTag& a : added) n += a.body.size(); return n; }(),
+                      replaced.size(),
+                      [&] { std::size_t n = 0; for (const ReplacedTag& r : replaced) n += r.body.size(); return n; }(),
+                      dup_skips);
+        trace_fmt("aug:swapkinds shape3=%zu sprite=%zu", swap_shape, swap_sprite);
+        trace_stage(marker);
+    }
+    const std::uint32_t length = static_cast<std::uint32_t>(rebuilt.size());
+    rebuilt[4] = static_cast<std::uint8_t>(length & 0xFFu);
+    rebuilt[5] = static_cast<std::uint8_t>((length >> 8) & 0xFFu);
+    rebuilt[6] = static_cast<std::uint8_t>((length >> 16) & 0xFFu);
+    rebuilt[7] = static_cast<std::uint8_t>((length >> 24) & 0xFFu);
+
+    // 自检：改写后的影片必须还能解析，且新类名都在 SymbolClass 里。
+    std::size_t check_first = 0;
+    std::vector<GfxTag> check_tags;
+    if (!gfx_split_movie(rebuilt, check_first, check_tags)) {
+        out.error = "改写后的影片不可解析";
+        return false;
+    }
+    std::size_t check_index = 0;
+    std::vector<GfxClass> check_classes;
+    if (!gfx_symbol_classes(rebuilt, check_tags, check_index, check_classes)) {
+        out.error = "改写后的 SymbolClass 不可解析";
+        return false;
+    }
+    for (const auto& [id, name] : new_classes) {
+        bool present = false;
+        for (const GfxClass& entry : check_classes) {
+            if (entry.name == name) {
+                present = true;
+                break;
+            }
+        }
+        if (!present) {
+            out.error = "改写后的测试类名缺失";
+            return false;
+        }
+    }
+    out.class_names.clear();
+    for (const auto& [id, name] : new_classes) {
+        out.class_names.push_back(name);
+    }
+    out.replaced = replaced.size();
+    {
+        std::size_t added_bytes = 0;
+        std::size_t replaced_bytes = 0;
+        for (const AddedTag& extra : added) {
+            added_bytes += extra.body.size() + 6;
+        }
+        for (const ReplacedTag& replacement : replaced) {
+            replaced_bytes += replacement.body.size() + 6;
+        }
+        trace_fmt("aug:parts added=%zu/%zu replaced=%zu/%zu", added.size(), added_bytes,
+                  replaced.size(), replaced_bytes);
+    }
+    out.added = added.size();
+    out.bytes = std::move(rebuilt);
+    out.inplace = inplace;
+    out.ok = true;
+    return true;
+}
+
+// 合成一部最小影片跑一遍改写器，确认编码器/解析器自洽（不需要游戏）。
+bool gfx_self_test() {
+    std::vector<std::uint8_t> movie;
+    // GFX 头 = "GFX" + u32 长度 + 帧矩形（字节 8 的高 5 位是坐标位宽）+ 4 字节。
+    // 这里位宽写 11，矩形占 7 字节，所以 tag 从 19 开始。
+    std::uint8_t header[19] = {'G', 'F', 'X', 0, 0, 0, 0, 0, 11u << 3};
+    movie.insert(movie.end(), header, header + sizeof(header));
+    std::vector<std::vector<GfxPoint>> rect;
+    gfx_add_rect(rect, 0, 0, 100, 100);
+    std::vector<std::uint8_t> shape_body;
+    if (!gfx_make_shape(10, rect, shape_body)) {
+        return false;
+    }
+    gfx_append_tag(movie, kTagDefineShape3, shape_body);
+    std::vector<std::uint8_t> sprite_body;
+    gfx_make_wrapper_sprite(20, 10, sprite_body);
+    gfx_append_tag(movie, kTagDefineSprite, sprite_body);
+    std::vector<std::uint8_t> class_body;
+    gfx_put_u16(class_body, 1);
+    gfx_put_u16(class_body, 20);
+    const char icon_name[] = "platform_xbsx.input_icons.Main_Button_4";
+    class_body.insert(class_body.end(), icon_name, icon_name + sizeof(icon_name));
+    gfx_append_tag(movie, kTagSymbolClass, class_body);
+    gfx_append_tag(movie, kTagEnd, std::vector<std::uint8_t>{});
+    const std::uint32_t length = static_cast<std::uint32_t>(movie.size());
+    movie[4] = static_cast<std::uint8_t>(length & 0xFFu);
+    movie[5] = static_cast<std::uint8_t>((length >> 8) & 0xFFu);
+    movie[6] = static_cast<std::uint8_t>((length >> 16) & 0xFFu);
+    movie[7] = static_cast<std::uint8_t>((length >> 24) & 0xFFu);
+    IconTestMovie result;
+    if (!gfx_augment_icon_movie(movie, result, false)) {
+        log("图标测试: 改写器自检失败 —— %s", result.error.c_str());
+        return false;
+    }
+    // 位图模式下，改写后的影片里必须真的带上一张位图定义；色块拼图模式只用纯色形状，不查位图。
+    if (g_test_image.ok && g_test_image_mode.load(std::memory_order_relaxed) <= 2) {
+        std::size_t check_first = 0;
+        std::vector<GfxTag> check_tags;
+        if (!gfx_split_movie(result.bytes, check_first, check_tags)) {
+            log("图标测试: 改写器自检失败 —— 改写后的影片不可解析");
+            return false;
+        }
+        bool has_bitmap = false;
+        for (const GfxTag& tag : check_tags) {
+            if (tag.code == kTagDefineBitsLossless2) {
+                has_bitmap = true;
+                break;
+            }
+        }
+        if (!has_bitmap) {
+            log("图标测试: 改写器自检失败 —— 改写后的影片里没有位图定义");
+            return false;
+        }
+    }
+    log("图标测试: 改写器自检通过（合成影片 %zu -> %zu 字节，测试类 %zu 个，图片 %s %dx%d）",
+        movie.size(), result.bytes.size(), result.class_names.size(), g_test_image.ok ? "有" : "无",
+        g_test_image.width, g_test_image.height);
+    return true;
+}
+
+
+std::atomic<bool> g_test_enabled{false};
+std::atomic<bool> g_test_ready{false};
+// 1 = 状态行附带潜行两个原生的原始返回值，用来确认潜行判定（排查完置 0）。
+// 崩溃追踪只在这个开关打开时写文件：debug=1 或【图标替换测试】打开时写。
+std::atomic<std::int64_t> g_test_served{0};
+std::atomic<std::int64_t> g_test_redirect_hits{0};
+std::atomic<std::int64_t> g_test_redirect_misses{0};
+std::atomic<std::int64_t> g_getdef_calls{0};
+std::atomic<int> g_getdef_name_count{0};
+char g_getdef_names[3][96]{};
+// 同一个类名在不同 VM/域上时好时坏：按 vm 记命中/未命中，判断是不是“老 VM 里没有我们的类”。
+VmLookupStat g_vm_stats[8]{};
+std::atomic<int> g_vm_stat_count{0};
+std::mutex g_vm_stat_mutex;
+void note_vm_lookup(void* vm, bool hit) {
+    if (vm == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> guard(g_vm_stat_mutex);
+    const int used = g_vm_stat_count.load(std::memory_order_relaxed);
+    for (int i = 0; i < used; ++i) {
+        if (g_vm_stats[i].vm == vm) {
+            if (hit) {
+                ++g_vm_stats[i].hits;
+            } else {
+                ++g_vm_stats[i].misses;
+            }
+            return;
+        }
+    }
+    if (used >= static_cast<int>(std::size(g_vm_stats))) {
+        return;
+    }
+    g_vm_stats[used].vm = vm;
+    if (hit) {
+        ++g_vm_stats[used].hits;
+    } else {
+        ++g_vm_stats[used].misses;
+    }
+    g_vm_stat_count.store(used + 1, std::memory_order_relaxed);
+}
+std::recursive_mutex g_test_mutex;
+std::vector<std::unique_ptr<IconTestMovie>> g_test_movies;
+// 原始影片字节：kind 3 的答案地址指向的不是 GFX，之后想按当前开关重建另一种变体
+// （原地替换 / 纯追加）只能从这里取。每个来源只保存一份。
+struct OriginalMovie {
+    std::uintptr_t source = 0;
+    std::size_t source_len = 0;
+    std::vector<std::uint8_t> bytes;
+};
+std::vector<std::unique_ptr<OriginalMovie>> g_original_movies;
+// 最近一次交接（kind 0）看到的图标影片来源：kind 3 按名加载时按这个来源挑变体。
+std::uintptr_t g_icon_movie_source = 0;
+std::size_t g_icon_movie_source_len = 0;
+// kind 0（存储把影片交接进内存）时缓存下来的图标影片改写结果；kind 3 按名加载时直接取用。
+IconTestMovie* g_cached_icon_movie = nullptr;
+bool g_test_failure_logged = false;
+// 影片名 → 失败缓存：字体/贴图这类影片没必要每次加载都重试改写。
+std::vector<std::string> g_test_failed_names;
+// 见过的影片名。detour 在游戏线程，不能在那里打日志（和 tick 线程抢日志会崩），
+// 所以只记下来，由 tick 线程负责输出。
+struct MovieNameSeen {
+    std::uint32_t kind = 0;
+    char name[96]{};
+};
+MovieNameSeen g_movie_names_seen[32]{};
+std::atomic<int> g_movie_name_count{0};
+std::atomic<int> g_movie_name_reported{0};
+
+bool test_name_failed(const char* name) {
+    if (name == nullptr || name[0] == '\0') {
+        return false;
+    }
+    std::lock_guard<std::recursive_mutex> lock(g_test_mutex);
+    for (const auto& entry : g_test_failed_names) {
+        if (entry == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void mark_test_name_failed(const char* name) {
+    if (name == nullptr || name[0] == '\0') {
+        return;
+    }
+    std::lock_guard<std::recursive_mutex> lock(g_test_mutex);
+    for (const auto& entry : g_test_failed_names) {
+        if (entry == name) {
+            return;
+        }
+    }
+    if (g_test_failed_names.size() < 24) {
+        g_test_failed_names.emplace_back(name);
+    }
+}
+
+// 游戏线程只记录，不打日志（日志由 tick 线程统一输出）。
+void note_movie_name(const char* name, std::uint32_t kind) {
+    if (name == nullptr || name[0] == '\0') {
+        return;
+    }
+    const int count = g_movie_name_count.load(std::memory_order_acquire);
+    for (int i = 0; i < count; ++i) {
+        if (std::strcmp(g_movie_names_seen[i].name, name) == 0) {
+            return;
+        }
+    }
+    if (count >= 32) {
+        return;
+    }
+    MovieNameSeen& entry = g_movie_names_seen[count];
+    entry.kind = kind;
+    std::snprintf(entry.name, sizeof(entry.name), "%s", name);
+    g_movie_name_count.store(count + 1, std::memory_order_release);
+}
+
+// tick 线程：把新见到的影片名打出来。
+void flush_movie_names() {
+    const int count = g_movie_name_count.load(std::memory_order_acquire);
+    int reported = g_movie_name_reported.load(std::memory_order_relaxed);
+    while (reported < count) {
+        log("图标: 新影片请求 kind=%u name=%s", g_movie_names_seen[reported].kind,
+            g_movie_names_seen[reported].name);
+        ++reported;
+    }
+    g_movie_name_reported.store(reported, std::memory_order_release);
+}
+
+using StringAssignFn = void (*)(void* out, const char* text);
+
+// 从 UiString 指针里读文本（文本在块 +12，指针低 2 位是标志）。
+bool read_ui_text(std::uintptr_t word, char* out, std::size_t capacity) {
+    const std::uintptr_t block = word & ~static_cast<std::uintptr_t>(3);
+    if (block == 0 || capacity < 16) {
+        return false;
+    }
+    char buffer[128]{};
+    if (!read_guarded(reinterpret_cast<const void*>(block + 12), buffer, sizeof(buffer) - 1)) {
+        if (!read_guarded(reinterpret_cast<const void*>(block + 12), buffer, 24)) {
+            return false;
+        }
+    }
+    buffer[sizeof(buffer) - 1] = '\0';
+    std::size_t length = 0;
+    while (length + 1 < sizeof(buffer) && buffer[length] != '\0') {
+        ++length;
+    }
+    if (length >= capacity) {
+        length = capacity - 1;
+    }
+    std::memcpy(out, buffer, length);
+    out[length] = '\0';
+    return length > 0;
+}
+
+bool read_answer_text(void* out, char* text, std::size_t capacity) {
+    if (out == nullptr || capacity < 32) {
+        return false;
+    }
+    std::uintptr_t word = 0;
+    if (!read_guarded(out, &word, sizeof(word))) {
+        return false;
+    }
+    return read_ui_text(word, text, capacity);
+}
+
+// 解析 `memory:$<地址,16位hex>,<长度>,<尾串>`。尾串原样保留：本作的原始答案是
+// `memory:$A,28148,0:str:00046(1063841)`，启动器写成 `…,0:darner:<name>`，两者
+// 逗号数量不同，所以这里只要求前两段，剩下的整段都当尾串。
+bool parse_memory_answer(const char* text, std::uintptr_t& address, std::size_t& length,
+                         char* tail_text, std::size_t tail_capacity) {
+    if (text == nullptr || std::strncmp(text, "memory:$", 8) != 0) {
+        return false;
+    }
+    const char* at = text + 8;
+    char* end = nullptr;
+    const unsigned long long parsed = std::strtoull(at, &end, 16);
+    if (end == nullptr || end == at || *end != ',') {
+        return false;
+    }
+    at = end + 1;
+    end = nullptr;
+    const unsigned long long parsed_length = std::strtoull(at, &end, 10);
+    if (end == nullptr || end == at || *end != ',') {
+        return false;
+    }
+    address = static_cast<std::uintptr_t>(parsed);
+    length = static_cast<std::size_t>(parsed_length);
+    std::size_t used = 0;
+    for (const char* c = end + 1; *c != '\0' && used + 1 < tail_capacity; ++c) {
+        tail_text[used++] = *c;
+    }
+    tail_text[used] = '\0';
+    return address != 0 && length > 0;
+}
+
+// kind 0 交回的是“游戏刚读进内存的那份影片”。看到带图标类的 GFX 就留一份：启动器接管
+// 之后画面上用的是启动器美术，想还原游戏原版只能靠这份。
+void capture_icon_answer(void* out) {
+    char text[256]{};
+    if (!read_answer_text(out, text, sizeof(text))) {
+        return;
+    }
+    std::uintptr_t address = 0;
+    std::size_t length = 0;
+    char tail[48]{};
+    if (!parse_memory_answer(text, address, length, tail, sizeof(tail))) {
+        return;
+    }
+    // 启动器交回的影片尾串是 `0:darner:<名字>`；游戏自己读的那份是 `0:str:...`。
+    // 只留后者，免得把启动器美术当成原版。
+    if (std::strstr(tail, "darner") != nullptr) {
+        return;
+    }
+    if (length < kIconArtMinBytes || length > kIconArtMaxBytes) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> guard(g_icon_art_mutex);
+        if (!g_icon_art.empty()) {
+            return;
+        }
+    }
+    std::vector<std::uint8_t> bytes(length);
+    if (!read_guarded(reinterpret_cast<const void*>(address), bytes.data(), bytes.size())) {
+        trace_fmt("aug:art read_failed %zu", length);
+        return;
+    }
+    std::size_t icons = 0;
+    if (!icon_art_is_movie(bytes, icons, nullptr, nullptr)) {
+        trace_fmt("aug:art not_movie %zu tail=%s", length, tail);
+        return;
+    }
+    capture_icon_art(bytes, "kind0");
+}
+
+// 把影片字节写到插件旁边，方便离线比对（只在【图标替换测试】打开、第一次改写时写）。
+void dump_movie_file(const wchar_t* file_name, const void* data, std::size_t size) {
+    if (g_self_module == nullptr || data == nullptr || size == 0) {
+        return;
+    }
+    wchar_t buffer[MAX_PATH]{};
+    const DWORD length = GetModuleFileNameW(g_self_module, buffer, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        return;
+    }
+    std::wstring path(buffer, length);
+    const auto slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) {
+        return;
+    }
+    path = path.substr(0, slash + 1) + file_name;
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    DWORD written = 0;
+    WriteFile(file, data, static_cast<DWORD>(size), &written, nullptr);
+    CloseHandle(file);
+}
+
+// 崩溃定位用：直接追加写文件，不经过宿主日志（宿主日志有缓冲，崩在缓冲未刷时会丢行）。
+void trace_stage(const char* stage) {
+    if (!g_trace_enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
+    if (g_self_module == nullptr || stage == nullptr) {
+        return;
+    }
+    wchar_t buffer[MAX_PATH]{};
+    const DWORD length = GetModuleFileNameW(g_self_module, buffer, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        return;
+    }
+    std::wstring path(buffer, length);
+    const auto slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) {
+        return;
+    }
+    path = path.substr(0, slash + 1) + L"advance_control-trace.txt";
+    HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    DWORD written = 0;
+    WriteFile(file, stage, static_cast<DWORD>(std::strlen(stage)), &written, nullptr);
+    WriteFile(file, "\r\n", 2, &written, nullptr);
+    CloseHandle(file);
+}
+
+// 带格式的 trace：getDefinition 的查询名要靠它落到 trace 文件里，
+// 宿主日志被缓冲丢掉时也能看到游戏到底查了哪些类名。
+void trace_fmt(const char* format, ...) {
+    char buffer[320]{};
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+    trace_stage(buffer);
+}
+
+// 把 getDefinition 返回的 Value 前 32 字节打成 4 个 qword，用于比较
+// “命中/未命中”时结构体到底长什么样（不同 Scaleform 版本字段偏移可能不同）。
+void trace_value(const char* tag, int index, const void* out) {
+    std::uint64_t words[4]{};
+    if (!read_guarded(out, words, sizeof(words))) {
+        trace_fmt("getdef[%d] %s <unreadable>", index, tag);
+        return;
+    }
+    trace_fmt("getdef[%d] %s %016llX %016llX %016llX %016llX", index, tag,
+              static_cast<unsigned long long>(words[0]),
+              static_cast<unsigned long long>(words[1]),
+              static_cast<unsigned long long>(words[2]),
+              static_cast<unsigned long long>(words[3]));
+}
+
+// 每次加载都从空文件开始，免得上一轮的行混进来。
+void reset_trace_file() {
+    if (g_self_module == nullptr) {
+        return;
+    }
+    wchar_t buffer[MAX_PATH]{};
+    const DWORD length = GetModuleFileNameW(g_self_module, buffer, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        return;
+    }
+    std::wstring path(buffer, length);
+    const auto slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) {
+        return;
+    }
+    path = path.substr(0, slash + 1) + L"advance_control-trace.txt";
+    DeleteFileW(path.c_str());
+}
+
+// 改写器在游戏线程里跑，输入是游戏内存里的影片字节；用 SEH 兜住访问违例，
+// 宁可这次不替换，也不要把整个游戏带走。
+volatile unsigned long g_augment_fault_code = 0;
+volatile void* g_augment_fault_address = nullptr;
+
+int augment_fault_filter(EXCEPTION_POINTERS* info) {
+    if (info != nullptr && info->ExceptionRecord != nullptr) {
+        g_augment_fault_code = info->ExceptionRecord->ExceptionCode;
+        g_augment_fault_address = info->ExceptionRecord->ExceptionAddress;
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+struct AugmentCall {
+    std::vector<std::uint8_t>* input = nullptr;
+    IconTestMovie* out = nullptr;
+    bool inplace = false;
+};
+
+bool augment_thunk(void* raw) {
+    auto* call = static_cast<AugmentCall*>(raw);
+    return gfx_augment_icon_movie(std::move(*call->input), *call->out, call->inplace);
+}
+
+__declspec(noinline) bool augment_guarded(AugmentCall* call) {
+    __try {
+        return augment_thunk(call);
+    } __except (augment_fault_filter(GetExceptionInformation())) {
+        return false;
+    }
+}
+
+// 以下辅助函数都要求调用者持有 g_test_mutex（g_test_mutex 是递归锁，嵌套调用没问题）。
+const std::vector<std::uint8_t>* find_original_locked(std::uintptr_t source, std::size_t len) {
+    for (const auto& entry : g_original_movies) {
+        if (entry->source == source && entry->source_len == len) {
+            return &entry->bytes;
+        }
+    }
+    return nullptr;
+}
+
+void store_original_locked(std::uintptr_t source, std::size_t len,
+                           const std::vector<std::uint8_t>& bytes) {
+    if (find_original_locked(source, len) != nullptr) {
+        return;
+    }
+    auto entry = std::make_unique<OriginalMovie>();
+    entry->source = source;
+    entry->source_len = len;
+    entry->bytes = bytes;
+    g_original_movies.push_back(std::move(entry));
+}
+
+IconTestMovie* find_movie_locked(std::uintptr_t source, std::size_t len, bool inplace) {
+    for (auto& entry : g_test_movies) {
+        if (entry->source == source && entry->source_len == len && entry->ok &&
+            entry->inplace == inplace) {
+            return entry.get();
+        }
+    }
+    return nullptr;
+}
+
+// 改写出一种变体并缓存。data 会被 augment_thunk 移动掉，所以调用前必须先存原始字节。
+IconTestMovie* build_movie_locked(std::vector<std::uint8_t> data, std::uintptr_t source,
+                                  std::size_t len, bool inplace, const char* movie_name) {
+    auto fresh = std::make_unique<IconTestMovie>();
+    fresh->source = source;
+    fresh->source_len = len;
+    trace_stage("serve:alloc_ok");
+    AugmentCall call{&data, fresh.get(), inplace};
+    g_augment_fault_code = 0;
+    g_augment_fault_address = nullptr;
+    const bool augmented = augment_guarded(&call);
+    if (!augmented && g_augment_fault_code != 0) {
+        const auto fault =
+            reinterpret_cast<std::uintptr_t>(const_cast<void*>(g_augment_fault_address));
+        const auto self = reinterpret_cast<std::uintptr_t>(g_self_module);
+        char marker[160]{};
+        std::snprintf(marker, sizeof(marker), "serve:augment_fault code=0x%08lX rva=0x%llX",
+                      g_augment_fault_code, static_cast<unsigned long long>(fault - self));
+        trace_stage(marker);
+        if (!g_test_failure_logged) {
+            g_test_failure_logged = true;
+            log("图标测试: 改写影片时发生异常 0x%08lX（模块 +0x%llX），已跳过替换",
+                g_augment_fault_code, static_cast<unsigned long long>(fault - self));
+        }
+        return nullptr;
+    }
+    if (!augmented) {
+        trace_stage("serve:augment_false");
+        if (!g_test_failure_logged) {
+            g_test_failure_logged = true;
+            log("图标测试: 改写影片失败（%s）—— %s（继续使用原影片）",
+                movie_name != nullptr ? movie_name : "?", fresh->error.c_str());
+        }
+        trace_stage("serve:fail_augment");
+        return nullptr;
+    }
+    {
+        char marker[128]{};
+        std::snprintf(marker, sizeof(marker), "serve:augment_ok %zu -> %zu%s", len,
+                      fresh->bytes.size(), inplace ? " inplace" : "");
+        trace_stage(marker);
+    }
+    log("图标测试: 已改写图标影片 %zu -> %zu 字节，测试类 %zu 个，原地替换 %zu 个，新增 %zu 个%s",
+        len, fresh->bytes.size(), fresh->class_names.size(), fresh->replaced, fresh->added,
+        inplace ? "（原地替换，缓存的界面也会变）" : "");
+    {
+        static bool dumped_original = false;
+        if (!dumped_original) {
+            dumped_original = true;
+            const std::vector<std::uint8_t>* original = find_original_locked(source, len);
+            if (original != nullptr) {
+                dump_movie_file(L"advance_control-input_icons.gfx", original->data(),
+                                original->size());
+            }
+        }
+        // 两个变体各存一份，方便离线对比“原地替换 / 纯追加”的差别。
+        dump_movie_file(inplace ? L"advance_control-input_icons-inplace.gfx"
+                                : L"advance_control-input_icons-test.gfx",
+                        fresh->bytes.data(), fresh->bytes.size());
+    }
+    g_test_movies.push_back(std::move(fresh));
+    IconTestMovie* movie = g_test_movies.back().get();
+    g_cached_icon_movie = movie;
+    return movie;
+}
+
+// 影片请求如果命中图标影片，就把答案换成改写后的副本。
+// 副本有两种变体：纯追加（原版类不动，只加测试类）和原地替换（原图标字符本身换成
+// 测试图片）。测试关着时用纯追加，视觉仍是原版 / 启动器的图标，但测试类已经在影片里，
+// 之后打开测试时已经加载过的影片也能靠 getDefinition 重定向换图标；测试打开时用原地
+// 替换，连设置页这类缓存了原始类实例的界面也会变。
+void assign_movie_answer(void* out, const std::vector<std::uint8_t>& bytes,
+                         const char* movie_name, const char* stage);
+
+void serve_test_movie(void* out, const char* movie_name) {
+    // kind 0（movie_name 为空）也必须处理：影片本体只在交接那一刻可读，
+    // kind 3 的答案地址指向的不是 GFX 字节；错过交接就没有机会再拿到影片了。
+    trace_stage("serve:enter");
+    if (!g_test_ready.load(std::memory_order_relaxed) || g_icon_base == nullptr || out == nullptr) {
+        trace_stage("serve:not_ready");
+        return;
+    }
+    if (test_name_failed(movie_name)) {
+        trace_stage("serve:name_failed");
+        return;
+    }
+    // movie_name 为空表示 kind 0（存储把影片交接进内存）：这时还不知道名字，
+    // 只按内容判断（能解析出图标类就缓存改写结果）。
+    if (movie_name != nullptr && std::strstr(movie_name, "input_icons") == nullptr) {
+        return;
+    }
+    trace_stage("serve:icon_enter");
+    char answer[192]{};
+    if (!read_answer_text(out, answer, sizeof(answer))) {
+        static bool answer_logged = false;
+        if (!answer_logged) {
+            answer_logged = true;
+            log("图标测试: 读不到影片答案文本（out=%p）", out);
+        }
+        return;
+    }
+    {
+        static bool sample_logged = false;
+        if (!sample_logged) {
+            sample_logged = true;
+            log("图标测试: 影片答案示例：%.80s", answer);
+        }
+    }
+    trace_stage("serve:answer_ok");
+    std::uintptr_t source = 0;
+    std::size_t source_len = 0;
+    char tail_text[48]{};
+    if (!parse_memory_answer(answer, source, source_len, tail_text, sizeof(tail_text))) {
+        static bool format_logged = false;
+        if (!format_logged) {
+            format_logged = true;
+            log("图标测试: 影片答案不是 memory:$ 格式：%.120s", answer);
+        }
+        trace_stage("serve:fail_parse");
+        return;
+    }
+    {
+        char marker[160]{};
+        std::snprintf(marker, sizeof(marker), "serve:parsed addr=0x%llX len=%zu out=%p",
+                      static_cast<unsigned long long>(source), source_len, out);
+        trace_stage(marker);
+    }
+    if (source_len < 16 || source_len > kMaxMovieBytes) {
+        static bool length_logged = false;
+        if (!length_logged) {
+            length_logged = true;
+            log("图标测试: 影片长度异常 %zu 字节（地址 0x%llX）", source_len,
+                static_cast<unsigned long long>(source));
+        }
+        return;
+    }
+    // 只接受真正的 GFX 影片：magic "GFX" + 偏移 4 的 u32 长度等于 source_len。
+    // 实测 kind 3 的答案地址经常指向 RBF0 布局或 zlib 缓冲，必须按内容过滤。
+    {
+        std::uint8_t head[8]{};
+        if (!read_guarded(reinterpret_cast<const void*>(source), head, sizeof(head)) ||
+            head[0] != 'G' || head[1] != 'F' || head[2] != 'X') {
+            trace_stage("serve:not_gfx");
+            static bool not_gfx_logged = false;
+            if (!not_gfx_logged) {
+                not_gfx_logged = true;
+                log("图标测试: 影片答案指向的不是 GFX 影片（地址 0x%llX，%zu 字节），已跳过",
+                    static_cast<unsigned long long>(source), source_len);
+            }
+            return;
+        }
+        const std::uint32_t declared = static_cast<std::uint32_t>(head[4]) |
+                                       (static_cast<std::uint32_t>(head[5]) << 8) |
+                                       (static_cast<std::uint32_t>(head[6]) << 16) |
+                                       (static_cast<std::uint32_t>(head[7]) << 24);
+        if (declared != source_len) {
+            trace_stage("serve:not_gfx");
+            return;
+        }
+    }
+    // 开关打开时交回“原地替换”变体：设置页这类缓存了原始类实例的界面只有改原字符
+    // 本身才会变；开关关闭时交回纯追加变体，重载界面的提示才会回原版（已加载的界面
+    // 要等重载）。纯追加变体实机加载会崩（0.10.8 实测），所以不能作为默认。
+    const bool inplace =
+        g_test_inplace.load(std::memory_order_relaxed) ||
+        (g_test_enabled.load(std::memory_order_relaxed) &&
+         !g_icon_keep_original.load(std::memory_order_relaxed));
+    IconTestMovie* movie = nullptr;
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_test_mutex);
+        movie = find_movie_locked(source, source_len, inplace);
+        if (movie == nullptr) {
+            std::vector<std::uint8_t> data;
+            const std::vector<std::uint8_t>* original = find_original_locked(source, source_len);
+            if (original != nullptr) {
+                data = *original;
+            } else {
+                data.resize(source_len);
+                if (!read_guarded(reinterpret_cast<const void*>(source), data.data(),
+                                  data.size())) {
+                    static bool read_logged = false;
+                    if (!read_logged) {
+                        read_logged = true;
+                        log("图标测试: 读不到影片字节（地址 0x%llX，%zu 字节）",
+                            static_cast<unsigned long long>(source), source_len);
+                    }
+                    trace_stage("serve:fail_read");
+                    return;
+                }
+                trace_stage("serve:bytes_ok");
+                {
+                    static bool raw_dumped = false;
+                    if (!raw_dumped) {
+                        raw_dumped = true;
+                        dump_movie_file(L"advance_control-input_icons_raw.gfx", data.data(),
+                                        data.size());
+                    }
+                }
+                store_original_locked(source, source_len, data);
+            }
+            movie = build_movie_locked(std::move(data), source, source_len, inplace, movie_name);
+            if (movie == nullptr) {
+                mark_test_name_failed(movie_name);
+                return;
+            }
+        }
+    }
+    if (movie_name == nullptr) {
+        // kind 0 交接：只缓存改写结果，不改答案。实测这个版本的游戏之后确实会发
+        // kind 3 的 input_icons.gfx 请求（由 serve_cached_movie 交回副本）；直接把
+        // kind 0 的答案换掉会让图标渲染成空白（存储仍然用自己那块缓冲加载）。
+        // 屏蔽打开时这份就是游戏原版影片，记下来给 kind 3 当“原版”交回。
+        if (g_icon_block.load(std::memory_order_relaxed) && g_icon_movie_source == 0 &&
+            movie->ok) {
+            g_icon_movie_source = source;
+            g_icon_movie_source_len = source_len;
+        }
+        trace_stage(movie->ok ? "serve:handover_cached" : "serve:handover_noicon");
+        return;
+    }
+    char buffer[200]{};
+    std::snprintf(buffer, sizeof(buffer), "memory:$%016llX,%zu,%s",
+                  static_cast<unsigned long long>(
+                      reinterpret_cast<std::uintptr_t>(movie->bytes.data())),
+                  movie->bytes.size(), tail_text[0] != '\0' ? tail_text : "0:vise");
+    const std::string text = buffer;
+    const auto assign = reinterpret_cast<StringAssignFn>(g_icon_base + kStringAssignRva);
+    char* kept = new char[text.size() + 1];
+    std::memcpy(kept, text.c_str(), text.size() + 1);
+    trace_stage("serve:assign");
+    assign(out, kept);
+    trace_stage("serve:assigned");
+    g_test_served.fetch_add(1, std::memory_order_relaxed);
+}
+
+// kind 3：影片按名字加载另一个影片。如果 kind 0 交接时已经缓存了改写结果，直接把它
+// 交回去（地址是常驻堆内存，长度是改写后的长度，tag 用 darner —— 用存储自己的 tag 会黑屏）。
+// bytes 必须指向常驻内存（IconTestMovie::bytes）：加载器拿到答案字符串后还要去读那块
+// 字节，指针一旦随着局部 vector 析构，读到的就是已释放的堆内存（实测会闪退）。
+void assign_movie_answer(void* out, const std::vector<std::uint8_t>* bytes,
+                         const char* movie_name, const char* stage) {
+    if (bytes == nullptr || bytes->empty()) {
+        return;
+    }
+    char buffer[320]{};
+    std::snprintf(buffer, sizeof(buffer), "memory:$%016llX,%zu,0:darner:%s",
+                  static_cast<unsigned long long>(
+                      reinterpret_cast<std::uintptr_t>(bytes->data())),
+                  bytes->size(),
+                  movie_name != nullptr && movie_name[0] != '\0' ? movie_name : "input_icons.gfx");
+    const auto assign = reinterpret_cast<StringAssignFn>(g_icon_base + kStringAssignRva);
+    char* kept = new char[std::strlen(buffer) + 1];
+    std::memcpy(kept, buffer, std::strlen(buffer) + 1);
+    trace_stage(stage);
+    assign(out, kept);
+    trace_stage("serve:assigned");
+    g_test_served.fetch_add(1, std::memory_order_relaxed);
+}
+
+// 按名加载（kind 3）：按开关挑变体交回去。开关打开 → 原地替换变体（连缓存了原始类
+// 实例的界面也会变 TEST）；开关关闭 → 纯追加变体（视觉回到原版，已加载的界面要等
+// 重载）。变体没建过就从 kind 0 存下的原始字节现建一份。
+void serve_cached_movie(void* out, const char* movie_name) {
+    if (!g_test_ready.load(std::memory_order_relaxed) || g_icon_base == nullptr ||
+        out == nullptr) {
+        return;
+    }
+    trace_stage("serve:cached_enter");
+    const bool inplace =
+        g_test_inplace.load(std::memory_order_relaxed) ||
+        (g_test_enabled.load(std::memory_order_relaxed) &&
+         !g_icon_keep_original.load(std::memory_order_relaxed));
+    // 只拿指针：IconTestMovie 由 g_test_movies 里的 unique_ptr 常驻持有，字节在那之后
+    // 不再改动，把副本留在局部 vector 里会让加载器读到已释放的内存。
+    const std::vector<std::uint8_t>* bytes = nullptr;
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_test_mutex);
+        IconTestMovie* movie = nullptr;
+        if (g_icon_movie_source != 0) {
+            movie = find_movie_locked(g_icon_movie_source, g_icon_movie_source_len, inplace);
+            if (movie == nullptr) {
+                const std::vector<std::uint8_t>* original =
+                    find_original_locked(g_icon_movie_source, g_icon_movie_source_len);
+                if (original != nullptr) {
+                    movie = build_movie_locked(*original, g_icon_movie_source,
+                                               g_icon_movie_source_len, inplace, movie_name);
+                }
+            }
+        }
+        if (movie != nullptr) {
+            bytes = &movie->bytes;
+        }
+    }
+    if (bytes == nullptr) {
+        return;
+    }
+    assign_movie_answer(out, bytes, movie_name, "serve:cached_assign");
+}
+
+// 说明：关掉开关时交回的是“纯追加变体”——原版类原样保留，视觉上就是原版；
+// 打开开关时交回“原地替换变体”，缓存了原始类实例的界面（设置页）也会变 TEST。
+// 已经画到屏幕上的提示要等界面重新加载影片才会更新。
+
+// ---------------------------------------------------------------------------
+// ApplicationDomain.getDefinition 钩子：按开关把图标类重定向到测试类。
+// ---------------------------------------------------------------------------
+
+using GetDefinitionFn = void (*)(void* vm, void* domain, void* out, const char* name,
+                                 std::uint32_t len);
+
+GetDefinitionFn g_prev_get_definition = nullptr;
+void* g_get_definition_target = nullptr;
+std::uint8_t g_getdef_chain_saved[5]{};
+bool g_getdef_chained = false;
+void* g_getdef_relay = nullptr;
+
+// 5 字节 E9 跳转只能覆盖 ±2 GB；插件模块往往离游戏镜像很远。在目标附近找一页
+// 空闲地址写中转代码（mov rax, detour; jmp rax），入口只需要跳到这页中转。
+void* allocate_relay_near(const void* target) {
+    const auto base = reinterpret_cast<std::uintptr_t>(target);
+    for (std::uintptr_t delta = 0x10000u; delta < 0x40000000u; delta += 0x10000u) {
+        const std::uintptr_t candidates[2] = {base - delta, base + delta};
+        for (const std::uintptr_t candidate : candidates) {
+            if (candidate < 0x10000u) {
+                continue;
+            }
+            void* page = VirtualAlloc(reinterpret_cast<void*>(candidate), 0x1000,
+                                      MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+            if (page != nullptr) {
+                return page;
+            }
+        }
+    }
+    return nullptr;
+}
+bool g_get_definition_active = false;
+
+bool value_is_class(void* out) {
+    if (out == nullptr) {
+        return false;
+    }
+    std::uint32_t kind = 0;
+    if (!read_guarded(out, &kind, sizeof(kind))) {
+        return false;
+    }
+    if ((kind & 0x1Fu) != 0xCu) {
+        return false;
+    }
+    std::uintptr_t object = 0;
+    if (!read_guarded(static_cast<std::uint8_t*>(out) + 16, &object, sizeof(object))) {
+        return false;
+    }
+    return object != 0;
+}
+
+std::string alt_class_name(const char* name, std::uint32_t len, const char* prefix) {
+    const std::size_t base = sizeof(kIconClassPrefix) - 1;
+    if (len <= base || std::memcmp(name, kIconClassPrefix, base) != 0) {
+        return {};
+    }
+    for (std::uint32_t i = static_cast<std::uint32_t>(base); i < len; ++i) {
+        if (name[i] < '0' || name[i] > '9') {
+            return {};
+        }
+    }
+    std::string alternate = prefix;
+    alternate.append(name + base, len - base);
+    return alternate;
+}
+
+void detour_get_definition(void* vm, void* domain, void* out, const char* name, std::uint32_t len) {
+    if (g_prev_get_definition == nullptr) {
+        return;
+    }
+    g_getdef_calls.fetch_add(1, std::memory_order_relaxed);
+    int trace_index = -1;
+    if (name != nullptr) {
+        const int index = g_getdef_name_count.load(std::memory_order_relaxed);
+        if (index < 3) {
+            int expected = index;
+            if (g_getdef_name_count.compare_exchange_strong(
+                    expected, index + 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                const std::uint32_t copy = len < sizeof(g_getdef_names[0]) - 1
+                                               ? len
+                                               : static_cast<std::uint32_t>(
+                                                     sizeof(g_getdef_names[0]) - 1);
+                std::memcpy(g_getdef_names[index], name, copy);
+                g_getdef_names[index][copy] = '\0';
+            }
+        }
+        if (g_icon_block.load(std::memory_order_relaxed)) {
+            static std::atomic<int> traced{0};
+            const int next = traced.fetch_add(1, std::memory_order_relaxed);
+            if (next < 40) {
+                char text[96]{};
+                const std::uint32_t copy = len < sizeof(text) - 1
+                                               ? len
+                                               : static_cast<std::uint32_t>(sizeof(text) - 1);
+                std::memcpy(text, name, copy);
+                trace_index = next;
+                trace_fmt("getdef[%d] %s", next, text);
+                // 同一个类名有时命中、有时落空，先看查询落在哪个 VM / 域上。
+                trace_fmt("getdef[%d] vm %p domain %p", next, vm, domain);
+                // 记下是谁在查类名：这决定了“已加载的提示”能不能被我们主动重建。
+                void* frames[12]{};
+                const USHORT depth = RtlCaptureStackBackTrace(
+                    0, static_cast<DWORD>(std::size(frames)), frames, nullptr);
+                for (USHORT i = 0; i < depth; ++i) {
+                    const auto address = reinterpret_cast<std::uintptr_t>(frames[i]);
+                    if (g_icon_base != nullptr &&
+                        address >= reinterpret_cast<std::uintptr_t>(g_icon_base)) {
+                        trace_fmt("getdef[%d] stack[%u] game+0x%llX", next,
+                                  static_cast<unsigned>(i),
+                                  static_cast<unsigned long long>(
+                                      address - reinterpret_cast<std::uintptr_t>(g_icon_base)));
+                    } else {
+                        trace_fmt("getdef[%d] stack[%u] %p", next,
+                                  static_cast<unsigned>(i), frames[i]);
+                    }
+                }
+            }
+        }
+    }
+    // 只有屏蔽打开时才重定向：屏蔽关着 = 启动器接管，界面从头到脚都该是启动器美术。
+    // （之前“屏蔽关也重定向到 vise_orig”会让两个开关都关时也显示成原版图标。）
+    if (g_icon_block.load(std::memory_order_relaxed) && out != nullptr && name != nullptr &&
+        len > 0 && len <= 96) {
+        const char* prefix = g_test_enabled.load(std::memory_order_relaxed) ? kTestClassPrefix
+                                                                           : kOrigClassPrefix;
+        const std::string alternate = alt_class_name(name, len, prefix);
+        if (!alternate.empty()) {
+            g_prev_get_definition(vm, domain, out, alternate.c_str(),
+                                  static_cast<std::uint32_t>(alternate.size()));
+            if (value_is_class(out)) {
+                g_test_redirect_hits.fetch_add(1, std::memory_order_relaxed);
+                note_vm_lookup(vm, true);
+                if (trace_index >= 0) {
+                    trace_value("alt-hit", trace_index, out);
+                }
+                return;
+            }
+            g_test_redirect_misses.fetch_add(1, std::memory_order_relaxed);
+            note_vm_lookup(vm, false);
+            if (trace_index >= 0) {
+                trace_value("alt", trace_index, out);
+            }
+        }
+    }
+    g_prev_get_definition(vm, domain, out, name, len);
+    if (trace_index >= 0) {
+        trace_value("orig", trace_index, out);
+    }
+}
+
+bool install_get_definition_hook(std::uint8_t* base) {
+    if (g_get_definition_active || base == nullptr) {
+        return g_get_definition_active;
+    }
+    std::uint8_t* target = base + kGetDefinitionRva;
+    std::uint8_t bytes[sizeof(kGetDefinitionEntry)]{};
+    static bool mismatch_logged = false;
+    if (!read_guarded(target, bytes, sizeof(bytes)) ||
+        std::memcmp(bytes, kGetDefinitionEntry, sizeof(bytes)) != 0) {
+        // 启动器可能已经把入口改成一条 5 字节的 E9 跳转。不要覆盖它的功能：
+        // 把它那条跳转的目标当作“原函数”接力，我们只换掉 5 字节入口。
+        // 5 字节相对跳转只能覆盖 ±2 GB；插件模块通常离游戏镜像很远，所以先在
+        // 入口附近分配一段中转代码（mov rax, detour; jmp rax），再跳到中转。
+        if (read_guarded(target, bytes, 5) && bytes[0] == 0xE9) {
+            std::int32_t rel = 0;
+            std::memcpy(&rel, bytes + 1, 4);
+            auto* dest = target + 5 + rel;
+            if (dest != nullptr &&
+                dest != reinterpret_cast<void*>(&detour_get_definition)) {
+                void* relay = allocate_relay_near(target);
+                if (relay != nullptr) {
+                    std::uint8_t code[12] = {0x48, 0xB8};  // mov rax, imm64
+                    const auto to =
+                        reinterpret_cast<std::uintptr_t>(&detour_get_definition);
+                    std::memcpy(code + 2, &to, sizeof(to));
+                    code[10] = 0xFF;  // jmp rax
+                    code[11] = 0xE0;
+                    std::memcpy(relay, code, sizeof(code));
+                    FlushInstructionCache(GetCurrentProcess(), relay, sizeof(code));
+                    const std::int64_t jump =
+                        static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(relay)) -
+                        static_cast<std::int64_t>(
+                            reinterpret_cast<std::uintptr_t>(target) + 5);
+                    DWORD old = 0;
+                    if (jump >= INT32_MIN && jump <= INT32_MAX &&
+                        VirtualProtect(target, 5, PAGE_EXECUTE_READWRITE, &old) != FALSE) {
+                        std::uint8_t patch[5] = {0xE9};
+                        const std::int32_t rel32 = static_cast<std::int32_t>(jump);
+                        std::memcpy(patch + 1, &rel32, 4);
+                        std::memcpy(g_getdef_chain_saved, bytes, 5);
+                        std::memcpy(target, patch, 5);
+                        DWORD ignored = 0;
+                        VirtualProtect(target, 5, old, &ignored);
+                        FlushInstructionCache(GetCurrentProcess(), target, 5);
+                        g_getdef_chained = true;
+                        g_getdef_relay = relay;
+                        g_prev_get_definition = reinterpret_cast<GetDefinitionFn>(dest);
+                        g_get_definition_target = target;
+                        g_get_definition_active = true;
+                        log("图标测试: 启动器已钩过 getDefinition，改为接力它的跳转"
+                            "（目标 +0x%llX，中转页 %p）",
+                            static_cast<unsigned long long>(
+                                reinterpret_cast<std::uintptr_t>(dest) -
+                                reinterpret_cast<std::uintptr_t>(base)),
+                            relay);
+                        return true;
+                    }
+                    VirtualFree(relay, 0, MEM_RELEASE);
+                }
+            }
+        }
+        if (!mismatch_logged) {
+            mismatch_logged = true;
+            log("图标测试: getDefinition 的入口字节不匹配（可能已被别的启动器钩过），跳过重定向；"
+                "读到 %02X %02X %02X %02X %02X %02X %02X",
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6]);
+        }
+        return false;
+    }
+    if (!ensure_minhook()) {
+        return false;
+    }
+    void* original = nullptr;
+    const MH_STATUS status =
+        MH_CreateHook(target, reinterpret_cast<void*>(&detour_get_definition), &original);
+    if (status != MH_OK && status != MH_ERROR_ALREADY_CREATED) {
+        log("图标测试: getDefinition 挂钩失败（MH_STATUS=%d）", static_cast<int>(status));
+        return false;
+    }
+    if (status == MH_OK && MH_EnableHook(target) != MH_OK) {
+        MH_RemoveHook(target);
+        log("图标测试: getDefinition 启用失败");
+        return false;
+    }
+    g_prev_get_definition = reinterpret_cast<GetDefinitionFn>(original);
+    g_get_definition_target = target;
+    g_get_definition_active = true;
+    log("图标测试: 已挂钩 getDefinition（+0x%llX），开关打开后把图标类重定向到测试类",
+        static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(target) -
+                                        reinterpret_cast<std::uintptr_t>(base)));
+    return true;
+}
+
+void uninstall_get_definition_hook() {
+    if (!g_get_definition_active) {
+        return;
+    }
+    g_get_definition_active = false;
+    if (g_getdef_chained && g_get_definition_target != nullptr) {
+        DWORD old = 0;
+        if (VirtualProtect(g_get_definition_target, 5, PAGE_EXECUTE_READWRITE, &old) != FALSE) {
+            std::memcpy(g_get_definition_target, g_getdef_chain_saved, 5);
+            DWORD ignored = 0;
+            VirtualProtect(g_get_definition_target, 5, old, &ignored);
+            FlushInstructionCache(GetCurrentProcess(), g_get_definition_target, 5);
+        }
+        g_getdef_chained = false;
+        if (g_getdef_relay != nullptr) {
+            VirtualFree(g_getdef_relay, 0, MEM_RELEASE);
+            g_getdef_relay = nullptr;
+        }
+    } else if (g_get_definition_target != nullptr) {
+        MH_DisableHook(g_get_definition_target);
+        MH_RemoveHook(g_get_definition_target);
+    }
+    g_get_definition_target = nullptr;
+    g_prev_get_definition = nullptr;
+}
+
+
+std::uint8_t* resolve_game_base_for_icons() {
+    const auto cached = g_game_base.load(std::memory_order_acquire);
+    if (cached != 0) {
+        return reinterpret_cast<std::uint8_t*>(cached);
+    }
+    std::uint8_t* target = nullptr;
+    if (find_auto_centre_module(&target) != nullptr && target != nullptr) {
+        return target - kAutoCentreRva;
+    }
+    bool exact = false;
+    PeIdentity identity{};
+    return find_mapped_game_image(&exact, &identity);
+}
+
+bool write_icon_slot(void* value) {
+    if (g_icon_base == nullptr) {
+        return false;
+    }
+    auto* slot = reinterpret_cast<void**>(g_icon_base + kMovieSlotRva);
+    DWORD old_protect = 0;
+    if (VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old_protect) == FALSE) {
+        log("图标: 无法改写指针槽（VirtualProtect 错误码 %lu）", GetLastError());
+        return false;
+    }
+    std::memcpy(slot, &value, sizeof(value));
+    DWORD ignored = 0;
+    VirtualProtect(slot, sizeof(void*), old_protect, &ignored);
+    return true;
+}
+
+void detour_movie_address(void* self, void* out, const void* location) {
+    std::uint32_t kind = 0xFFFFFFFFu;
+    char name[96]{};
+    const bool named = read_movie_name(location, kind, name, sizeof(name));
+    {
+        char marker[160]{};
+        std::snprintf(marker, sizeof(marker), "req kind=%u named=%d name=%.48s", kind,
+                      named ? 1 : 0, named ? name : "-");
+        trace_stage(marker);
+    }
+    // kind 0 是“流式存储刚把影片读进内存”的交接请求，location 里的不是影片名，
+    // 而且没有安全的改写时机；只处理 kind 3（按名字加载），并且只在名字确实是
+    // 图标影片时才改写，避免碰字体 / 贴图这类大资源。
+    if (named && kind == 3) {
+        note_movie_name(name, kind);
+    }
+    const bool is_icon = named && kind == 3 && std::strstr(name, "input_icons") != nullptr;
+    if (is_icon) {
+        g_icon_request_count.fetch_add(1, std::memory_order_relaxed);
+        const int index = g_icon_name_sample_count.load(std::memory_order_relaxed);
+        if (index < kIconNameSamples) {
+            int expected = index;
+            if (g_icon_name_sample_count.compare_exchange_strong(
+                    expected, index + 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                IconRequestSample& sample = g_icon_samples[index];
+                sample.kind = kind;
+                RtlCaptureStackBackTrace(1, 3, reinterpret_cast<void**>(sample.frames), nullptr);
+                std::snprintf(sample.name, sizeof(sample.name), "%s", name);
+            }
+        }
+    } else {
+        g_other_movie_count.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    // 屏蔽打开、测试关着：直接调用游戏原版构建函数，新加载的图标影片就是游戏原版美术。
+    // 屏蔽关着（两个开关都关）：接力启动器，交回启动器自己的影片——界面从头到脚都是
+    // 启动器美术，这时不能重定向到 vise_orig（否则“都关着”也会显示成原版图标）。
+    const bool bypass = g_icon_block.load(std::memory_order_relaxed) &&
+                        !g_test_enabled.load(std::memory_order_relaxed) && (is_icon || !named);
+    MovieAddressFn target = bypass ? g_original_movie_address : g_prev_movie_address;
+    if (target == nullptr) {
+        target = g_original_movie_address;
+    }
+    if (target == nullptr) {
+        return;
+    }
+    target(self, out, location);
+    // kind 0 是游戏自己把图标影片读进内存的时机：先留一份，后面克隆原版美术要用。
+    if (kind == 0) {
+        capture_icon_answer(out);
+    }
+    if (bypass) {
+        g_icon_bypass_count.fetch_add(1, std::memory_order_relaxed);
+        // 交回的就是游戏原版影片，不再做任何改写。
+        return;
+    }
+    // 【图标替换测试】/【图标屏蔽】共用同一份改写：
+    //   kind 0 = 存储刚把影片读进内存（答案指向真实影片字节），只缓存、不改答案；
+    //   kind 3 = 按名字加载图标影片，交回缓存的变体（没有就现改）。
+    if (kind == 0) {
+        serve_test_movie(out, nullptr);
+        return;
+    }
+    if (!is_icon) {
+        return;
+    }
+    if (g_icon_movie_source != 0 &&
+        (g_cached_icon_movie != nullptr || test_name_failed(name))) {
+        serve_cached_movie(out, name);
+    } else {
+        // 交接时没抓到原片：直接从答案地址改。
+        serve_test_movie(out, name);
+    }
+}
+
+bool install_icon_hook() {
+    if (g_icon_active) {
+        return true;
+    }
+    std::uint8_t* base = resolve_game_base_for_icons();
+    if (base == nullptr) {
+        if (!g_icon_install_failed_logged) {
+            g_icon_install_failed_logged = true;
+            log("图标: 还没找到游戏镜像，稍后重试接管启动器的图标钩子");
+        }
+        return false;
+    }
+    PeIdentity identity{};
+    if (!read_pe_identity(base, &identity) ||
+        identity.image_size <= kMovieSlotRva + sizeof(void*) ||
+        identity.image_size <= kMovieBuilderRva + sizeof(kMovieBuilderPrologue)) {
+        if (!g_icon_install_failed_logged) {
+            g_icon_install_failed_logged = true;
+            log("图标: 游戏镜像的 PE 头异常（image_size=0x%X），跳过图标接管", identity.image_size);
+        }
+        return false;
+    }
+
+    std::uint64_t slot_value = 0;
+    if (!read_guarded(base + kMovieSlotRva, &slot_value, sizeof(slot_value))) {
+        if (!g_icon_install_failed_logged) {
+            g_icon_install_failed_logged = true;
+            log("图标: 指针槽 0x%llX 不可读，跳过图标接管",
+                static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(base) +
+                                                kMovieSlotRva));
+        }
+        return false;
+    }
+
+    const std::uint64_t image_begin = reinterpret_cast<std::uint64_t>(base);
+    const std::uint64_t image_end = image_begin + identity.image_size;
+    const bool slot_in_image = slot_value >= image_begin && slot_value < image_end;
+    std::uint8_t bytes[sizeof(kMovieBuilderPrologue)]{};
+    MovieAddressFn original = nullptr;
+    if (slot_in_image &&
+        read_guarded(reinterpret_cast<const void*>(slot_value), bytes, sizeof(bytes)) &&
+        std::memcmp(bytes, kMovieBuilderPrologue, sizeof(bytes)) == 0) {
+        original = reinterpret_cast<MovieAddressFn>(slot_value);
+    }
+    if (original == nullptr) {
+        auto* fallback = base + kMovieBuilderRva;
+        if (read_guarded(fallback, bytes, sizeof(bytes)) &&
+            std::memcmp(bytes, kMovieBuilderPrologue, sizeof(bytes)) == 0) {
+            original = reinterpret_cast<MovieAddressFn>(fallback);
+        }
+    }
+    if (original == nullptr) {
+        if (!g_icon_install_failed_logged) {
+            g_icon_install_failed_logged = true;
+            log("图标: 找不到游戏原始的影片地址构建函数（+0x1A30040 的 prologue 不匹配，可能不是 1.0.2.1），跳过图标接管");
+        }
+        return false;
+    }
+
+    g_icon_base = base;
+    g_icon_slot = reinterpret_cast<void**>(base + kMovieSlotRva);
+    g_original_movie_address = original;
+    g_prev_movie_address = reinterpret_cast<MovieAddressFn>(slot_value);
+    if (!write_icon_slot(reinterpret_cast<void*>(&detour_movie_address))) {
+        g_icon_base = nullptr;
+        g_icon_slot = nullptr;
+        g_original_movie_address = nullptr;
+        g_prev_movie_address = nullptr;
+        return false;
+    }
+    g_icon_active = true;
+    g_icon_launcher_detected = !slot_in_image;
+    if (slot_in_image) {
+        log("图标: 指针槽原值是游戏镜像内的原函数 0x%llX（未检测到启动器的图标钩子），已接管",
+            static_cast<unsigned long long>(slot_value));
+    } else {
+        log("图标: 检测到启动器图标钩子 0x%llX（不在游戏镜像内），已接管指针槽；"
+            "打开【屏蔽启动器按键图标】后直通游戏原影片",
+            static_cast<unsigned long long>(slot_value));
+    }
+    // getDefinition 只用于【图标替换测试】的重定向；装不上不影响屏蔽功能。
+    install_get_definition_hook(base);
+    return true;
+}
+
+// 启动器可能在本插件之后才装钩子（覆盖指针槽），每秒检查一次并重新接管。
+void refresh_icon_slot() {
+    if (!g_icon_active || g_icon_slot == nullptr) {
+        return;
+    }
+    std::uint64_t current = 0;
+    if (!read_guarded(g_icon_slot, &current, sizeof(current)) ||
+        current == reinterpret_cast<std::uint64_t>(&detour_movie_address)) {
+        return;
+    }
+    if (current != 0) {
+        g_prev_movie_address = reinterpret_cast<MovieAddressFn>(current);
+    }
+    if (write_icon_slot(reinterpret_cast<void*>(&detour_movie_address))) {
+        log("图标: 指针槽被重新写入 0x%llX（启动器后装的钩子？），已重新接管",
+            static_cast<unsigned long long>(current));
+    }
+}
+
+void uninstall_icon_hook() {
+    g_icon_block.store(false, std::memory_order_relaxed);
+    g_test_enabled.store(false, std::memory_order_relaxed);
+    uninstall_get_definition_hook();
+    if (!g_icon_active) {
+        return;
+    }
+    g_icon_active = false;
+    if (g_prev_movie_address != nullptr) {
+        write_icon_slot(reinterpret_cast<void*>(g_prev_movie_address));
+    }
+    g_icon_base = nullptr;
+    g_icon_slot = nullptr;
+    g_prev_movie_address = nullptr;
+    g_original_movie_address = nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// INI
+// ---------------------------------------------------------------------------
+
+
+
+
+
+void apply_icon_block(bool on, bool save) {
+    if (on && !g_icon_active) {
+        install_icon_hook();  // 游戏镜像可能刚映射，先试一次
+    }
+    if (on && !g_icon_active) {
+        g_rt.icon_block.store(false, std::memory_order_relaxed);
+        sync_toggle_state();
+        log("图标: 打开失败 —— 还没找到 1.0.2.1 的游戏镜像（或 0x001A30040 的 prologue 不匹配），"
+            "无法接管启动器的图标钩子");
+        return;
+    }
+    g_rt.icon_block.store(on, std::memory_order_relaxed);
+    g_icon_block.store(on, std::memory_order_relaxed);
+    if (!on) {
+        // 屏蔽关掉之后测试就没有意义了：测试的“替换”是拿屏蔽后的原版影片做基准的。
+        g_rt.icon_test.store(false, std::memory_order_relaxed);
+        g_test_enabled.store(false, std::memory_order_relaxed);
+        g_trace_enabled.store(g_rt.debug.load(std::memory_order_relaxed),
+                              std::memory_order_relaxed);
+    }
+    sync_toggle_state();
+    if (save) {
+        save_config();
+    }
+    if (!g_icon_launcher_detected) {
+        log("图标: 没有检测到启动器的图标钩子，无需屏蔽");
+    } else {
+        log("图标: %s", on ? "已屏蔽启动器的按键图标（已加载的界面要等重新加载图标影片后才变；"
+                             "要立刻看到效果请保持 icon_block=1 后重启游戏）"
+                           : "已恢复启动器的按键图标（之后加载的影片由启动器自己画；"
+                             "已经画好的界面要等它重新加载）");
+    }
+}
+
+void on_icon_toggle(void* /*user*/, std::int32_t enabled) {
+    g_rt.icon_pending.store(enabled != 0 ? 1 : -1, std::memory_order_relaxed);
+}
+
+// 【图标替换测试】的开关处理：影片改写是必需的，getDefinition 重定向是加分项。
+// 测试不要求图标屏蔽打开：屏蔽关着时我们接力启动器的影片（原样保留它的图标），
+// 只在它交回的那份影片上追加测试类；屏蔽打开时则直接用游戏原版影片追加。
+void apply_icon_test(bool on, bool save) {
+    if (on && !g_icon_active) {
+        install_icon_hook();
+    }
+    if (on && !g_icon_active) {
+        g_rt.icon_test.store(false, std::memory_order_relaxed);
+        g_test_enabled.store(false, std::memory_order_relaxed);
+        sync_toggle_state();
+        log("图标测试: 打开失败 —— 还没接管图标影片（需要游戏镜像 1.0.2.1 和 "
+            "+0x0062F3388 的指针槽）");
+        return;
+    }
+    if (on && !g_get_definition_active) {
+        install_get_definition_hook(g_icon_base);
+    }
+    if (on && !g_test_ready.load(std::memory_order_relaxed)) {
+        g_rt.icon_test.store(false, std::memory_order_relaxed);
+        sync_toggle_state();
+        log("图标测试: 打开失败 —— 影片改写器自检没通过（见启动日志）");
+        return;
+    }
+    if (on && !g_icon_block.load(std::memory_order_relaxed)) {
+        // 测试必须配合“图标屏蔽”：屏蔽关着时影片是启动器画的，替换测试不应该生效。
+        g_rt.icon_test.store(false, std::memory_order_relaxed);
+        g_test_enabled.store(false, std::memory_order_relaxed);
+        sync_toggle_state();
+        log("图标测试: 打不开 —— 先打开【图标屏蔽】再开测试（测试要配合屏蔽使用）");
+        return;
+    }
+    g_rt.icon_test.store(on, std::memory_order_relaxed);
+    g_test_enabled.store(on, std::memory_order_relaxed);
+    g_trace_enabled.store(on || g_rt.debug.load(std::memory_order_relaxed),
+                          std::memory_order_relaxed);
+    sync_toggle_state();
+    if (save) {
+        save_config();
+    }
+    if (on && !g_get_definition_active) {
+        log("图标测试: 已打开（降级模式）—— getDefinition 没装上，只有之后重新加载图标影片的"
+            "界面会变 TEST");
+    } else {
+        log("图标测试: %s",
+            on ? "已打开 —— 之后加载的图标影片会换成测试图片（包括设置页）；已经在屏幕上画好的"
+                 "提示要等界面重新加载图标影片才会变（打开一下设置页等界面即可）"
+               : "已关闭 —— 之后加载的图标影片回到原版；已经在屏幕上画好的提示要等界面重新加载"
+                 "图标影片才会恢复");
+    }
+}
+
+void on_icon_test_toggle(void* /*user*/, std::int32_t enabled) {
+    g_rt.icon_test_pending.store(enabled != 0 ? 1 : -1, std::memory_order_relaxed);
+}

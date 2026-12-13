@@ -328,3 +328,96 @@ struct EcsDiag {
 };
 
 int ecs_vehicle_kind(const std::uint8_t* base, bool* known, EcsDiag* diag);
+
+// ---------------------------------------------------------------------------
+// 图标影片（ac_icon.cpp）：改写 / 缓存 / getDefinition 重定向与菜单开关
+// ---------------------------------------------------------------------------
+
+struct GfxPoint {
+    std::int32_t x = 0;
+    std::int32_t y = 0;
+};
+
+struct ShapeBounds {
+    std::int32_t left = 0;
+    std::int32_t right = 0;
+    std::int32_t top = 0;
+    std::int32_t bottom = 0;
+};
+
+struct TestImage {
+    int width = 0;
+    int height = 0;
+    std::vector<std::uint8_t> argb;  // A R G B（已预乘 alpha），自上而下
+    std::string source;
+    bool ok = false;
+};
+
+struct VmLookupStat {
+    void* vm = nullptr;
+    std::uint64_t hits = 0;
+    std::uint64_t misses = 0;
+};
+
+constexpr int kIconNameSamples = 8;
+struct IconRequestSample {
+    std::uint32_t kind = 0;
+    std::uint64_t frames[3]{};
+    char name[64]{};
+};
+
+extern std::uint8_t* g_icon_base;
+extern void** g_icon_slot;
+extern bool g_icon_active;
+extern bool g_icon_launcher_detected;
+extern std::atomic<bool> g_icon_block;
+extern std::atomic<std::uint64_t> g_icon_bypass_count;
+extern std::atomic<std::uint64_t> g_icon_request_count;
+extern std::atomic<std::uint64_t> g_other_movie_count;
+extern IconRequestSample g_icon_samples[kIconNameSamples];
+extern std::atomic<int> g_icon_name_sample_count;
+extern std::atomic<bool> g_icon_names_logged;
+extern std::atomic<bool> g_test_enabled;
+extern std::atomic<bool> g_test_ready;
+extern std::atomic<std::int64_t> g_test_served;
+extern std::atomic<std::int64_t> g_test_redirect_hits;
+extern std::atomic<std::int64_t> g_test_redirect_misses;
+extern std::atomic<std::int64_t> g_getdef_calls;
+extern std::atomic<int> g_getdef_name_count;
+extern char g_getdef_names[3][96];
+extern TestImage g_test_image;
+extern VmLookupStat g_vm_stats[8];
+extern std::atomic<int> g_vm_stat_count;
+extern std::mutex g_vm_stat_mutex;
+extern bool g_get_definition_active;
+
+bool install_get_definition_hook(std::uint8_t* base);
+bool install_icon_hook();
+void uninstall_icon_hook();
+void refresh_icon_slot();
+void apply_icon_block(bool on, bool save);
+void apply_icon_test(bool on, bool save);
+void on_icon_toggle(void* user, std::int32_t enabled);
+void on_icon_test_toggle(void* user, std::int32_t enabled);
+void ensure_test_image();
+bool gfx_self_test();
+void load_icon_art_file();
+void reset_trace_file();
+void flush_movie_names();
+
+// ---------------------------------------------------------------------------
+// 菜单（ac_menu.cpp）
+// ---------------------------------------------------------------------------
+
+bool register_menu();
+void drop_registration(bool unregister_items);
+void sync_toggle_state();
+void apply_blocking(bool on, bool save);
+void apply_camera_toggle(int kind, bool on, bool save);
+void on_toggle(void* user, std::int32_t enabled);
+void on_camera_toggle(void* user, std::int32_t enabled);
+void refresh_state_row();
+void refresh_module_cache();
+void load_keymap_file();
+void write_keymap_diag(const char* reason);
+HMODULE menu_module_handle();
