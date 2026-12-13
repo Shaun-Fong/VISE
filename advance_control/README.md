@@ -146,13 +146,13 @@
 - 每帧在 tick 线程跑 `ac_keymap::update()`：按当前状态表把按键状态打包成按钮位 / 扳机 / 摇杆（`std::atomic`），XInput detour 直接用这一帧**替换**返回给游戏的手柄状态；屏蔽打开时 0 号槽报“已连接的标准手柄”（`XInputGetCapabilities` 也一起伪造），其它槽报未连接，真实手柄读不到。白名单调用方（菜单 / 启动器 / 本插件）始终读真实状态。
 - 摇杆按 XInput 约定：Y 负值 = 上、正值 = 下（0.12.2 修正，之前 W/S 是反的）。
 - 状态每 0.15 秒从 `player_state.hpp` 采一次：`parachute(伞 1..2) > swimming > bicycle > vehicle_air > vehicle_land > aiming > melee > on_foot`；坐载具时瞄准 / 近战不单独算状态。
-- 文件名：优先 `keymap.ini`，其次模板里写的 `advance_control-keymap.ini`，都没有时退回 `keymap.template.ini`；三者都放 `.asi` 同目录。
+- 文件名：优先 `keymap.ini`，其次模板里写的 `advance_control-keymap.ini`，都没有时退回 `keymap.template.ini`；三者都放 `.asi` 同目录。启动时一个都没找到的话，tick 每秒重试一次（不会刷日志），后放进去的文件不用重启游戏就能生效。
 - 格式是 `[sticks]` + 八个状态段 + `按钮 = 键1, 键2`；解析器容忍 BOM、注释（`;` / `#` / `//`）、大小写、段名下划线；未知按钮 / 键名会让整份文件**加载失败并保留上一份**（避免手滑清空绑定），未知段只告警。
 - 缺省回退（和模板注释一致）：`[aiming]`、`[melee]` 缺省用 `[on_foot]`；`[bicycle]`、`[vehicle_water]` 缺省用 `[vehicle_land]`；`[swimming]`、`[parachute]` 缺省用 `[on_foot]`。
 - 键名支持 A-Z、0-9、F1-F24、Space/Enter/Tab/Esc/方向键/Shift/Ctrl/Alt 等、`Mouse1`-`Mouse5`、`WheelUp`/`WheelDown`（滚轮由 raw input 钩子累计后每帧取走）。
 - 热重载：tick 每秒比较文件时间（`GetFileAttributesExW` 的 `ftLastWriteTime`），变化就重读；菜单【热重载按键绑定】调 `force_reload()`；成功后日志 `按键映射: 已加载 keymap.ini，共 N 条绑定`。
 - 状态切换日志 `按键映射: 状态表 → …`，同一状态 2 秒内不重复；解析告警随加载日志一起打。
-- 诊断文件：`.asi` 同目录的 `advance_control-keymap.txt`，每 0.5 秒追加一块，包含 `block=`（屏蔽是否打开）、`loaded=`、`calls=`（游戏在屏蔽中读手柄的次数）、`applied=`（真正叠上映射的次数），以及当前状态 / 生效的表 / 合成出的按钮与摇杆 / 每条绑定按键的 `(1)`、`(0)`。0.12.2 起另有 `xinput:`（`state`/`state_ex`/`caps` 各自被调用多少次）、`caller:`（屏蔽中是谁在读手柄，按模块名归类）与 `modules:`（`GameInput`/`dinput8`/`xinput1_3` 等是否加载）——用来判断游戏到底走哪条手柄输入路径。文件超过 1 MB 会自动清空重写。
+- 诊断文件：`.asi` 同目录的 `advance_control-keymap.txt`，每 0.5 秒追加一块，包含 `block=`（屏蔽是否打开）、`loaded=`、`calls=`（游戏在屏蔽中读手柄的次数）、`applied=`（真正叠上映射的次数），以及当前状态 / 生效的表 / 合成出的按钮与摇杆 / 每条绑定按键的 `(1)`、`(0)`。0.12.2 起另有 `xinput:`（`state`/`state_ex`/`caps` 各自被调用多少次）、`caller:`（屏蔽中是谁在读手柄，按模块名归类）与 `modules:`（`GameInput`/`dinput8`/`xinput1_3` 等是否加载）；0.12.3 再加 `input:`（游戏侧读键盘 `kb`、原始输入 `raw_kbd/raw_mouse/raw_hid/raw_buf` 各多少次——全 0 说明它根本不走这些 API）和 `mods:`（进程里名字带 input/hid/sdl/steam/x360 的模块清单）——用来判断游戏到底走哪条输入路径。文件超过 1 MB 会自动清空重写。
 
 ---
 
@@ -278,3 +278,4 @@ build-zhc\tmp\keymap_test.exe
 | 0.12.0 | 添加键盘→Xbox 映射：`keymap.ini`（`[sticks]` + 八个状态表、一键多绑、每秒热重载 + 菜单动作）；`XInputGetState/Ex` detour 叠加映射；移除【屏蔽启动器按键图标】菜单开关（`icon_block` 变量保留，跟随 `enabled`）；新增 `keymap_test.exe` 离线自测 |
 | 0.12.1 | 映射改成**只在高级控制（屏蔽）打开时生效**：屏蔽挡掉其它启动器/键盘输入后，XInput 只返回这张表合成的按键；高级控制关闭时完全不干预。顺带让屏蔽期间滚轮仍能喂给映射；新增诊断文件 `advance_control-keymap.txt`（合成结果、调用/叠加计数、每条绑定的按键状态） |
 | 0.12.2 | 伪造 `XInputGetCapabilities`（屏蔽时 0 号槽报“已连接的标准手柄”），并补挂 `xinput1_3/9_1_0` 的状态与能力钩子；摇杆 Y 轴按 XInput 约定改成“负=上”；诊断文件加 `caller:`（谁在读手柄）与 `xinput: state/state_ex/caps` 计数、`modules:`（GameInput/dinput8 是否加载） |
+| 0.12.3 | 排查“映射合成成功但游戏不动”：诊断文件加 `input:`（游戏侧读键盘 / raw input 各多少次）与 `mods:`（进程输入相关模块清单）；`keymap.ini` 启动时没找到会每秒重试（后放文件不用重启） |

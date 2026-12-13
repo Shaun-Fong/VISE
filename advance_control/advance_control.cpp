@@ -266,6 +266,12 @@ std::atomic<unsigned long long> g_xinput_state_ex_calls{0};
 std::atomic<unsigned long long> g_xinput_caps_calls{0};
 std::atomic<unsigned long long> g_xinput_caps_blocked{0};
 std::atomic<unsigned long long> g_keymap_applied{0};
+// 屏蔽中游戏侧读键盘 / 读原始输入的次数（按设备类型分开），用来判断它到底走哪条输入路径。
+std::atomic<unsigned long long> g_kb_block_calls{0};
+std::atomic<unsigned long long> g_raw_kbd_calls{0};
+std::atomic<unsigned long long> g_raw_mouse_calls{0};
+std::atomic<unsigned long long> g_raw_hid_calls{0};
+std::atomic<unsigned long long> g_raw_buffer_calls{0};
 
 // 屏蔽中到底是谁在读手柄：最多记 8 个调用点，第一次见到时解析模块名。
 // 只在诊断用；只有新调用点才走一次 GetModuleHandleExW。
@@ -345,6 +351,7 @@ bool is_allowed_caller(void* address) {
 SHORT WINAPI detour_get_async_key_state(int vk) {
     void* caller = _ReturnAddress();
     if (blocking() && !is_allowed_caller(caller)) {
+        g_kb_block_calls.fetch_add(1, std::memory_order_relaxed);
         return 0;
     }
     return g_real_get_async_key != nullptr ? g_real_get_async_key(vk) : 0;
@@ -353,6 +360,7 @@ SHORT WINAPI detour_get_async_key_state(int vk) {
 SHORT WINAPI detour_get_key_state(int vk) {
     void* caller = _ReturnAddress();
     if (blocking() && !is_allowed_caller(caller)) {
+        g_kb_block_calls.fetch_add(1, std::memory_order_relaxed);
         return 0;
     }
     return g_real_get_key_state != nullptr ? g_real_get_key_state(vk) : 0;
@@ -363,6 +371,7 @@ BOOL WINAPI detour_get_keyboard_state(PBYTE keys) {
     const BOOL ok = g_real_get_keyboard_state != nullptr ? g_real_get_keyboard_state(keys)
                                                           : FALSE;
     if (blocking() && !is_allowed_caller(caller) && keys != nullptr) {
+        g_kb_block_calls.fetch_add(1, std::memory_order_relaxed);
         std::memset(keys, 0, 256);
     }
     return ok;
@@ -391,6 +400,16 @@ UINT WINAPI detour_get_raw_input_data(HRAWINPUT raw, UINT command, LPVOID data, 
         feed_wheel_from_raw(static_cast<const RAWINPUT*>(data));
     }
     if (blocking() && !is_allowed_caller(caller)) {
+        if (command == RID_INPUT && data != nullptr) {
+            const DWORD type = static_cast<const RAWINPUT*>(data)->header.dwType;
+            if (type == RIM_TYPEKEYBOARD) {
+                g_raw_kbd_calls.fetch_add(1, std::memory_order_relaxed);
+            } else if (type == RIM_TYPEMOUSE) {
+                g_raw_mouse_calls.fetch_add(1, std::memory_order_relaxed);
+            } else if (type == RIM_TYPEHID) {
+                g_raw_hid_calls.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
         if (size != nullptr) {
             *size = 0;
         }
@@ -402,6 +421,7 @@ UINT WINAPI detour_get_raw_input_data(HRAWINPUT raw, UINT command, LPVOID data, 
 UINT WINAPI detour_get_raw_input_buffer(PRAWINPUT data, PUINT size, UINT header) {
     void* caller = _ReturnAddress();
     if (blocking() && !is_allowed_caller(caller)) {
+        g_raw_buffer_calls.fetch_add(1, std::memory_order_relaxed);
         if (size != nullptr) {
             *size = 0;
         }
@@ -3620,6 +3640,9 @@ bool gfx_self_test() {
 
 }  // namespace
 
+// 定义在文件末尾的入口区；tick 里“还没加载成功”时会每秒重试候选文件名。
+void load_keymap_file();
+
 // 影片改写相关的状态必须放在匿名 namespace 之外也能用（下面的钩子会用）。
 namespace {
 
@@ -5640,6 +5663,49 @@ void poll_keymap_state() {
 
 // 按键映射诊断：把“当前状态表 / 合成出来的手柄状态 / 每条绑定按键的按下情况”
 // 追加写到 advance_control-keymap.txt，不用猜日志就能确认映射有没有生效。
+// 进程里已加载的输入相关模块（诊断用）：名字里带 input/hid/sdl/steam/x360 的都列出来。
+std::string input_module_list() {
+    static std::string cached;
+    if (!cached.empty()) {
+        return cached;
+    }
+    HMODULE modules[512]{};
+    DWORD needed = 0;
+    if (EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &needed) == 0) {
+        return {};
+    }
+    const DWORD count = needed / sizeof(HMODULE);
+    for (DWORD i = 0; i < count && i < 512; ++i) {
+        wchar_t path[MAX_PATH]{};
+        if (GetModuleFileNameW(modules[i], path, MAX_PATH) == 0) {
+            continue;
+        }
+        const wchar_t* base = path;
+        for (const wchar_t* cursor = path; *cursor != L'\0'; ++cursor) {
+            if (*cursor == L'\\' || *cursor == L'/') {
+                base = cursor + 1;
+            }
+        }
+        char name[128]{};
+        WideCharToMultiByte(CP_UTF8, 0, base, -1, name, sizeof(name), nullptr, nullptr);
+        std::string lower(name);
+        for (char& character : lower) {
+            character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+        }
+        if (lower.find("input") == std::string::npos && lower.find("hid") == std::string::npos &&
+            lower.find("sdl") == std::string::npos &&
+            lower.find("steam") == std::string::npos &&
+            lower.find("x360") == std::string::npos) {
+            continue;
+        }
+        if (!cached.empty()) {
+            cached += ", ";
+        }
+        cached += name;
+    }
+    return cached;
+}
+
 void write_keymap_diag(const char* reason) {
     const std::wstring path = plugin_path(L"advance_control-keymap.txt");
     if (path.empty()) {
@@ -5692,6 +5758,14 @@ void write_keymap_diag(const char* reason) {
                  GetModuleHandleW(L"xinput9_1_0.dll") != nullptr ? 1 : 0,
                  GetModuleHandleW(L"GameInput.dll") != nullptr ? 1 : 0,
                  GetModuleHandleW(L"dinput8.dll") != nullptr ? 1 : 0);
+    // 游戏有没有读键盘 / 原始输入：全 0 说明它根本不走这些 API（可能直接读 HID 或 DirectInput）。
+    std::fprintf(file, "  input: kb=%llu raw_kbd=%llu raw_mouse=%llu raw_hid=%llu raw_buf=%llu\n",
+                 g_kb_block_calls.load(std::memory_order_relaxed),
+                 g_raw_kbd_calls.load(std::memory_order_relaxed),
+                 g_raw_mouse_calls.load(std::memory_order_relaxed),
+                 g_raw_hid_calls.load(std::memory_order_relaxed),
+                 g_raw_buffer_calls.load(std::memory_order_relaxed));
+    std::fprintf(file, "  mods: %s\n", input_module_list().c_str());
     const std::string body = ac_keymap::describe();
     std::fprintf(file, "%s\n", body.c_str());
     std::fclose(file);
@@ -5749,7 +5823,13 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
     }
     if (g_rt.clock >= g_rt.next_keymap_reload) {
         g_rt.next_keymap_reload = g_rt.clock + 1.0;
-        ac_keymap::reload_if_changed();
+        if (ac_keymap::loaded()) {
+            ac_keymap::reload_if_changed();
+        } else {
+            // 启动时没找到 keymap.ini（或文件名不对）：每秒重试候选文件名，
+            // 用户后放进去的文件不用重启游戏也能生效。
+            load_keymap_file();
+        }
     }
     if (g_rt.clock >= g_rt.next_keymap_diag) {
         g_rt.next_keymap_diag = g_rt.clock + 0.5;
@@ -5906,11 +5986,15 @@ void load_keymap_file() {
             return;
         }
     }
-    log("按键映射: 插件目录里没有 keymap.ini，按键映射未启用");
+    static int miss_logs = 0;
+    if (miss_logs < 3) {
+        ++miss_logs;
+        log("按键映射: 插件目录里没有 keymap.ini，按键映射未启用");
+    }
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.12.2", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.12.3", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

@@ -122,9 +122,9 @@ cmake --build build-zhc/custom-plugins --config Release
 - 八个状态各一张**完整**表：`[on_foot] [aiming] [melee] [vehicle_land] [vehicle_air] [bicycle] [swimming] [parachute]`；`[vehicle_land]` 同时管汽车、摩托、船、潜水艇。状态按 ECS（载具类别 / 座位 / 游泳 / 伞 / 瞄准 / 近战）判定，多个条件同时满足时优先级 `parachute > swimming > bicycle > vehicle_air > vehicle_land > aiming > melee > on_foot`；坐在载具里时瞄准 / 近战不单独算状态，仍用载具那张表。某段没写时按模板注释回退：`[aiming]`/`[melee]`/`[swimming]`/`[parachute]` 用 `[on_foot]`，`[bicycle]`/`[vehicle_water]` 用 `[vehicle_land]`。
 - 左右摇杆是单独一组 `[sticks]`（`LSUp/LSDown/LSLeft/LSRight/RSUp/RSDown/RSLeft/RSRight`），不分状态、所有状态共用；摇杆按下（`LS`/`RS` 键）仍写在状态表里。键盘是数字量，按下即满偏（±32767）、松开回中；`LT`/`RT` 按下即满值 255。
 - 键名不区分大小写：`A-Z 0-9`、`F1-F24`、`Space Enter Tab Esc Backspace Delete Insert Home End PageUp PageDown Up Down Left Right Shift Ctrl Alt CapsLock`、`Mouse1-Mouse5`（左/右/中/4/5）、`WheelUp`/`WheelDown`（滚轮，raw input 钩子累计）。`;` 或 `//` 之后是注释。
-- **热重载**：改完存盘自动生效（插件每秒比较文件时间）；菜单里的【热重载按键绑定】可以立刻重读。文件有拼写错误时**保留上一份映射**，并在日志里写 `按键映射: keymap.ini 有错，保留上一份；第 N 行：未知按键 XXX；`。
+- **热重载**：改完存盘自动生效（插件每秒比较文件时间）；菜单里的【热重载按键绑定】可以立刻重读。启动时一个候选文件都没找到的话，插件每秒重试一次（不刷日志），后放进去的 `keymap.ini` 不用重启游戏。文件有拼写错误时**保留上一份映射**，并在日志里写 `按键映射: keymap.ini 有错，保留上一份；第 N 行：未知按键 XXX；`。
 - 日志：启动时 `按键映射: 已加载 keymap.ini，共 N 条绑定`；状态切换 `按键映射: 状态表 → 地面载具`（2 秒内不重复刷）；找不到文件写 `按键映射: 读不到 …`（插件目录里没有 `keymap.ini` 时映射保持关闭，其余功能不受影响）。
-- 诊断文件：`.asi` 同目录的 `advance_control-keymap.txt`，每 0.5 秒追加一次（`block=1` 表示屏蔽打开、`calls=` 是游戏读手柄次数、`applied=` 是真正叠上映射的次数，后面是 `state=`、`table=`、`pad:` 合成结果和每条绑定按键的 `(1)/(0)`；0.12.2 起还有 `xinput:` 的 `state/state_ex/caps` 计数、`caller:` 谁在读手柄、`modules:` 是否加载了 GameInput/dinput8）；超过 1 MB 自动清空。
+- 诊断文件：`.asi` 同目录的 `advance_control-keymap.txt`，每 0.5 秒追加一次（`block=1` 表示屏蔽打开、`calls=` 是游戏读手柄次数、`applied=` 是真正叠上映射的次数，后面是 `state=`、`table=`、`pad:` 合成结果和每条绑定按键的 `(1)/(0)`；0.12.2 起还有 `xinput:` 的 `state/state_ex/caps` 计数、`caller:` 谁在读手柄、`modules:` 是否加载了 GameInput/dinput8；0.12.3 再加 `input:` 游戏侧读键盘/原始输入次数与 `mods:` 输入相关模块清单）；超过 1 MB 自动清空。
 - 注入方式：高级控制（屏蔽）打开时，`XInputGetState` / `XInputGetStateEx` / `XInputGetCapabilities` 直接返回按 keymap 合成的状态——0 号槽报“已连接的标准手柄”，其它槽报未连接，真实手柄与其它启动器的输入都读不到；高级控制关闭时完全透传，不做任何叠加。白名单调用方（`vise-menu.asi` / `vise_core.dll` / 本插件）始终读真实状态。
 
 ### 实现要点
