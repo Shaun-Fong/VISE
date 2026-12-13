@@ -30,6 +30,11 @@ std::atomic<unsigned long long> g_raw_mouse_calls{0};
 std::atomic<unsigned long long> g_raw_mouse_pass{0};
 std::atomic<unsigned long long> g_raw_hid_calls{0};
 std::atomic<unsigned long long> g_raw_buffer_calls{0};
+// DirectInput 鼠标（左右键的第三条可能的来路）与窗口鼠标按键消息的计数。
+std::atomic<unsigned long long> g_dinput_state_calls{0};
+std::atomic<unsigned long long> g_dinput_buttons_zeroed{0};
+std::atomic<unsigned long long> g_msg_peek_calls{0};
+std::atomic<unsigned long long> g_msg_dropped{0};
 
 CallerSlot g_callers[8];
 
@@ -503,7 +508,8 @@ bool install_hooks() {
                     reinterpret_cast<void**>(&g_real_xinput_get_capabilities));
     }
 
-    const bool any_key = keys_async || keys_state || keyboard || raw_data || raw_buffer;
+    const bool any_key = keys_async || keys_state || keyboard || raw_data || raw_buffer ||
+                         install_message_filter();
     const bool any_pad = pad_state || pad_state_ex || pad_keys || pad_old || pad_13;
     if (!any_key && !any_pad) {
         g_rt.hooks_failed = true;
@@ -792,8 +798,57 @@ bool install_gameinput_hook() {
 }
 
 // DirectInput8Create 计数：只用来确认鼠标是不是走 dinput8（dinput8.dll 在游戏里加载了）。
+bool patch_vtable_slot(void** slot, void* replacement, void** original);
 using DirectInput8CreateFn = HRESULT(WINAPI*)(HINSTANCE, DWORD, const IID&, void**, IUnknown*);
 DirectInput8CreateFn g_real_dinput8_create = nullptr;
+
+// 设备的 GetDeviceState：鼠标缓冲里 lX/lY/lZ 占前 12 字节，按键从偏移 12 开始
+// （DIMOUSESTATE 4 个键、DIMOUSESTATE2 8 个键）。只在 16..64 字节的缓冲上动手，
+// 键盘的 256 字节状态表不会被误伤。
+using DInputGetDeviceStateFn = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD, void*);
+DInputGetDeviceStateFn g_real_dinput_get_device_state = nullptr;
+
+HRESULT STDMETHODCALLTYPE detour_dinput_get_device_state(void* self, DWORD size, void* data) {
+    void* caller = _ReturnAddress();
+    const HRESULT result = g_real_dinput_get_device_state != nullptr
+                               ? g_real_dinput_get_device_state(self, size, data)
+                               : E_FAIL;
+    if (SUCCEEDED(result) && data != nullptr && size >= 16 && size <= 64 && blocking() &&
+        !is_allowed_caller(caller)) {
+        auto* bytes = static_cast<std::uint8_t*>(data);
+        DWORD count = size - 12;
+        if (count > 8) {
+            count = 8;
+        }
+        std::memset(bytes + 12, 0, count);
+        g_dinput_buttons_zeroed.fetch_add(1, std::memory_order_relaxed);
+    }
+    g_dinput_state_calls.fetch_add(1, std::memory_order_relaxed);
+    return result;
+}
+
+using DInputCreateDeviceFn = HRESULT(STDMETHODCALLTYPE*)(void*, const GUID&, void**, IUnknown*);
+DInputCreateDeviceFn g_real_dinput_create_device = nullptr;
+std::atomic<bool> g_dinput_interface_patched{false};
+std::atomic<bool> g_dinput_device_patched{false};
+
+HRESULT STDMETHODCALLTYPE detour_dinput_create_device(void* self, const GUID& guid, void** device,
+                                                      IUnknown* outer) {
+    const HRESULT result = g_real_dinput_create_device != nullptr
+                               ? g_real_dinput_create_device(self, guid, device, outer)
+                               : E_FAIL;
+    if (SUCCEEDED(result) && device != nullptr && *device != nullptr &&
+        !g_dinput_device_patched.exchange(true)) {
+        void** vtable = *reinterpret_cast<void***>(*device);
+        if (vtable != nullptr &&
+            patch_vtable_slot(&vtable[9],
+                              reinterpret_cast<void*>(&detour_dinput_get_device_state),
+                              reinterpret_cast<void**>(&g_real_dinput_get_device_state))) {
+            log("输入: 已接管 DirectInput 的 GetDeviceState —— 屏蔽中鼠标按键清零");
+        }
+    }
+    return result;
+}
 
 HRESULT WINAPI detour_dinput8_create(HINSTANCE instance, DWORD version, const IID& iid,
                                      void** out, IUnknown* outer) {
@@ -804,7 +859,18 @@ HRESULT WINAPI detour_dinput8_create(HINSTANCE instance, DWORD version, const II
     if (g_real_dinput8_create == nullptr) {
         return E_FAIL;
     }
-    return g_real_dinput8_create(instance, version, iid, out, outer);
+    const HRESULT result = g_real_dinput8_create(instance, version, iid, out, outer);
+    if (SUCCEEDED(result) && out != nullptr && *out != nullptr &&
+        !g_dinput_interface_patched.exchange(true)) {
+        void** vtable = *reinterpret_cast<void***>(*out);
+        if (vtable != nullptr &&
+            patch_vtable_slot(&vtable[3],
+                              reinterpret_cast<void*>(&detour_dinput_create_device),
+                              reinterpret_cast<void**>(&g_real_dinput_create_device))) {
+            log("输入: 已接管 DirectInput 接口的 CreateDevice");
+        }
+    }
+    return result;
 }
 
 bool install_dinput_probe() {
@@ -828,4 +894,133 @@ bool install_dinput_probe() {
     MH_EnableHook(reinterpret_cast<void*>(create));
     log("输入: 已挂 DirectInput8Create 计数器");
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// 窗口鼠标按键消息（WM_LBUTTONDOWN 一类）
+//
+// 最后一条可疑来路：如果游戏是从窗口消息里拿“鼠标按下了”，前面的原始输入与
+// GetAsyncKeyState 屏蔽都拦不住。这里只丢按下/抬起/双击这几种，鼠标移动、
+// 滚轮、键盘消息全部原样放行；白名单调用方（菜单）不受影响。
+// ---------------------------------------------------------------------------
+
+using PeekMessageFn = BOOL(WINAPI*)(LPMSG, HWND, UINT, UINT, UINT);
+using GetMessageFn = BOOL(WINAPI*)(LPMSG, HWND, UINT, UINT);
+PeekMessageFn g_real_peek_message_w = nullptr;
+PeekMessageFn g_real_peek_message_a = nullptr;
+GetMessageFn g_real_get_message_w = nullptr;
+GetMessageFn g_real_get_message_a = nullptr;
+
+bool blocked_mouse_message(UINT message) {
+    switch (message) {
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+    case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONUP:
+    case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP:
+    case WM_MBUTTONDBLCLK:
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONUP:
+    case WM_XBUTTONDBLCLK:
+        return true;
+    default:
+        return false;
+    }
+}
+
+BOOL WINAPI detour_peek_message_w(LPMSG msg, HWND hwnd, UINT filter_min, UINT filter_max,
+                                  UINT remove) {
+    void* caller = _ReturnAddress();
+    g_msg_peek_calls.fetch_add(1, std::memory_order_relaxed);
+    for (int guard = 0; guard < 64; ++guard) {
+        const BOOL got =
+            g_real_peek_message_w != nullptr ? g_real_peek_message_w(msg, hwnd, filter_min,
+                                                                     filter_max, remove)
+                                             : FALSE;
+        if (!got || msg == nullptr || (remove & PM_REMOVE) == 0 || !blocking() ||
+            is_allowed_caller(caller) || !blocked_mouse_message(msg->message)) {
+            return got;
+        }
+        g_msg_dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+    return FALSE;
+}
+
+BOOL WINAPI detour_peek_message_a(LPMSG msg, HWND hwnd, UINT filter_min, UINT filter_max,
+                                  UINT remove) {
+    void* caller = _ReturnAddress();
+    g_msg_peek_calls.fetch_add(1, std::memory_order_relaxed);
+    for (int guard = 0; guard < 64; ++guard) {
+        const BOOL got =
+            g_real_peek_message_a != nullptr ? g_real_peek_message_a(msg, hwnd, filter_min,
+                                                                     filter_max, remove)
+                                             : FALSE;
+        if (!got || msg == nullptr || (remove & PM_REMOVE) == 0 || !blocking() ||
+            is_allowed_caller(caller) || !blocked_mouse_message(msg->message)) {
+            return got;
+        }
+        g_msg_dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+    return FALSE;
+}
+
+BOOL WINAPI detour_get_message_w(LPMSG msg, HWND hwnd, UINT filter_min, UINT filter_max) {
+    void* caller = _ReturnAddress();
+    g_msg_peek_calls.fetch_add(1, std::memory_order_relaxed);
+    for (int guard = 0; guard < 64; ++guard) {
+        const BOOL got = g_real_get_message_w != nullptr
+                             ? g_real_get_message_w(msg, hwnd, filter_min, filter_max)
+                             : FALSE;
+        if (got == 0 || got == static_cast<BOOL>(-1) || msg == nullptr || !blocking() ||
+            is_allowed_caller(caller) || msg->message == WM_QUIT ||
+            !blocked_mouse_message(msg->message)) {
+            return got;
+        }
+        g_msg_dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+    return FALSE;
+}
+
+BOOL WINAPI detour_get_message_a(LPMSG msg, HWND hwnd, UINT filter_min, UINT filter_max) {
+    void* caller = _ReturnAddress();
+    g_msg_peek_calls.fetch_add(1, std::memory_order_relaxed);
+    for (int guard = 0; guard < 64; ++guard) {
+        const BOOL got = g_real_get_message_a != nullptr
+                             ? g_real_get_message_a(msg, hwnd, filter_min, filter_max)
+                             : FALSE;
+        if (got == 0 || got == static_cast<BOOL>(-1) || msg == nullptr || !blocking() ||
+            is_allowed_caller(caller) || msg->message == WM_QUIT ||
+            !blocked_mouse_message(msg->message)) {
+            return got;
+        }
+        g_msg_dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+    return FALSE;
+}
+
+bool install_message_filter() {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (user32 == nullptr) {
+        return false;
+    }
+    const bool w = hook_export(user32, "PeekMessageW",
+                               reinterpret_cast<void*>(&detour_peek_message_w),
+                               reinterpret_cast<void**>(&g_real_peek_message_w));
+    const bool a = hook_export(user32, "PeekMessageA",
+                               reinterpret_cast<void*>(&detour_peek_message_a),
+                               reinterpret_cast<void**>(&g_real_peek_message_a));
+    const bool gw = hook_export(user32, "GetMessageW",
+                                reinterpret_cast<void*>(&detour_get_message_w),
+                                reinterpret_cast<void**>(&g_real_get_message_w));
+    const bool ga = hook_export(user32, "GetMessageA",
+                                reinterpret_cast<void*>(&detour_get_message_a),
+                                reinterpret_cast<void**>(&g_real_get_message_a));
+    if (w || a || gw || ga) {
+        log("输入: 已挂窗口鼠标按键过滤器");
+        return true;
+    }
+    return false;
 }

@@ -387,9 +387,11 @@ void write_keymap_diag(const char* reason) {
     }
     if (need_header) {
         std::fputs("\xEF\xBB\xBF", file);
-        std::fputs("# advance_control 0.13.6 按键映射诊断（UTF-8，记事本可直接打开）\n"
+        std::fputs("# advance_control 0.13.7 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
                    "# gameinput: read_m=游戏读鼠标次数 mouse=真正读鼠标状态次数 zeroed=被清掉按键的帧数\n"
+                   "#            dinput_state=DirectInput 设备读状态次数 dinput_zero=被清掉按键次数\n"
+                   "#            msg=PeekMessage 调用次数 msg_drop=被丢掉的鼠标按键消息条数\n"
                    "#            若 read_m 不涨说明游戏根本没请求鼠标读数，要另找输入路径\n"
                    "# 最新的一块在最下面；文件超过 1 MB 会自动清空重写\n",
                    file);
@@ -500,10 +502,13 @@ void write_keymap_diag(const char* reason) {
                  ac_keymap::mouse_invert_y() ? 1 : 0);
     // GameInput 鼠标：hooked=1 说明读数已接管；read_m 是游戏请求“鼠标读数”的次数，
     // mouse 是真正调 GetMouseState 的次数，zeroed 是被清掉按键的帧数；raw 是游戏自己
-    // 解析 HID 报文的次数（不为 0 说明它绕过 GetMouseState）。dinput 是 DInput8Create 次数。
+    // 解析 HID 报文的次数（不为 0 说明它绕过 GetMouseState）。dinput 是 DInput8Create 次数，
+    // dinput_state/dinput_zero 是 DirectInput 设备读状态 / 清按键次数；msg/msg_drop 是
+    // PeekMessage 的鼠标按键消息计数 / 被丢弃条数。
     std::fprintf(file,
                  "  gameinput: hooked=%d read_m=%llu read_p=%llu read_k=%llu mouse=%llu "
-                 "zeroed=%llu key=%llu trimmed=%llu raw=%llu dinput=%llu dll=%d block=%d\n",
+                 "zeroed=%llu key=%llu trimmed=%llu raw=%llu dinput=%llu dinput_state=%llu "
+                 "dinput_zero=%llu msg=%llu msg_drop=%llu dll=%d block=%d\n",
                  g_gi_hooked.load(std::memory_order_relaxed) ? 1 : 0,
                  g_gi_read_mouse.load(std::memory_order_relaxed),
                  g_gi_read_gamepad.load(std::memory_order_relaxed),
@@ -514,6 +519,10 @@ void write_keymap_diag(const char* reason) {
                  g_gi_key_trimmed.load(std::memory_order_relaxed),
                  g_gi_raw_calls.load(std::memory_order_relaxed),
                  g_dinput8_calls.load(std::memory_order_relaxed),
+                 g_dinput_state_calls.load(std::memory_order_relaxed),
+                 g_dinput_buttons_zeroed.load(std::memory_order_relaxed),
+                 g_msg_peek_calls.load(std::memory_order_relaxed),
+                 g_msg_dropped.load(std::memory_order_relaxed),
                  GetModuleHandleW(L"GameInput.dll") != nullptr ? 1 : 0,
                  g_rt.block.load(std::memory_order_relaxed) ? 1 : 0);
     const std::string body = ac_keymap::describe();
@@ -761,7 +770,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.13.6", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.13.7", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

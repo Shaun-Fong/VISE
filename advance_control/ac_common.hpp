@@ -267,6 +267,10 @@ extern std::atomic<unsigned long long> g_gi_read_mouse;
 extern std::atomic<unsigned long long> g_gi_read_gamepad;
 extern std::atomic<unsigned long long> g_gi_read_keyboard;
 extern std::atomic<unsigned long long> g_dinput8_calls;
+extern std::atomic<unsigned long long> g_dinput_state_calls;
+extern std::atomic<unsigned long long> g_dinput_buttons_zeroed;
+extern std::atomic<unsigned long long> g_msg_peek_calls;
+extern std::atomic<unsigned long long> g_msg_dropped;
 extern std::atomic<bool> g_gi_hooked;
 extern bool g_minhook_owner;
 
@@ -280,6 +284,7 @@ extern CallerSlot g_callers[8];
 
 bool install_hooks();
 void uninstall_hooks();
+bool install_message_filter();
 void feed_wheel_from_raw(const RAWINPUT* input);
 void feed_native_mouse(int dx, int dy);
 
