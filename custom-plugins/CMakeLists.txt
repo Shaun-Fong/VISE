@@ -70,6 +70,7 @@ add_library(advance_control_asi SHARED
     ../advance_control/ac_camera.cpp
     ../advance_control/ac_state.cpp
     ../advance_control/ac_icon.cpp
+    ../advance_control/ac_gfx.cpp
     ../advance_control/ac_menu.cpp
     ../advance_control/keymap.cpp
     third_party/minhook/src/hook.c
