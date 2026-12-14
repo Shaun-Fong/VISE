@@ -271,6 +271,7 @@ extern std::atomic<unsigned long long> g_dinput_state_calls;
 extern std::atomic<unsigned long long> g_dinput_buttons_zeroed;
 extern std::atomic<unsigned long long> g_msg_peek_calls;
 extern std::atomic<unsigned long long> g_msg_dropped;
+extern std::atomic<bool> g_msg_filter_installed;
 extern std::atomic<bool> g_gi_hooked;
 extern bool g_minhook_owner;
 

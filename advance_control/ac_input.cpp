@@ -35,6 +35,8 @@ std::atomic<unsigned long long> g_dinput_state_calls{0};
 std::atomic<unsigned long long> g_dinput_buttons_zeroed{0};
 std::atomic<unsigned long long> g_msg_peek_calls{0};
 std::atomic<unsigned long long> g_msg_dropped{0};
+// 窗口消息过滤器是否真的装上（0.13.8 之前被 || 短路掉过一次，专门留个计数）。
+std::atomic<bool> g_msg_filter_installed{false};
 
 CallerSlot g_callers[8];
 
@@ -1020,6 +1022,7 @@ bool install_message_filter() {
                                 reinterpret_cast<void*>(&detour_get_message_a),
                                 reinterpret_cast<void**>(&g_real_get_message_a));
     if (w || a || gw || ga) {
+        g_msg_filter_installed.store(true, std::memory_order_relaxed);
         log("输入: 已挂窗口鼠标按键过滤器");
         return true;
     }

@@ -254,29 +254,43 @@ ac_keymap::State keymap_state_for(const vise_ps::PlayerState& st) {
 // 菜单检测：启动器主菜单和游戏内暂停菜单都会把系统光标显示出来，并把光标裁剪
 // 区放开；游戏里正常游玩时光标是隐藏的。判据 = 光标可见 + 前台窗口属于本进程 +
 // 光标落在该窗口矩形内，避免窗口化时把光标移到桌面也算成菜单。
+// 每个条件都记下来，诊断文件里能直接看出是哪一条不满足。
 std::atomic<bool> g_menu_open{false};
 
-bool detect_menu_open() {
+struct MenuProbe {
+    bool got_cursor = false;
+    bool shown = false;
+    bool fg_ours = false;
+    bool inside = true;
+    DWORD fg_pid = 0;
+    POINT pos{};
+    RECT rect{};
+    bool open = false;
+};
+
+MenuProbe probe_menu() {
+    MenuProbe probe;
     CURSORINFO cursor{};
     cursor.cbSize = sizeof(cursor);
-    if (!GetCursorInfo(&cursor) || (cursor.flags & CURSOR_SHOWING) == 0) {
-        return false;
+    probe.got_cursor = GetCursorInfo(&cursor) != 0;
+    if (probe.got_cursor) {
+        probe.shown = (cursor.flags & CURSOR_SHOWING) != 0;
+        probe.pos = cursor.ptScreenPos;
     }
     const HWND foreground = GetForegroundWindow();
-    if (foreground == nullptr) {
-        return false;
+    if (foreground != nullptr) {
+        GetWindowThreadProcessId(foreground, &probe.fg_pid);
+        probe.fg_ours = probe.fg_pid == GetCurrentProcessId();
+        if (GetWindowRect(foreground, &probe.rect) != 0 && probe.got_cursor) {
+            probe.inside = PtInRect(&probe.rect, probe.pos) != 0;
+        }
     }
-    DWORD pid = 0;
-    GetWindowThreadProcessId(foreground, &pid);
-    if (pid != GetCurrentProcessId()) {
-        return false;
-    }
-    RECT rect{};
-    if (GetWindowRect(foreground, &rect) != 0 &&
-        !PtInRect(&rect, cursor.ptScreenPos)) {
-        return false;
-    }
-    return true;
+    probe.open = probe.shown && probe.fg_ours && probe.inside;
+    return probe;
+}
+
+bool detect_menu_open() {
+    return probe_menu().open;
 }
 
 void poll_keymap_state() {
@@ -341,6 +355,31 @@ std::string input_module_list() {
 std::atomic<unsigned long long> g_diag_last_hash{0};
 std::atomic<double> g_diag_last_write{0.0};
 
+// 前台窗口属于别的进程时，把那个进程的 exe 名字查出来（判断菜单是不是在另一个进程里）。
+std::string process_image_name(DWORD pid) {
+    if (pid == 0) {
+        return {};
+    }
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (process == nullptr) {
+        return {};
+    }
+    wchar_t path[MAX_PATH]{};
+    DWORD size = MAX_PATH;
+    std::string name;
+    if (QueryFullProcessImageNameW(process, 0, path, &size) != 0) {
+        const wchar_t* base = path;
+        for (const wchar_t* cursor = path; *cursor != L'\0'; ++cursor) {
+            if (*cursor == L'\\' || *cursor == L'/') {
+                base = cursor + 1;
+            }
+        }
+        name = utf8_from_wide(base);
+    }
+    CloseHandle(process);
+    return name;
+}
+
 void write_keymap_diag(const char* reason) {
     const std::wstring path = plugin_path(L"advance_control-keymap.txt");
     if (path.empty()) {
@@ -350,6 +389,7 @@ void write_keymap_diag(const char* reason) {
     // 压成一个哈希，和上次写过的一样就直接返回。事件型写入（block/load/state）
     // 不受限，保证关键节点一定留一条。
     const bool event = std::strcmp(reason, "tick") != 0;
+    const MenuProbe menu_probe = probe_menu();
     {
         unsigned long long hash = 1469598103934665603ull;
         auto mix = [&hash](unsigned long long value) {
@@ -358,6 +398,10 @@ void write_keymap_diag(const char* reason) {
         };
         mix(blocking() ? 1ull : 0ull);
         mix(ac_keymap::loaded() ? 1ull : 0ull);
+        mix(menu_probe.open ? 1ull : 0ull);
+        mix(menu_probe.shown ? 1ull : 0ull);
+        mix(menu_probe.fg_ours ? 1ull : 0ull);
+        mix(menu_probe.fg_pid);
         for (const char c : ac_keymap::describe()) {
             mix(static_cast<unsigned char>(c));
         }
@@ -420,8 +464,11 @@ void write_keymap_diag(const char* reason) {
     }
     if (need_header) {
         std::fputs("\xEF\xBB\xBF", file);
-        std::fputs("# advance_control 0.14.0 按键映射诊断（UTF-8，记事本可直接打开）\n"
+        std::fputs("# advance_control 0.14.1 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
+                   "# menu: 菜单检测的每个条件（open=1 才切 [menu]）show=系统光标可见 front=前台窗口属于本进程 inside=光标在窗口内\n"
+                   "#       fg_exe=前台窗口所在进程的 exe（不是本进程名，说明菜单在另一个进程里）\n"
+                   "# hooks: ok=输入钩子装上 failed=装失败 msgs=窗口消息过滤器装上\n"
                    "# gameinput: read_m=游戏读鼠标次数 mouse=真正读鼠标状态次数 zeroed=被清掉按键的帧数\n"
                    "#            dinput_state=DirectInput 设备读状态次数 dinput_zero=被清掉按键次数\n"
                    "#            msg=PeekMessage 调用次数 msg_drop=被丢掉的鼠标按键消息条数\n"
@@ -521,6 +568,20 @@ void write_keymap_diag(const char* reason) {
                  g_raw_hid_calls.load(std::memory_order_relaxed),
                  g_raw_buffer_calls.load(std::memory_order_relaxed));
     std::fprintf(file, "  mods: %s\n", input_module_list().c_str());
+    // 菜单检测的每个条件分开写：open=1 才会切到 [menu] 表。show 是系统光标是否显示，
+    // fg_ours 是前台窗口是否属于本进程，inside 是光标是否在窗口矩形内，fg_exe 是
+    // 前台窗口所属进程的 exe（不是本进程名就说明菜单根本不在这个进程里）。
+    std::fprintf(file,
+                 "  menu: open=%d show=%d fg_ours=%d inside=%d pos=%ld,%ld fg_pid=%lu fg_exe=%s "
+                 "wnd=(%ld,%ld)-(%ld,%ld)\n",
+                 menu_probe.open ? 1 : 0, menu_probe.shown ? 1 : 0, menu_probe.fg_ours ? 1 : 0,
+                 menu_probe.inside ? 1 : 0, menu_probe.pos.x, menu_probe.pos.y,
+                 static_cast<unsigned long>(menu_probe.fg_pid),
+                 process_image_name(menu_probe.fg_pid).c_str(), menu_probe.rect.left,
+                 menu_probe.rect.top, menu_probe.rect.right, menu_probe.rect.bottom);
+    std::fprintf(file, "  hooks: ok=%d failed=%d msgs=%d\n",
+                 g_rt.hooks_ok ? 1 : 0, g_rt.hooks_failed ? 1 : 0,
+                 g_msg_filter_installed.load(std::memory_order_relaxed) ? 1 : 0);
     // 原生 1:1 瞄准：hook=1 才说明 look_pull 挂上了；applied 是真正注入鼠标位移的帧数。
     std::fprintf(file,
                  "  native: hook=%d src=%d mh=%d calls=%llu applied=%llu sens_x=%.5f sens_y=%.5f "
@@ -803,7 +864,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.14.0", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.14.1", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

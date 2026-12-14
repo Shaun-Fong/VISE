@@ -310,3 +310,4 @@ build-zhc\tmp\keymap_test.exe
 | 0.13.7 | 鼠标左右键的最后两条来路：接管 `IDirectInput8::CreateDevice` 与设备 `GetDeviceState`（屏蔽中把偏移 12 起的按键字节清零），并过滤窗口消息里的 `WM_*BUTTON*`（只丢按键、移动和滚轮照过）；诊断加 `dinput_state`/`dinput_zero`/`msg`/`msg_drop` |
 | 0.13.8 | 修 0.13.7 的短路 bug：`any_key = … \|\| install_message_filter()` 让消息过滤器在键鼠钩子成功时根本不会被安装（诊断里 `msg=0` 就是这个原因）；改成先安装再汇总，窗口鼠标按键这轮才真正生效 |
 | 0.14.0 | 新增第 9 个状态 `[menu]`（主菜单 / 暂停菜单，光标可见时优先级最高）；菜单检测 = 光标可见 + 前台窗口是本进程 + 光标在窗口内；启动器把鼠标左键当 A 的行为在屏蔽中挡掉后，可用 `A = Enter` 让键盘确认菜单；状态调试后缀显示 `菜单=` |
+| 0.14.1 | 菜单检测诊断：诊断文件新增 `menu:` 行，把 `open/show/fg_ours/inside/pos/fg_pid/fg_exe/wnd` 逐项写出来（`fg_exe` 不是本进程就说明菜单在别的进程里）；新增 `hooks:` 行（`ok/failed/msgs`），确认输入钩子和窗口消息过滤器到底装没装上 |
