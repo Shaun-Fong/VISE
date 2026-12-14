@@ -294,6 +294,12 @@ bool detect_menu_open() {
 }
 
 void poll_keymap_state() {
+    // 菜单自己说它开着，这个信号最可靠，优先级最高。
+    if (g_rt.menu_visible.load(std::memory_order_relaxed)) {
+        g_menu_open.store(true, std::memory_order_relaxed);
+        ac_keymap::set_state(ac_keymap::State::Menu);
+        return;
+    }
     g_menu_open.store(detect_menu_open(), std::memory_order_relaxed);
     if (g_menu_open.load(std::memory_order_relaxed)) {
         ac_keymap::set_state(ac_keymap::State::Menu);
@@ -467,11 +473,12 @@ void write_keymap_diag(const char* reason) {
     }
     if (need_header) {
         std::fputs("\xEF\xBB\xBF", file);
-        std::fputs("# advance_control 0.14.2 按键映射诊断（UTF-8，记事本可直接打开）\n"
+        std::fputs("# advance_control 0.14.3 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
                    "# menu: 菜单检测的每个条件（open=1 才切 [menu]）show=系统光标可见 fg_ours=前台窗口属于本进程 inside=光标在窗口内\n"
                    "#       fg_exe=前台窗口所在进程的 exe（不是本进程名，说明菜单在另一个进程里）\n"
                    "# hooks: ok=输入钩子装上 failed=装失败 msgs=窗口消息过滤器装上 menu_mod=认出菜单模块\n"
+                   "#        menu_vis=菜单自己说它开着（开着时所有输入都放行，HUD 与菜单都能正常操作）\n"
                    "# input: kb=键盘 API 调用总次数 kb_block=其中被挡掉的次数（都 0 = 游戏根本没读键盘）\n"
                    "#        raw_seen=GetRawInputData 调用次数 raw_mouse=被挡的鼠标原始输入 raw_pass=位移放行次数\n"
                    "# gameinput: read_m=游戏读鼠标次数 mouse=真正读鼠标状态次数 zeroed=被清掉按键的帧数\n"
@@ -604,10 +611,11 @@ void write_keymap_diag(const char* reason) {
                  menu_probe.rect.top, menu_probe.rect.right, menu_probe.rect.bottom);
     // menu_mod=1 表示认出了菜单模块（菜单自己的 GetAsyncKeyState 才不会被挡）；
     // 另外 F4 / Insert 属于菜单热键，任何情况下都放行。
-    std::fprintf(file, "  hooks: ok=%d failed=%d msgs=%d menu_mod=%d\n",
+    std::fprintf(file, "  hooks: ok=%d failed=%d msgs=%d menu_mod=%d menu_vis=%d\n",
                  g_rt.hooks_ok ? 1 : 0, g_rt.hooks_failed ? 1 : 0,
                  g_msg_filter_installed.load(std::memory_order_relaxed) ? 1 : 0,
-                 g_rt.menu_module.load(std::memory_order_relaxed) != nullptr ? 1 : 0);
+                 g_rt.menu_module.load(std::memory_order_relaxed) != nullptr ? 1 : 0,
+                 g_rt.menu_visible.load(std::memory_order_relaxed) ? 1 : 0);
     // 原生 1:1 瞄准：hook=1 才说明 look_pull 挂上了；applied 是真正注入鼠标位移的帧数。
     std::fprintf(file,
                  "  native: hook=%d src=%d mh=%d calls=%llu applied=%llu sens_x=%.5f sens_y=%.5f "
@@ -687,6 +695,10 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
 
     // 每帧采样键盘，手柄 detour 直接读这份结果；状态表 150ms 更新一次。
     ac_keymap::update();
+    if (g_rt.clock >= g_rt.next_menu_vis) {
+        g_rt.next_menu_vis = g_rt.clock + 0.15;
+        refresh_menu_visibility();
+    }
     if (g_rt.clock >= g_rt.next_keymap_state_poll) {
         g_rt.next_keymap_state_poll = g_rt.clock + 0.15;
         poll_keymap_state();
@@ -890,7 +902,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.14.2", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.14.3", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

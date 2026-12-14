@@ -138,6 +138,9 @@ struct Runtime {
     bool hooks_failed = false;
 
     bool menu_ready = false;
+    // VISE 菜单当前是否显示（来自 vise-menu 的 is_menu_open）。菜单显示时输入全部放行，
+    // 否则玩家连菜单都操作不了。
+    std::atomic<bool> menu_visible{false};
     const ExtAbi* ext = nullptr;
     ext_handle submenu = 0;
     ext_handle toggle_item = 0;
@@ -161,6 +164,7 @@ struct Runtime {
 
     double clock = 0.0;
     double next_menu_check = 0.0;
+    double next_menu_vis = 0.0;
     double next_status = 0.0;
     double next_hotkey = 0.0;
     double next_context = 0.0;
@@ -434,6 +438,7 @@ void on_toggle(void* user, std::int32_t enabled);
 void on_camera_toggle(void* user, std::int32_t enabled);
 void refresh_state_row();
 void refresh_module_cache();
+void refresh_menu_visibility();
 void load_keymap_file();
 void write_keymap_diag(const char* reason);
 HMODULE menu_module_handle();

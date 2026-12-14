@@ -60,6 +60,15 @@ void refresh_module_cache() {
     g_rt.core_module.store(GetModuleHandleW(L"vise_core.dll"), std::memory_order_relaxed);
 }
 
+// 菜单开着的时候输入必须全部放行：菜单本身可能就在宿主进程里，按模块白名单根本
+// 认不出来（实测 menu_mod=0），所以直接问菜单要不要输入。
+void refresh_menu_visibility() {
+    const ExtAbi* ext = g_rt.ext;
+    const bool open = ext != nullptr && ext->is_menu_open != nullptr &&
+                      ext->is_menu_open() != 0;
+    g_rt.menu_visible.store(open, std::memory_order_relaxed);
+}
+
 const ExtAbi* query_menu_abi(HMODULE* module_out) {
     HMODULE module = menu_module_handle();
     if (module == nullptr) {

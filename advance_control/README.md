@@ -156,7 +156,7 @@
 - 每帧在 tick 线程跑 `ac_keymap::update()`：按当前状态表把按键状态打包成按钮位 / 扳机 / 摇杆（`std::atomic`），XInput detour 直接用这一帧**替换**返回给游戏的手柄状态；屏蔽打开时 0 号槽报“已连接的标准手柄”（`XInputGetCapabilities` 也一起伪造），其它槽报未连接，真实手柄读不到。白名单调用方（菜单 / 启动器 / 本插件）始终读真实状态。
 - 摇杆 Y 方向以**本作实测**为准：**正值 = 上（前进 / 抬头）**、负值 = 下（后退 / 低头）。0.12.2 曾按部分 XInput 文档改成“负=上”，结果 W 变成往回走；0.12.4 改回正值向上。左右方向不变（X 正 = 右）。
 - 状态每 0.15 秒从 `player_state.hpp` 采一次：`menu（光标可见） > parachute(伞 1..2) > swimming > bicycle > vehicle_air > vehicle_land > aiming > melee > on_foot`；坐载具时瞄准 / 近战不单独算状态。
-- **菜单状态**（0.14.0）：主菜单 / 暂停菜单和游戏内是两张不同的表。检测判据是“系统光标可见 + 前台窗口属于本进程 + 光标落在该窗口矩形内”（`CURSORINFO` + `GetForegroundWindow` + `GetWindowRect`/`PtInRect`），命中就切到 `[menu]`、优先级最高。这样启动器把鼠标左键当成手柄 A 的行为在【高级控制】打开时被挡掉，用户可以在 `[menu]` 里把 A 绑到回车（`A = Enter`）用键盘确认菜单。`[menu]` 没有回退：不写这一段，菜单里所有键都不映射。状态调试后缀会显示 `菜单=1`。
+- **菜单状态**（0.14.0）：主菜单 / 暂停菜单和游戏内是两张不同的表。检测判据是“系统光标可见 + 前台窗口属于本进程 + 光标落在该窗口矩形内”（`CURSORINFO` + `GetForegroundWindow` + `GetWindowRect`/`PtInRect`），命中就切到 `[menu]`、优先级最高。这样启动器把鼠标左键当成手柄 A 的行为在【高级控制】打开时被挡掉，用户可以在 `[menu]` 里把 A 绑到回车（`A = Enter`）用键盘确认菜单。`[menu]` 没有回退：不写这一段，菜单里所有键都不映射。状态调试后缀会显示 `菜单=1`0.14.3 起菜单是否打开直接问菜单 ABI（`is_menu_open`，诊断 `menu_vis=`），菜单开着时屏蔽全部放行，所以 `menu_mod=0`（认不出菜单模块）也不影响使用。
 - 文件名：优先 `keymap.ini`，其次模板里写的 `advance_control-keymap.ini`，都没有时退回 `keymap.template.ini`；三者都放 `.asi` 同目录。启动时一个都没找到的话，tick 每秒重试一次（不会刷日志），后放进去的文件不用重启游戏就能生效。
 - 格式是 `[sticks]` + 九个状态段 + `按钮 = 键1, 键2`；解析器容忍 BOM、注释（`;` / `#` / `//`）、大小写、段名下划线；未知按钮 / 键名会让整份文件**加载失败并保留上一份**（避免手滑清空绑定），未知段只告警。
 - 缺省回退（和模板注释一致）：`[aiming]`、`[melee]` 缺省用 `[on_foot]`；`[bicycle]`、`[vehicle_water]` 缺省用 `[vehicle_land]`；`[swimming]`、`[parachute]` 缺省用 `[on_foot]`；`[menu]` 不回退（不写就没有菜单映射）。
@@ -312,3 +312,4 @@ build-zhc\tmp\keymap_test.exe
 | 0.14.0 | 新增第 9 个状态 `[menu]`（主菜单 / 暂停菜单，光标可见时优先级最高）；菜单检测 = 光标可见 + 前台窗口是本进程 + 光标在窗口内；启动器把鼠标左键当 A 的行为在屏蔽中挡掉后，可用 `A = Enter` 让键盘确认菜单；状态调试后缀显示 `菜单=` |
 | 0.14.1 | 菜单检测诊断：诊断文件新增 `menu:` 行，把 `open/show/fg_ours/inside/pos/fg_pid/fg_exe/wnd` 逐项写出来（`fg_exe` 不是本进程就说明菜单在别的进程里）；新增 `hooks:` 行（`ok/failed/msgs`），确认输入钩子和窗口消息过滤器到底装没装上 |
 | 0.14.2 | 修“开屏蔽后 F4 打不开菜单”：①菜单模块不再写死 `vise-menu.asi`，按 `.asi`/`.dll`/文件名含 `vise-menu`/导出 `vise_menu_get_ext_v1` 依次识别；②`F4`、`Insert` 永远放行（屏蔽只针对游戏，不能把玩家锁在菜单外），`GetKeyboardState` 整块清零时也保留这两键；③诊断加 `kb=`（键盘 API 调用总数）/`kb_block=`（被挡次数）/`raw_seen=`（原始输入调用总数）/`kb_caller:`（被挡调用点按模块归类）/`hooks: menu_mod=` |
+| 0.14.3 | 菜单开着时输入全部放行：每 0.15 s 调一次菜单 ABI 的 `is_menu_open`，写进 `menu_vis=`；屏蔽判断从 `blocking()` 改为 `block_input() = 【高级控制】开着 && 菜单没开`，键盘 / 原始输入 / XInput / GameInput / DInput / 窗口消息全走这一条；效果：开着屏蔽也能在菜单里用键鼠，关掉菜单立刻恢复屏蔽；`[menu]` 状态也优先用这个信号（比光标启发式可靠），`menu_mod=0` 不影响 |
