@@ -138,6 +138,10 @@ struct Runtime {
     bool hooks_failed = false;
 
     bool menu_ready = false;
+    // 世界是否已经起来（ECS 玩家状态至少读到过一次）。
+    // 启动器主菜单还没进入游戏时它是 false，这时不能屏蔽，
+    // 否则连“进入游戏”都点不了。一旦为 true 就不会再跳回 false。
+    std::atomic<bool> world_ready{false};
     // VISE 菜单当前是否显示（来自 vise-menu 的 is_menu_open）。菜单显示时输入全部放行，
     // 否则玩家连菜单都操作不了。
     std::atomic<bool> menu_visible{false};

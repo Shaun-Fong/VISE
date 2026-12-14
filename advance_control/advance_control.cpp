@@ -347,6 +347,9 @@ bool detect_menu_open(bool state_ok) {
 void poll_keymap_state() {
     vise_ps::PlayerState st;
     const bool state_ok = g_rt.state_reader.poll(st);
+    if (state_ok) {
+        g_rt.world_ready.store(true, std::memory_order_relaxed);
+    }
     g_menu_open.store(detect_menu_open(state_ok), std::memory_order_relaxed);
     if (g_menu_open.load(std::memory_order_relaxed)) {
         ac_keymap::set_state(ac_keymap::State::Menu);
@@ -516,7 +519,7 @@ void write_keymap_diag(const char* reason) {
     }
     if (need_header) {
         std::fputs("\xEF\xBB\xBF", file);
-        std::fputs("# advance_control 0.14.5 按键映射诊断（UTF-8，记事本可直接打开）\n"
+        std::fputs("# advance_control 0.14.6 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
                    "# gmenu: 游戏菜单检测（open=1 才切 [menu]）show=系统光标可见 inside=光标在游戏窗口内\n"
                    "#        fg_ours=前台窗口属于本进程 state_ok=ECS 玩家状态读到了\n"
@@ -657,11 +660,12 @@ void write_keymap_diag(const char* reason) {
                  (gmenu & 64u) != 0 ? 1 : 0);
     // menu_mod=1 表示认出了菜单模块（菜单自己的 GetAsyncKeyState 才不会被挡）；
     // 另外 F4 / Insert 属于菜单热键，任何情况下都放行。
-    std::fprintf(file, "  hooks: ok=%d failed=%d msgs=%d menu_mod=%d menu_vis=%d\n",
+    std::fprintf(file, "  hooks: ok=%d failed=%d msgs=%d menu_mod=%d menu_vis=%d world=%d\n",
                  g_rt.hooks_ok ? 1 : 0, g_rt.hooks_failed ? 1 : 0,
                  g_msg_filter_installed.load(std::memory_order_relaxed) ? 1 : 0,
                  g_rt.menu_module.load(std::memory_order_relaxed) != nullptr ? 1 : 0,
-                 g_rt.menu_visible.load(std::memory_order_relaxed) ? 1 : 0);
+                 g_rt.menu_visible.load(std::memory_order_relaxed) ? 1 : 0,
+                 g_rt.world_ready.load(std::memory_order_relaxed) ? 1 : 0);
     // 原生 1:1 瞄准：hook=1 才说明 look_pull 挂上了；applied 是真正注入鼠标位移的帧数。
     std::fprintf(file,
                  "  native: hook=%d src=%d mh=%d calls=%llu applied=%llu sens_x=%.5f sens_y=%.5f "
@@ -948,7 +952,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.14.5", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.14.6", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

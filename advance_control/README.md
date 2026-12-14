@@ -315,3 +315,4 @@ build-zhc\tmp\keymap_test.exe
 | 0.14.3 | 菜单开着时输入全部放行：每 0.15 s 调一次菜单 ABI 的 `is_menu_open`，写进 `menu_vis=`；屏蔽判断从 `blocking()` 改为 `block_input() = 【高级控制】开着 && 菜单没开`，键盘 / 原始输入 / XInput / GameInput / DInput / 窗口消息全走这一条；效果：开着屏蔽也能在菜单里用键鼠，关掉菜单立刻恢复屏蔽；`[menu]` 状态也优先用这个信号（比光标启发式可靠），`menu_mod=0` 不影响 |
 | 0.14.4 | `[menu]` 只针对**游戏自己的菜单**（启动器主菜单 / 游戏内暂停菜单），F4 的 VISE 菜单不算（它开着时不切 `[menu]`）；屏蔽判断回到 0.14.2 的 `blocking()`（F4 / Insert 仍永久豁免），F4 菜单保持原来的控制；前台窗口不是本进程时退回到本进程的可见窗口再判光标是否在里面；诊断 `menu:` 改为 `gmenu:`（`open/show/inside/fg_ours/state_ok`） |
 | 0.14.5 | 游戏菜单判据换了：启动器主菜单用自绘光标、系统光标是隐藏的，所以现在靠“ECS 玩家状态读不到（世界还没起来）”或“相机更新停了 >700 ms（暂停/菜单）”判定，光标可见仅作为加分项；对应地相机 detour 里记 `g_camera_last_ms`，诊断 `gmenu:` 多出 `cam_stall/cam_idle/cursor_menu`；F4 菜单仍然不算游戏菜单；`[menu]` 表已包含 Xbox 完整 16 个按键 |
+| 0.14.6 | 启动器主菜单不再被屏蔽：屏蔽判断改成 `block_input() = 【高级控制】开着 && 世界已经起来`，`world_ready` 在 ECS 玩家状态第一次读到时锁定为 true；之前一进游戏就屏蔽，启动器菜单靠 `GetAsyncKeyState` 读键又没人读手柄，导致连“进入游戏”都点不了；诊断 `hooks:` 行加 `world=` |
