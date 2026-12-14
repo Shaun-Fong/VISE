@@ -40,6 +40,8 @@ constexpr std::uint16_t kButtonBits[kButtonCount] = {
 
 struct Binding {
     std::vector<int> keys;
+    // “X = none”：这个状态里显式不映射，不再往回退表找。
+    bool disabled = false;
 
     bool empty() const { return keys.empty(); }
 };
@@ -521,7 +523,14 @@ bool parse_text(const std::string& text, Layout& layout, size_t& count, std::str
             binding = &layout.tables[section].bindings[index];
         }
         if (right.empty()) {
-            continue;  // 留空 = 不映射
+            continue;  // 留空 = 沿用回退表里的映射（见 resolve_binding）
+        }
+        {
+            const std::string flag = compact(upper(right));
+            if (flag == "NONE" || flag == "DISABLED" || flag == "DISABLE") {
+                binding->disabled = true;  // 显式不映射，不再往回退表找
+                continue;
+            }
         }
         size_t at = 0;
         while (at <= right.size()) {
@@ -809,27 +818,35 @@ std::string key_label(int key) {
     return buffer;
 }
 
-// 扳机键跨状态继承：按住扳机（比如右键=LT 瞄准）会让游戏切进 [aiming]，
-// 如果那一张表没写 LT，按下就变成了松开，游戏退出瞄准又切回 [on_foot]，
-// 于是扳机一下一下地跳。这里让 LT/RT 在“当前表没绑”时沿回退链找上一张表。
-const Binding* trigger_binding(int table_index, int button) {
+// 每个按钮单独解析“当前状态该用哪张表”：本表写了就用本表；“= none”是显式禁用
+// （不再往上找）；留空就沿回退链找上一张写了这个按钮的表。
+// 以前是“整张表替换”：用户只要写了 [melee] 段，没写到的按钮就整片失效——
+// 按 R 打出近战（X=近战）以后，蹲下、手电、地图全跟着失灵，看起来就是按键时好时坏。
+struct ResolvedBinding {
+    const Binding* binding = nullptr;
+    int source = -1;  // 真正提供这条映射的状态表；-1 表示没有
+};
+
+ResolvedBinding resolve_binding(int table_index, int button) {
     if (table_index < 0 || table_index >= kStateCount || button < 0 || button >= kButtonCount) {
-        return nullptr;
-    }
-    if (!g_layout.tables[table_index].bindings[button].empty()) {
-        return &g_layout.tables[table_index].bindings[button];
+        return {};
     }
     int walk = table_index;
-    for (int guard = 0; guard < kStateCount && kFallback[walk] != walk; ++guard) {
-        walk = kFallback[walk];
-        if (!g_layout.present[walk]) {
-            continue;
+    for (int guard = 0; guard < kStateCount; ++guard) {
+        const Binding& candidate = g_layout.tables[walk].bindings[button];
+        if (candidate.disabled) {
+            return {};
         }
-        if (!g_layout.tables[walk].bindings[button].empty()) {
-            return &g_layout.tables[walk].bindings[button];
+        if (!candidate.empty()) {
+            return {&candidate, walk};
         }
+        const int next = kFallback[walk];
+        if (next == walk) {
+            break;
+        }
+        walk = next;
     }
-    return nullptr;
+    return {};
 }
 
 std::string describe() {
@@ -943,12 +960,8 @@ std::string describe() {
 
     out += "\n  bind:";
     for (int i = 0; i < kButtonCount; ++i) {
-        const Binding* binding = &g_layout.tables[table_index].bindings[i];
-        bool inherited = false;
-        if (binding->empty() && (i == kLeftTrigger || i == kRightTrigger)) {
-            binding = trigger_binding(table_index, i);
-            inherited = binding != nullptr;
-        }
+        const ResolvedBinding resolved = resolve_binding(current, i);
+        const Binding* binding = resolved.binding;
         if (binding == nullptr || binding->empty()) {
             continue;
         }
@@ -962,7 +975,7 @@ std::string describe() {
             out += key_label(vk);
             out += down(vk) ? "(1)" : "(0)";
         }
-        if (inherited) {
+        if (resolved.source != current) {
             out += " (继承)";
         }
     }
@@ -1020,18 +1033,11 @@ void update() {
                 }
                 return slot != 0;
             };
-            int table_index = current;
-            while (!g_layout.present[table_index] && kFallback[table_index] != table_index) {
-                table_index = kFallback[table_index];
-            }
-            const Table& table = g_layout.tables[table_index];
             bool lt_held = false;
             bool rt_held = false;
             for (int button = 0; button < kButtonCount; ++button) {
-                const Binding* binding = &table.bindings[button];
-                if (binding->empty() && (button == kLeftTrigger || button == kRightTrigger)) {
-                    binding = trigger_binding(table_index, button);
-                }
+                const ResolvedBinding resolved = resolve_binding(current, button);
+                const Binding* binding = resolved.binding;
                 if (binding == nullptr || binding->empty()) {
                     continue;
                 }
