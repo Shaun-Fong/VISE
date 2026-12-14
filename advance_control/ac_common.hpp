@@ -306,6 +306,9 @@ extern AutoCentreFn g_real_auto_centre;
 extern void* g_cam_target;
 extern bool g_cam_hooked;
 extern std::atomic<std::uintptr_t> g_game_base;
+// 每帧相机更新（auto_centre）的最后调用时间：游戏进菜单/暂停后这个函数就停了，
+// 用它判断“游戏是否还在跑”，比系统光标可靠（启动器菜单用的是自绘光标）。
+extern std::atomic<unsigned long long> g_camera_last_ms;
 
 // profiles/natives.1.0.2.1.json
 inline constexpr std::uint64_t kHashPlayerPedId = 0x6471F11FF69D8A77ull;

@@ -36,6 +36,7 @@ constexpr std::uintptr_t kCamSpringScale = 0x18;
 AutoCentreFn g_real_auto_centre = nullptr;
 void* g_cam_target = nullptr;
 bool g_cam_hooked = false;
+std::atomic<unsigned long long> g_camera_last_ms{0};
 std::atomic<std::uintptr_t> g_game_base{0};
 
 float read_cam_float(const std::uint8_t* base, std::uintptr_t pointer_off, bool* ok) {
@@ -59,6 +60,7 @@ void reset_spring(std::uint8_t* spring, float value) {
 }
 
 void VISE_CALL detour_auto_centre(void* ac, std::uint8_t flag) {
+    g_camera_last_ms.store(GetTickCount64(), std::memory_order_relaxed);
     if (g_real_auto_centre == nullptr) {
         return;
     }
