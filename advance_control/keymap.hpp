@@ -24,6 +24,7 @@ enum class State : int {
     Bicycle,
     Swimming,
     Parachute,
+    Menu,  // 启动器主菜单 / 游戏内暂停菜单（光标可见时）
     Count
 };
 

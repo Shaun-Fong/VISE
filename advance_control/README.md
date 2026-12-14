@@ -155,10 +155,11 @@
 - **可以不重启就开关**（0.12.5 起默认 `virtual_pad=1`）：映射表加载后，0 号槽从游戏启动第一帧起就报“已连接的标准手柄”，所以游戏初始化输入时一定绑得上；之后菜单里开关高级控制立刻生效（开会喂映射表、关会喂中立）。把 ini 里 `virtual_pad=0` 可退回旧行为：只有高级控制打开时才伪造已连接，此时**必须启动前就打开高级控制**，否则游戏不会重新识别手柄。
 - 每帧在 tick 线程跑 `ac_keymap::update()`：按当前状态表把按键状态打包成按钮位 / 扳机 / 摇杆（`std::atomic`），XInput detour 直接用这一帧**替换**返回给游戏的手柄状态；屏蔽打开时 0 号槽报“已连接的标准手柄”（`XInputGetCapabilities` 也一起伪造），其它槽报未连接，真实手柄读不到。白名单调用方（菜单 / 启动器 / 本插件）始终读真实状态。
 - 摇杆 Y 方向以**本作实测**为准：**正值 = 上（前进 / 抬头）**、负值 = 下（后退 / 低头）。0.12.2 曾按部分 XInput 文档改成“负=上”，结果 W 变成往回走；0.12.4 改回正值向上。左右方向不变（X 正 = 右）。
-- 状态每 0.15 秒从 `player_state.hpp` 采一次：`parachute(伞 1..2) > swimming > bicycle > vehicle_air > vehicle_land > aiming > melee > on_foot`；坐载具时瞄准 / 近战不单独算状态。
+- 状态每 0.15 秒从 `player_state.hpp` 采一次：`menu（光标可见） > parachute(伞 1..2) > swimming > bicycle > vehicle_air > vehicle_land > aiming > melee > on_foot`；坐载具时瞄准 / 近战不单独算状态。
+- **菜单状态**（0.14.0）：主菜单 / 暂停菜单和游戏内是两张不同的表。检测判据是“系统光标可见 + 前台窗口属于本进程 + 光标落在该窗口矩形内”（`CURSORINFO` + `GetForegroundWindow` + `GetWindowRect`/`PtInRect`），命中就切到 `[menu]`、优先级最高。这样启动器把鼠标左键当成手柄 A 的行为在【高级控制】打开时被挡掉，用户可以在 `[menu]` 里把 A 绑到回车（`A = Enter`）用键盘确认菜单。`[menu]` 没有回退：不写这一段，菜单里所有键都不映射。状态调试后缀会显示 `菜单=1`。
 - 文件名：优先 `keymap.ini`，其次模板里写的 `advance_control-keymap.ini`，都没有时退回 `keymap.template.ini`；三者都放 `.asi` 同目录。启动时一个都没找到的话，tick 每秒重试一次（不会刷日志），后放进去的文件不用重启游戏就能生效。
-- 格式是 `[sticks]` + 八个状态段 + `按钮 = 键1, 键2`；解析器容忍 BOM、注释（`;` / `#` / `//`）、大小写、段名下划线；未知按钮 / 键名会让整份文件**加载失败并保留上一份**（避免手滑清空绑定），未知段只告警。
-- 缺省回退（和模板注释一致）：`[aiming]`、`[melee]` 缺省用 `[on_foot]`；`[bicycle]`、`[vehicle_water]` 缺省用 `[vehicle_land]`；`[swimming]`、`[parachute]` 缺省用 `[on_foot]`。
+- 格式是 `[sticks]` + 九个状态段 + `按钮 = 键1, 键2`；解析器容忍 BOM、注释（`;` / `#` / `//`）、大小写、段名下划线；未知按钮 / 键名会让整份文件**加载失败并保留上一份**（避免手滑清空绑定），未知段只告警。
+- 缺省回退（和模板注释一致）：`[aiming]`、`[melee]` 缺省用 `[on_foot]`；`[bicycle]`、`[vehicle_water]` 缺省用 `[vehicle_land]`；`[swimming]`、`[parachute]` 缺省用 `[on_foot]`；`[menu]` 不回退（不写就没有菜单映射）。
 - `[mouse]`（0.12.6）：`RightStick=1` 打开“鼠标移动 → 右摇杆”。每帧把 raw input 的 `lLastX/lLastY` 乘上 `Sensitivity`（百分比，100 ≈ 20 像素/帧打满）变成右摇杆偏转，累计转角和鼠标总位移成正比；`InvertY=1` 反转上下。和键盘摇杆同时按着时取幅度大的一侧。鼠标按键仍写在状态表里（`Mouse1`-`Mouse5`）。
 - `[analog]`（0.12.6）：`LT=1`/`RT=1` 把对应扳机从“按下=255”改成按住后按 `RampMs` 从 0 压到 255、松开按 `ReleaseMs` 回位（默认 250/120 毫秒），适合油门/刹车半边；没打开的扳机保持数字量。
 - **鼠标左右键屏蔽**（0.13.2/0.13.3）：游戏的鼠标读数走 `GameInput.dll`（`game_scarlett_master.exe` 静态导入它，唯一导入项是 `GameInputCreate`），XInput 钩子和 raw input 屏蔽都拦不到鼠标键。插件自己调一次 `GameInputCreate`，把鼠标/键盘/手柄三种读数的 vtable 指针**直接改掉**（比改函数体稳，`.rdata` 里的指针用 `VirtualProtect` 就能写）：**【高级控制】打开时 `GetMouseState` 的 `buttons` 直接清零**（光标位置与滚轮保留），鼠标左/右键不再触发游戏动作，只有状态表里绑定的 `Mouse1`-`Mouse5` 生效；关闭时原样透传。若游戏把鼠标键塞进 GameInput 键盘读数（`VK_LBUTTON` 等），`GetKeyState` 也会把这些条目剔掉。同时统计 `GetRawReport`（游戏自己解析 HID 报文）与 `IGameInput::GetCurrentReading` 按 kind 的调用次数，用来判断有没有绕路；`dinput8.dll` 也挂了 `DirectInput8Create` 计数器。挂不上时不报错，只重试；诊断文件 `gameinput:` 行能看是否接管成功。
@@ -308,3 +309,4 @@ build-zhc\tmp\keymap_test.exe
 | 0.13.6 | 整合包把 `look_pull` 改成 `E9 jmp` 时跟随跳转目标（`src=3`）；目标也对不上就改走备用通路：屏蔽中放行鼠标位移、只清按键（`raw_pass=` 计数），让游戏自己的视角计算吃这段位移，同样是 1:1 |
 | 0.13.7 | 鼠标左右键的最后两条来路：接管 `IDirectInput8::CreateDevice` 与设备 `GetDeviceState`（屏蔽中把偏移 12 起的按键字节清零），并过滤窗口消息里的 `WM_*BUTTON*`（只丢按键、移动和滚轮照过）；诊断加 `dinput_state`/`dinput_zero`/`msg`/`msg_drop` |
 | 0.13.8 | 修 0.13.7 的短路 bug：`any_key = … \|\| install_message_filter()` 让消息过滤器在键鼠钩子成功时根本不会被安装（诊断里 `msg=0` 就是这个原因）；改成先安装再汇总，窗口鼠标按键这轮才真正生效 |
+| 0.14.0 | 新增第 9 个状态 `[menu]`（主菜单 / 暂停菜单，光标可见时优先级最高）；菜单检测 = 光标可见 + 前台窗口是本进程 + 光标在窗口内；启动器把鼠标左键当 A 的行为在屏蔽中挡掉后，可用 `A = Enter` 让键盘确认菜单；状态调试后缀显示 `菜单=` |

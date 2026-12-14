@@ -93,6 +93,7 @@ constexpr int kFallback[kStateCount] = {
     static_cast<int>(State::VehicleLand), // bicycle
     static_cast<int>(State::OnFoot),      // swimming
     static_cast<int>(State::OnFoot),      // parachute
+    static_cast<int>(State::Menu),        // menu（主菜单/暂停菜单，缺省时自己兜底）
 };
 
 std::mutex g_mutex;
@@ -135,11 +136,12 @@ void set_log(std::string message) {
 }
 
 const char kStateNames[kStateCount][16] = {
-    "步行", "瞄准", "近战", "地面载具", "空中载具", "自行车", "游泳", "降落伞",
+    "步行", "瞄准", "近战", "地面载具", "空中载具", "自行车", "游泳", "降落伞", "菜单",
 };
 
 const char kStateKeys[kStateCount][16] = {
-    "on_foot", "aiming", "melee", "vehicle_land", "vehicle_air", "bicycle", "swimming", "parachute",
+    "on_foot", "aiming",    "melee",    "vehicle_land", "vehicle_air",
+    "bicycle", "swimming",  "parachute", "menu",
 };
 
 std::string trim(const std::string& text) {
@@ -348,6 +350,10 @@ int state_from_name(const std::string& raw) {
     if (name == "BIKE") return static_cast<int>(State::Bicycle);
     if (name == "SWIM") return static_cast<int>(State::Swimming);
     if (name == "CHUTE" || name == "PARACHUTE") return static_cast<int>(State::Parachute);
+    if (name == "MENU" || name == "MAINMENU" || name == "LAUNCHER" || name == "PAUSE" ||
+        name == "PAUSEMENU" || name == "FRONTEND") {
+        return static_cast<int>(State::Menu);
+    }
     return -1;
 }
 
