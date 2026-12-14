@@ -62,6 +62,8 @@ struct IconTestMovie {
     std::vector<std::string> class_names;
     std::size_t replaced = 0;
     std::size_t added = 0;
+    // 这份副本的“原地替换”用的是哪个 keymap 状态下的图标（缓存按状态区分）。
+    int keymap_state = 0;
     std::string error;
     bool ok = false;
     // 这份副本是否把原图标字符原地换成了 TEST：开关打开时加载交回的就是这一版，
@@ -83,12 +85,19 @@ void trace_value(const char* tag, int index, const void* out);
 // 接口
 // ---------------------------------------------------------------------------
 
-// 图标图片的来源：给定影片里的类名（如 platform_xbsx.input_icons.Main_Button_3），
-// 返回要画上去的图片；返回 nullptr 表示这个键没有自定义图标，保持原版美术。
-using IconImageFor = std::function<const TestImage*(const std::string&)>;
+// 图标图片的来源：给定影片里的类名（如 platform_xbsx.input_icons.Main_Button_30）
+// 和一个 keymap 状态，返回该状态下这个按钮要画的图片（*key_out 填键名，用于变体类名）；
+// 返回 nullptr 表示这个状态下没有可用的图，该状态保持原版美术。
+using IconImageFor =
+    std::function<const TestImage*(const std::string&, int state, std::string* key_out)>;
 
+// 按 (图标类名, 键名) 生成我们在影片里追加的变体类名，例如
+// vise_test.input_icons.Main_Button_30_Enter。ac_icon 的重定向也用它算同一个名字。
+std::string gfx_icon_variant_class(const std::string& class_name, const std::string& key);
+
+// primary_state 决定原地替换用哪个状态的图（启动主菜单没有 tick，传 Menu）。
 bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
-                            const IconImageFor& image_for);
+                            const IconImageFor& image_for, int primary_state = 0);
 bool gfx_load_image_file(const std::wstring& path, TestImage& out);
 // 诊断：把影片里见过的符号类名记下来（去重，最多 40 个），供诊断文件输出。
 // 图标类前缀在不同版本 / 启动器上不一定都是 platform_xbsx.*，记下真名才能定位。

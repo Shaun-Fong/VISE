@@ -80,7 +80,7 @@
 - 高级控制关 → 原样接力接管前的那个函数，启动器美术照旧，插件一个字节都不动；
 - 高级控制开 → 也接力接管前的那个函数（启动器可能把真正的取影片函数藏在自己的钩子后面，绕过它就等于绕过整条取影片链路），拿到影片字节后按 2.4 把有图的按键图标就地换掉。`+0x001A30040`（12 字节 prologue `41 57 41 56 56 57 53 48 83 EC 40 48`）只在槽里没有可接力函数时兜底。
 
-只在打开时改写，所以关着时启动器的 `getDefinition` 重定向完全不受影响。0.17.0 曾把 `getDefinition` 钩子（`vise_test.*` 重定向）停掉，只剩原地替换；**0.17.3 把它重新装回来**（跟着【高级控制】开关装卸），因为启动菜单等界面里的图标实例大多是影片建好之后才创建的，原地替换改不到它们，而 0.16.x 能显示正是靠这条链路。两条链路现在同时开着：重定向管新实例，原地替换管已经缓存住的实例。
+只在打开时改写，所以关着时启动器的 `getDefinition` 重定向完全不受影响。0.17.0 曾把 `getDefinition` 钩子（`vise_test.*` 重定向）停掉，只剩原地替换；**0.17.3 把它重新装回来**（跟着【高级控制】开关装卸），因为启动菜单等界面里的图标实例大多是影片建好之后才创建的，原地替换改不到它们，而 0.16.x 能显示正是靠这条链路。两条链路现在同时开着：重定向管新实例，原地替换管已经缓存住的实例。0.17.6 起重定向按**当前 keymap 状态**选变体类（`vise_test.input_icons.Main_Button_<N>_<键名>`，同一按钮在不同状态下显示各自的绑定键）。
 
 启动器后装钩子覆盖指针槽时，插件每秒检查一次并重新接管；卸载时把槽恢复成接管前的值。找不到 1.0.2.1 或 prologue 不匹配会跳过接管并在 `vise.log` 说明。
 
@@ -94,19 +94,19 @@
 改写规则：
 
 1. 在 GFX 里定位第一个 `DefineShape3` / `DefineSprite`，新字符定义插在 `FileAttributes` / `Metadata` / 背景色之后（插到最前会把必须是第一个 tag 的 `FileAttributes` 挤掉，整片失效）；
-2. 遍历 `platform_xbsx.input_icons.Main_Button_<N>`：`N` 是游戏 `input_icons.gfx` 自己的编号（**不是 XInput 顺序**，与 `core/src/kit_atlas.cpp` 的按钮表一致：`A=30 B=31 X=32 Y=33 LB=34 LT=35 RB=36 RT=37 Menu=38 View=39`，`L3=16 R3=25`，十字 `4/5/6/7`；其余编号是组合方向 / 双摇杆图标，没有对应的单个按钮，保持原版），再问 keymap 这个按钮**第一条**绑定的是哪个键，去 `advance_control\icon\<键名>.png` 找图；没图就跳过，该按钮保持原版图标；
+2. 遍历 `platform_xbsx.input_icons.Main_Button_<N>`：`N` 是游戏 `input_icons.gfx` 自己的编号（**不是 XInput 顺序**，与 `core/src/kit_atlas.cpp` 的按钮表一致：`A=30 B=31 X=32 Y=33 LB=34 LT=35 RB=36 RT=37 Menu=38 View=39`，`L3=16 R3=25`，十字 `4/5/6/7`；其余编号是组合方向 / 双摇杆图标，没有对应的单个按钮，保持原版）；按键名的取法（0.17.6 起）：按每个 keymap 状态（沿 `[state]` 回退链）解析这个按钮在该状态的第一个绑定键，去 `advance_control\icon\<键名>.png` 找图；每个有图的 `(按钮, 键)` 生成一个变体类 `vise_test.input_icons.Main_Button_<N>_<键名>`。启动主菜单阶段（`world_ready` 还没起来）或游戏菜单打开时按 `[menu]` 表解析，游戏内按当前 keymap 状态解析（`menu` / `phone` / 载具 / 步行等）；某状态没绑定或没图就跳过该状态，那个状态显示原版图标；
 3. 图片按 32×32 网格采样、每通道量化到 5 位、同色矩形贪心合并（色块超过 255 个就跳过这个图标），画成一张 `DefineShape3` + 只含一个子对象的 `DefineSprite`（多子对象精灵、`DefineBitsLossless2` 位图填充实测画不出来 / 会崩）；
-4. **原地替换 + 类重定向双保险**：原地替换把原图标 sprite 的定义换成我们的（类名、导出表、字符 id 都不动，已缓存实例也会变）；同时保留 `vise_test.*` 测试类并重定向 `getDefinition`，让影片建好之后才创建的实例也拿到我们的图。
+4. **原地替换 + 类重定向双保险**：原地替换把原图标 sprite 的定义换成我们的（类名、导出表、字符 id 都不动，已缓存实例也会变；用构建时的有效状态那一份），同时保留 `vise_test..._<键名>` 变体类并重定向 `getDefinition`，让影片建好之后才创建的实例按当前状态拿到对应的图；原地替换只在“构建时的有效状态”有这个按钮的图时做，菜单里未绑定的按钮保持原版定义。
 5. 日志里 `图标: 已挂钩 getDefinition（+0x58F2B90）` 或 `启动器已钩过 getDefinition，改为接力它的跳转` 说明重定向装上了；诊断行的 `redirect=1` 同理。
 
-日志里能看到每个图标的映射结果：`按键图标: platform_xbsx.input_icons.Main_Button_32 -> 按钮 X -> 键 R -> icon\R.png 32x32`；没图时是 `按键图标: platform_xbsx.input_icons.Main_Button_32 -> 按钮 X -> 键 R，但 …\advance_control\icon\ 里没有 R.png（保持原版图标）`。
+日志里能看到每个图标的映射结果：`按键图标: platform_xbsx.input_icons.Main_Button_32 (on_foot) -> 按钮 X -> 键 R -> icon\R.png 32x32`；没图时是 `按键图标: platform_xbsx.input_icons.Main_Button_32 (on_foot) -> 按钮 X -> 键 R，但 …\advance_control\icon\ 里没有 R.png（保持原版图标）`。
 
 **为什么图标一点没变**：0.17.0 起“没有图 = 保持原版”，插进去的图才会被画（以前那张统一的测试图已经不做了）。所以换上新版 `.asi` 后，`advance_control\icon\` 里必须真的放图。诊断文件 `advance_control\advance_control-keymap.txt` 里专门留了三组行，一眼能看出卡在哪：
 
 - `icon: hook=1 ready=1 redirect=1 …`：`hook=1` 才说明接管了影片地址槽（`=0` 就是钩子没装上，看 `vise.log` 里 `图标: …跳过图标接管` 的原因）；`ready=1` 是影片改写器自检通过；`redirect=1` 是 `getDefinition` 重定向已装上；
-- `icon_keys: X=E(有) A=Space(缺) …`：每个手柄按钮当前取的是**哪个键**的图、这个文件在不在——`(缺)` 的地方照名字往 `icon\` 里补 `<键名>.png` 就行（`= none` 或没绑定的按钮显示 `(无绑定)`）；
+- `icon_keys[menu]: X=E(有) A=Space(缺) …`（0.17.6 起方括号里是当前有效状态；启动主菜单阶段通常是 `menu`）：每个手柄按钮在这个状态下取的是**哪个键**的图、这个文件在不在——`(缺)` 的地方照名字往 `icon\` 里补 `<键名>.png` 就行（没绑定的按钮显示 `(无绑定)`）；
 - `icon_class: platform_xbsx.input_icons.Main_Button_30, …`：影片里**真实的**符号类名（不同版本 / 不同启动器前缀可能不一样，这里能直接看出来）；
-- `icon_map: …Main_Button_32 -> 按钮 X -> 键 R -> icon\R.png 32x32`：游戏真的来要影片以后，一个图标类一行地记着映射结果（没来的话这几行就不出现；组合图标会写“编号没有对应的手柄按钮”）。
+- `icon_map: …Main_Button_32 (on_foot) -> 按钮 X -> 键 R -> icon\R.png 32x32`：游戏真的来要影片以后，一个图标类一行地记着映射结果（没来的话这几行就不出现；组合图标会写“编号没有对应的手柄按钮”；括号里是解析用的状态）。
 
 ### 2.5 原版美术的截获
 
@@ -294,3 +294,4 @@ build-zhc\tmp\keymap_test.exe
 | 0.17.1 | 诊断文件里加 `icon:` / `icon_keys:` / `icon_class:` / `icon_map:` 四组行：接管状态、每个按钮取的是哪个键的图（有/缺）、影片里真实的图标类名、每个图标实际的映射结果；日志里的图标映射从游戏线程搬到 tick 线程（detour 里打日志会和 tick 抢）；诊断文件表头跟着版本走（版本变了就重开一份，不再永远停在装第一版时写的版本号上） |
 | 0.17.0 | 图标替换正式上线：去掉【图标替换测试】开关，高级控制一开就接管图标影片；按 `advance_control\icon\<键名>.png` 给每个手柄按钮画对应键盘键的图（一个按钮多绑定时只取第一条），没图的按钮保持原版；只做原地替换，不再生成 `vise_test.*`/`vise_orig.*` 类、也不再安装 `getDefinition` 重定向；截获原片只用于改写；插件生成的文件（keymap.ini、icon\、诊断日志、gfx dump、trace）统一进 `.asi` 同目录的 `advance_control\` 文件夹 |
 | 0.17.5 | 修“图标全是原版、一张都没换成图”：`Main_Button_<N>` 的 `N` 一直按 XInput 顺序当成 `1→A … 16→Menu`，但游戏 `input_icons.gfx` 的真实编号是 `A=30 B=31 X=32 Y=33 LB=34 LT=35 RB=36 RT=37 Menu=38 View=39`、`L3=16 R3=25`、十字 `4/5/6/7`（与 `core/src/kit_atlas.cpp` 一致）；0.17.x 按 `icon\<键名>.png` 取图后，真实编号几乎都落到“无对应按钮 / 编号超出范围”而被跳过，于是整片保持原版（0.16.x 的测试模式不看编号、所有图标塞同一张图，所以那时能显示）。编号→按钮映射移进 `keymap.cpp` 的 `icon_index_to_button()` 并加了 16 条单测；组合方向 / 双摇杆图标保持原版 |
+| 0.17.6 | 图标样式改为**黑底、白边、白字**，空格/回车/退格/Tab/Shift/CapsLock/PageUp/PageDown/Delete/Home 等改用键盘常见符号（`advance_control\tools\gen_key_icons.py` 同步更新，92 张图标重新生成）；修“启动主菜单图标显示的是 on_foot 的 Space/LCtrl/Tab/Q”：图标取键改为按**有效状态**（启动主菜单 `world_ready=false` 或菜单打开时走 `[menu]`，游戏内按 keymap 当前状态），并在 `first_key_for_button_in_state()` 里按状态回退链解析（`[menu]` 不回退）；改写器为每个有图的 `(按钮, 键)` 生成 `vise_test.input_icons.Main_Button_<N>_<键名>` 变体类，`getDefinition` 按当前有效状态重定向到对应变体，原地替换用构建时有效状态那一份；图标影片缓存按状态区分；诊断改为 `icon_keys[<状态>]:` / `icon_map: … (<状态>) -> …` |

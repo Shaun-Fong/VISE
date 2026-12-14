@@ -7,8 +7,9 @@
 `LShift`、`RShift`、`Ctrl`、`LCtrl`、`RCtrl`、`Alt`、`LAlt`、`RAlt`、`CapsLock`、
 `Mouse1`-`Mouse5`、`WheelUp`、`WheelDown`。
 
-画的是“键帽”：圆角方块 + 深色描边 + 中间的字（96x96，透明底）。长名字用缩写或符号，
-因为游戏里每张图最终会被量化成 32x32 的色块，超过两个字符基本糊成一团。
+画的是“键帽”：黑底圆角方块 + 白色描边 + 中间的白字（96x96，透明底）。空格、回车、
+退格、Tab、Shift、方向键等用键盘上常见的符号；长名字用缩写，因为游戏里每张图最终会被
+量化成 32x32 的色块，超过两个字符基本糊成一团。
 
 用法（任意 Python 3 + Pillow）：
 
@@ -27,37 +28,37 @@ from PIL import Image, ImageDraw, ImageFont
 FONT_TEXT = r"C:\Windows\Fonts\segoeuib.ttf"
 FONT_SYMBOL = r"C:\Windows\Fonts\seguisym.ttf"
 
-FILL = (238, 238, 238, 255)
-EDGE = (26, 26, 26, 255)
-INK = (18, 18, 18, 255)
+FILL = (0, 0, 0, 255)
+EDGE = (255, 255, 255, 255)
+INK = (255, 255, 255, 255)
 
 # 键名 -> (要画的字, 字体)。没列出来的按名字推：单字符直接用，F 键用 F<数字>。
 CAPTIONS = {
-    "Space": ("bar", None),
+    "Space": ("\u2423", FONT_SYMBOL),          # ␣ 空格符号
     "Enter": ("\u21b5", FONT_SYMBOL),          # ↵
     "Tab": ("\u21e5", FONT_SYMBOL),            # ⇥
     "Esc": ("Esc", FONT_TEXT),
-    "Backspace": ("Back", FONT_TEXT),
-    "Delete": ("Del", FONT_TEXT),
+    "Backspace": ("\u232b", FONT_SYMBOL),      # ⌫
+    "Delete": ("\u2326", FONT_SYMBOL),         # ⌦
     "Insert": ("Ins", FONT_TEXT),
-    "Home": ("Home", FONT_TEXT),
+    "Home": ("\u2302", FONT_SYMBOL),           # ⌂
     "End": ("End", FONT_TEXT),
-    "PageUp": ("PgUp", FONT_TEXT),
-    "PageDown": ("PgDn", FONT_TEXT),
+    "PageUp": ("\u21de", FONT_SYMBOL),         # ⇞
+    "PageDown": ("\u21df", FONT_SYMBOL),       # ⇟
     "Up": ("\u2191", FONT_SYMBOL),
     "Down": ("\u2193", FONT_SYMBOL),
     "Left": ("\u2190", FONT_SYMBOL),
     "Right": ("\u2192", FONT_SYMBOL),
-    "Shift": ("Shft", FONT_TEXT),
-    "LShift": ("Shft", FONT_TEXT),
-    "RShift": ("Shft", FONT_TEXT),
+    "Shift": ("\u21e7", FONT_SYMBOL),          # ⇧
+    "LShift": ("\u21e7", FONT_SYMBOL),
+    "RShift": ("\u21e7", FONT_SYMBOL),
     "Ctrl": ("Ctrl", FONT_TEXT),
     "LCtrl": ("Ctrl", FONT_TEXT),
     "RCtrl": ("Ctrl", FONT_TEXT),
     "Alt": ("Alt", FONT_TEXT),
     "LAlt": ("Alt", FONT_TEXT),
     "RAlt": ("Alt", FONT_TEXT),
-    "CapsLock": ("Caps", FONT_TEXT),
+    "CapsLock": ("\u21ea", FONT_SYMBOL),       # ⇪
     "WheelUp": ("W\u2191", FONT_SYMBOL),
     "WheelDown": ("W\u2193", FONT_SYMBOL),
 }
@@ -92,7 +93,7 @@ def render(label, size, opaque=False):
     radius = max(2, round(size * 0.12))
     edge = max(2, round(size * 0.055))
     if opaque:
-        draw.rectangle([0, 0, size - 1, size - 1], fill=EDGE)
+        draw.rectangle([0, 0, size - 1, size - 1], fill=FILL)
     draw.rounded_rectangle(
         [inset, inset, size - 1 - inset, size - 1 - inset],
         radius=radius,

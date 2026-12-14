@@ -442,7 +442,7 @@ std::string process_image_name(DWORD pid) {
 
 // 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
 // 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
-constexpr char kDiagHeader[] = "# advance_control 0.17.5";
+constexpr char kDiagHeader[] = "# advance_control 0.17.6";
 
 void write_keymap_diag(const char* reason) {
     const std::wstring path = data_path(L"advance_control-keymap.txt");
@@ -967,7 +967,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.5", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.6", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
@@ -996,6 +996,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     // 游戏的鼠标读数走 GameInput（XInput/raw input 都拦不到左右键），尽早接管。
     install_gameinput_hook();
     install_dinput_probe();
+    // 启动主菜单阶段 VISE 的脚本 tick 可能还没跑，先把状态设成菜单，避免图标和诊断
+    // 在拿到第一份 ECS 玩家状态前落到默认的 on_foot。
+    ac_keymap::set_state(ac_keymap::State::Menu);
     load_keymap_file();
     // 按键图标替换：改写器先自检（纯内存，不需要游戏），失败就永远不启用。
     g_test_ready.store(gfx_self_test(), std::memory_order_relaxed);

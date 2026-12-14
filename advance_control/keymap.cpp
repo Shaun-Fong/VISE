@@ -1213,20 +1213,26 @@ std::string button_name(int button) {
     return kButtonNames[button];
 }
 
-bool first_key_for_button(int button, std::string& label) {
-    if (button < 0 || button >= kButtonCount || !g_loaded.load(std::memory_order_relaxed)) {
+bool first_key_for_button_in_state(int state, int button, std::string& label) {
+    if (state < 0 || state >= kStateCount || button < 0 || button >= kButtonCount ||
+        !g_loaded.load(std::memory_order_relaxed)) {
         return false;
     }
     std::lock_guard<std::mutex> lock(g_mutex);
-    for (int table = 0; table < kStateCount; ++table) {
-        const Binding& binding = g_layout.tables[table].bindings[button];
-        if (binding.disabled || binding.keys.empty()) {
-            continue;
-        }
-        label = key_label(binding.keys.front());
-        return true;
+    const ResolvedBinding resolved = resolve_binding(state, button);
+    if (resolved.binding == nullptr || resolved.binding->keys.empty()) {
+        return false;
     }
-    return false;
+    label = key_label(resolved.binding->keys.front());
+    return true;
+}
+
+bool first_key_for_button(int button, std::string& label) {
+    int state = g_state.load(std::memory_order_relaxed);
+    if (state < 0 || state >= kStateCount) {
+        state = 0;
+    }
+    return first_key_for_button_in_state(state, button, label);
 }
 
 int icon_index_to_button(int index) {

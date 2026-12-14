@@ -7,20 +7,20 @@
 
 
 // ---------------------------------------------------------------------------
-// 启动器按键图标屏蔽（启动器的 prompts 钩子）
+// 按键图标接管（启动器的 prompts 钩子 + 游戏 getDefinition）
 //
 // 启动器在游戏镜像里把「影片地址构建函数」的指针槽（1.0.2.1：0x0062F3388）
 // 换成自己的 detour。游戏加载按键图标影片（platform_xbsx.input_icons.*）时，
 // 启动器把影片换成自己重画的那份，手柄图标因此变成键帽 / PS 图标。
 //
-// 本插件在游戏镜像出现后接管同一个指针槽：
-//   - 【高级控制】打开 → 直接调用游戏镜像里的原函数，启动器收不到请求，
-//     游戏加载原版影片，图标回到 Xbox 样式；
-//   - 【高级控制】关闭 → 调用接管前的那个函数（启动器 detour），功能照旧。
-//
-// 不能「链到启动器再改答案」：启动器的 getDefinition 钩子会在它的 serve 里把
-// 图标的 EXPORTED 位置位，之后即使把地址换成原影片，图标类仍会被重定向到只
-// 存在于它副本里的 live 类 → 图标缺失。直接绕过才干净。
+// 本插件在游戏镜像出现后接管同一个指针槽（0.17.4 起连槽里原函数本身也 MinHook，
+// 防止游戏/启动器早已把槽里的函数指针缓存走）：
+//   - 【高级控制】打开 → 仍先接力槽里的函数（启动器可能把真正的构建函数藏在
+//     后面），再对返回的图标影片做原地替换，并按 keymap 状态生成/重定向变体类；
+//   - 【高级控制】关闭 → 一律原样转发，功能照旧。
+// 0.17.3 起同时装 getDefinition 钩子，把 platform_xbsx...Main_Button_N 按当前
+// keymap 状态重定向到 vise_test...Main_Button_N_<键名>（该状态没绑定/没图时
+// 回退到 vise_orig 原版美术）。
 // ---------------------------------------------------------------------------
 
 using MovieAddressFn = void (*)(void* self, void* out, const void* location);
@@ -432,13 +432,15 @@ struct AugmentCall {
     std::vector<std::uint8_t>* input = nullptr;
     IconTestMovie* out = nullptr;
     const IconImageFor* image_for = nullptr;
+    int primary_state = 0;
 };
 
 bool augment_thunk(void* raw) {
     auto* call = static_cast<AugmentCall*>(raw);
     return gfx_augment_icon_movie(std::move(*call->input), *call->out,
                                   call->image_for != nullptr ? *call->image_for
-                                                             : IconImageFor{});
+                                                             : IconImageFor{},
+                                  call->primary_state);
 }
 
 __declspec(noinline) bool augment_guarded(AugmentCall* call) {
@@ -471,10 +473,11 @@ void store_original_locked(std::uintptr_t source, std::size_t len,
     g_original_movies.push_back(std::move(entry));
 }
 
-IconTestMovie* find_movie_locked(std::uintptr_t source, std::size_t len, bool inplace) {
+IconTestMovie* find_movie_locked(std::uintptr_t source, std::size_t len, bool inplace,
+                                 int state) {
     for (auto& entry : g_test_movies) {
         if (entry->source == source && entry->source_len == len && entry->ok &&
-            entry->inplace == inplace) {
+            entry->inplace == inplace && entry->keymap_state == state) {
             return entry.get();
         }
     }
@@ -499,6 +502,7 @@ struct ArtProbe {
     std::string key;
     std::string file;
     int button = -1;
+    int state = 0;
     bool found = false;
     int width = 0;
     int height = 0;
@@ -509,8 +513,9 @@ int g_art_probe_reported = 0;
 std::atomic<unsigned long long> g_art_hits{0};
 std::atomic<unsigned long long> g_art_misses{0};
 
-void note_art_probe(const std::string& class_name, int button, const std::string& key, bool found,
-                    const std::string& file, int width, int height) {
+void note_art_probe(const std::string& class_name, int state, int button,
+                    const std::string& key, bool found, const std::string& file, int width,
+                    int height) {
     if (found) {
         g_art_hits.fetch_add(1, std::memory_order_relaxed);
     } else {
@@ -518,11 +523,11 @@ void note_art_probe(const std::string& class_name, int button, const std::string
     }
     std::lock_guard<std::mutex> lock(g_art_probe_mutex);
     for (const ArtProbe& probe : g_art_probes) {
-        if (probe.class_name == class_name) {
+        if (probe.class_name == class_name && probe.state == state) {
             return;
         }
     }
-    if (g_art_probes.size() >= 40) {
+    if (g_art_probes.size() >= 80) {
         return;
     }
     ArtProbe probe;
@@ -530,13 +535,25 @@ void note_art_probe(const std::string& class_name, int button, const std::string
     probe.key = key;
     probe.file = file;
     probe.button = button;
+    probe.state = state;
     probe.found = found;
     probe.width = width;
     probe.height = height;
     g_art_probes.push_back(std::move(probe));
 }
 
-const TestImage* lookup_icon_art(const std::string& class_name) {
+// 图标取哪个状态的键：开局启动菜单阶段 on_tick 不一定在跑（g_rt.world_ready 还是 false），
+// 这时按 Menu 表取；一旦进入游戏（world_ready=true）就按当前 keymap 状态取。
+int icon_effective_state() {
+    if (!g_rt.world_ready.load(std::memory_order_relaxed) ||
+        g_menu_open.load(std::memory_order_relaxed)) {
+        return static_cast<int>(ac_keymap::State::Menu);
+    }
+    return static_cast<int>(ac_keymap::state());
+}
+
+const TestImage* lookup_icon_art(const std::string& class_name, int state,
+                                 std::string* key_out) {
     static const char kSuffix[] = "Main_Button_";
     const std::size_t at = class_name.rfind(kSuffix);
     if (at == std::string::npos) {
@@ -549,13 +566,16 @@ const TestImage* lookup_icon_art(const std::string& class_name) {
     const int index = std::atoi(class_name.c_str() + digits);
     const int button = ac_keymap::icon_index_to_button(index);
     if (button < 0) {
-        note_art_probe(class_name, -1, std::string(), false, std::string(), 0, 0);
+        note_art_probe(class_name, state, -1, std::string(), false, std::string(), 0, 0);
         return nullptr;
     }
     std::string key;
-    if (!ac_keymap::first_key_for_button(button, key) || key.empty()) {
-        note_art_probe(class_name, button, std::string(), false, std::string(), 0, 0);
+    if (!ac_keymap::first_key_for_button_in_state(state, button, key) || key.empty()) {
+        note_art_probe(class_name, state, button, std::string(), false, std::string(), 0, 0);
         return nullptr;
+    }
+    if (key_out != nullptr) {
+        *key_out = key;
     }
     std::lock_guard<std::mutex> lock(g_art_mutex);
     const auto found = g_art_by_key.find(key);
@@ -578,11 +598,11 @@ const TestImage* lookup_icon_art(const std::string& class_name) {
     }
     if (!loaded) {
         g_art_by_key.emplace(key, TestImage{});
-        note_art_probe(class_name, button, key, false, std::string(), 0, 0);
+        note_art_probe(class_name, state, button, key, false, std::string(), 0, 0);
         return nullptr;
     }
     const auto inserted = g_art_by_key.emplace(key, std::move(image));
-    note_art_probe(class_name, button, key, true, used, inserted.first->second.width,
+    note_art_probe(class_name, state, button, key, true, used, inserted.first->second.width,
                    inserted.first->second.height);
     return &inserted.first->second;
 }
@@ -604,23 +624,25 @@ void flush_icon_probes() {
         }
     }
     for (const ArtProbe& probe : pending) {
+        const char* state = ac_keymap::state_name(static_cast<ac_keymap::State>(probe.state));
         if (probe.button < 0) {
-            log("按键图标: %s 的编号没有对应的手柄按钮（组合/未知图标），这个图标保持原版",
-                probe.class_name.c_str());
+            log("按键图标: %s (%s) 的编号没有对应的手柄按钮（组合/未知图标），这个图标保持原版",
+                probe.class_name.c_str(), state);
             continue;
         }
         const std::string button = ac_keymap::button_name(probe.button);
         if (probe.key.empty()) {
-            log("按键图标: %s -> 按钮 %s，但 keymap 里这个按钮没有绑定键（保持原版图标）",
-                probe.class_name.c_str(), button.c_str());
+            log("按键图标: %s (%s) -> 按钮 %s，但 keymap 里这个按钮没有绑定键（保持原版图标）",
+                probe.class_name.c_str(), state, button.c_str());
             continue;
         }
         if (probe.found) {
-            log("按键图标: %s -> 按钮 %s -> 键 %s -> %s %dx%d", probe.class_name.c_str(),
-                button.c_str(), probe.key.c_str(), probe.file.c_str(), probe.width, probe.height);
+            log("按键图标: %s (%s) -> 按钮 %s -> 键 %s -> %s %dx%d", probe.class_name.c_str(),
+                state, button.c_str(), probe.key.c_str(), probe.file.c_str(), probe.width,
+                probe.height);
         } else {
-            log("按键图标: %s -> 按钮 %s -> 键 %s，但 %s 里没有 %s.png（保持原版图标）",
-                probe.class_name.c_str(), button.c_str(), probe.key.c_str(),
+            log("按键图标: %s (%s) -> 按钮 %s -> 键 %s，但 %s 里没有 %s.png（保持原版图标）",
+                probe.class_name.c_str(), state, button.c_str(), probe.key.c_str(),
                 utf8_from_wide(icon_dir()).c_str(), probe.key.c_str());
         }
     }
@@ -653,12 +675,15 @@ std::string icon_diag_text() {
                   static_cast<unsigned long long>(g_art_misses.load(std::memory_order_relaxed)));
     out += line;
     // 每个手柄按钮取的是哪个键的图：缺的就照这张表往 icon 文件夹里放图。
-    out += "  icon_keys:";
+    const int icon_state = icon_effective_state();
+    out += "  icon_keys[";
+    out += ac_keymap::state_name(static_cast<ac_keymap::State>(icon_state));
+    out += "]:";
     static const wchar_t* kExts[] = {L".png", L".jpg", L".jpeg", L".bmp"};
     for (int button = 0; button < ac_keymap::kButtonCount; ++button) {
         const std::string name = ac_keymap::button_name(button);
         std::string key;
-        if (!ac_keymap::first_key_for_button(button, key) || key.empty()) {
+        if (!ac_keymap::first_key_for_button_in_state(icon_state, button, key) || key.empty()) {
             out += " ";
             out += name;
             out += "=(无绑定)";
@@ -688,22 +713,25 @@ std::string icon_diag_text() {
     }
     std::lock_guard<std::mutex> lock(g_art_probe_mutex);
     for (const ArtProbe& probe : g_art_probes) {
+        const char* state = ac_keymap::state_name(static_cast<ac_keymap::State>(probe.state));
         if (probe.button < 0) {
             std::snprintf(line, sizeof(line),
-                          "  icon_map: %s 编号没有对应的手柄按钮（组合/未知图标），保持原版\n",
-                          probe.class_name.c_str());
+                          "  icon_map: %s (%s) 编号没有对应的手柄按钮（组合/未知图标），保持原版\n",
+                          probe.class_name.c_str(), state);
         } else if (probe.key.empty()) {
-            std::snprintf(line, sizeof(line), "  icon_map: %s -> 按钮 %s（没有绑定键）\n",
-                          probe.class_name.c_str(),
+            std::snprintf(line, sizeof(line), "  icon_map: %s (%s) -> 按钮 %s（没有绑定键）\n",
+                          probe.class_name.c_str(), state,
                           ac_keymap::button_name(probe.button).c_str());
         } else if (probe.found) {
-            std::snprintf(line, sizeof(line), "  icon_map: %s -> 按钮 %s -> 键 %s -> %s %dx%d\n",
-                          probe.class_name.c_str(),
+            std::snprintf(line, sizeof(line),
+                          "  icon_map: %s (%s) -> 按钮 %s -> 键 %s -> %s %dx%d\n",
+                          probe.class_name.c_str(), state,
                           ac_keymap::button_name(probe.button).c_str(), probe.key.c_str(),
                           probe.file.c_str(), probe.width, probe.height);
         } else {
-            std::snprintf(line, sizeof(line), "  icon_map: %s -> 按钮 %s -> 键 %s（icon 里没有这张图）\n",
-                          probe.class_name.c_str(),
+            std::snprintf(line, sizeof(line),
+                          "  icon_map: %s (%s) -> 按钮 %s -> 键 %s（icon 里没有这张图）\n",
+                          probe.class_name.c_str(), state,
                           ac_keymap::button_name(probe.button).c_str(), probe.key.c_str());
         }
         out += line;
@@ -711,18 +739,22 @@ std::string icon_diag_text() {
     return out;
 }
 
-IconImageFor g_icon_image_source = [](const std::string& class_name) {
-    return lookup_icon_art(class_name);
+IconImageFor g_icon_image_source = [](const std::string& class_name, int state,
+                                           std::string* key) {
+    return lookup_icon_art(class_name, state, key);
 };
 
 // 改写出一种变体并缓存。data 会被 augment_thunk 移动掉，所以调用前必须先存原始字节。
 IconTestMovie* build_movie_locked(std::vector<std::uint8_t> data, std::uintptr_t source,
-                                  std::size_t len, bool inplace, const char* movie_name) {
+                                  std::size_t len, bool inplace, const char* movie_name,
+                                  int state) {
     auto fresh = std::make_unique<IconTestMovie>();
     fresh->source = source;
     fresh->source_len = len;
+    fresh->keymap_state = state;
     trace_stage("serve:alloc_ok");
     AugmentCall call{&data, fresh.get(), &g_icon_image_source};
+    call.primary_state = state;
     g_augment_fault_code = 0;
     g_augment_fault_address = nullptr;
     const bool augmented = augment_guarded(&call);
@@ -878,10 +910,11 @@ void serve_test_movie(void* out, const char* movie_name) {
     // 0.17.0 起只做原地替换：设置页这类缓存了原始类实例的界面只有改原字符本身才会变，
     // 而纯追加变体实机加载会崩（0.10.8 实测）。
     const bool inplace = true;
+    const int state = icon_effective_state();
     IconTestMovie* movie = nullptr;
     {
         std::lock_guard<std::recursive_mutex> lock(g_test_mutex);
-        movie = find_movie_locked(source, source_len, inplace);
+        movie = find_movie_locked(source, source_len, inplace, state);
         if (movie == nullptr) {
             std::vector<std::uint8_t> data;
             const std::vector<std::uint8_t>* original = find_original_locked(source, source_len);
@@ -911,7 +944,8 @@ void serve_test_movie(void* out, const char* movie_name) {
                 }
                 store_original_locked(source, source_len, data);
             }
-            movie = build_movie_locked(std::move(data), source, source_len, inplace, movie_name);
+            movie = build_movie_locked(std::move(data), source, source_len, inplace, movie_name,
+                                       state);
             if (movie == nullptr) {
                 mark_test_name_failed(movie_name);
                 return;
@@ -978,6 +1012,7 @@ void serve_cached_movie(void* out, const char* movie_name) {
     }
     trace_stage("serve:cached_enter");
     const bool inplace = true;
+    const int state = icon_effective_state();
     // 只拿指针：IconTestMovie 由 g_test_movies 里的 unique_ptr 常驻持有，字节在那之后
     // 不再改动，把副本留在局部 vector 里会让加载器读到已释放的内存。
     const std::vector<std::uint8_t>* bytes = nullptr;
@@ -985,13 +1020,15 @@ void serve_cached_movie(void* out, const char* movie_name) {
         std::lock_guard<std::recursive_mutex> lock(g_test_mutex);
         IconTestMovie* movie = nullptr;
         if (g_icon_movie_source != 0) {
-            movie = find_movie_locked(g_icon_movie_source, g_icon_movie_source_len, inplace);
+            movie = find_movie_locked(g_icon_movie_source, g_icon_movie_source_len, inplace,
+                                      state);
             if (movie == nullptr) {
                 const std::vector<std::uint8_t>* original =
                     find_original_locked(g_icon_movie_source, g_icon_movie_source_len);
                 if (original != nullptr) {
                     movie = build_movie_locked(*original, g_icon_movie_source,
-                                               g_icon_movie_source_len, inplace, movie_name);
+                                               g_icon_movie_source_len, inplace, movie_name,
+                                               state);
                 }
             }
         }
@@ -1058,6 +1095,34 @@ bool value_is_class(void* out) {
         return false;
     }
     return object != 0;
+}
+
+std::string icon_variant_class_for_name(const char* name, std::uint32_t len) {
+    if (name == nullptr || len <= sizeof(kIconClassPrefix) - 1 ||
+        std::memcmp(name, kIconClassPrefix, sizeof(kIconClassPrefix) - 1) != 0) {
+        return {};
+    }
+    const std::string full(name, len);
+    static const char kSuffix[] = "Main_Button_";
+    const std::size_t at = full.rfind(kSuffix);
+    if (at == std::string::npos) {
+        return {};
+    }
+    const std::size_t digits = at + sizeof(kSuffix) - 1;
+    if (digits >= full.size() || full[digits] < '0' || full[digits] > '9') {
+        return {};
+    }
+    const int index = std::atoi(full.c_str() + digits);
+    const int button = ac_keymap::icon_index_to_button(index);
+    if (button < 0) {
+        return {};
+    }
+    std::string key;
+    if (!ac_keymap::first_key_for_button_in_state(icon_effective_state(), button, key) ||
+        key.empty()) {
+        return {};
+    }
+    return gfx_icon_variant_class(full, key);
 }
 
 std::string alt_class_name(const char* name, std::uint32_t len, const char* prefix) {
@@ -1132,9 +1197,16 @@ void detour_get_definition(void* vm, void* domain, void* out, const char* name, 
     // （之前“屏蔽关也重定向到 vise_orig”会让两个开关都关时也显示成原版图标。）
     if (g_icon_block.load(std::memory_order_relaxed) && out != nullptr && name != nullptr &&
         len > 0 && len <= 96) {
-        const char* prefix = g_test_enabled.load(std::memory_order_relaxed) ? kTestClassPrefix
-                                                                           : kOrigClassPrefix;
-        const std::string alternate = alt_class_name(name, len, prefix);
+        std::string alternate;
+        if (g_test_enabled.load(std::memory_order_relaxed)) {
+            alternate = icon_variant_class_for_name(name, len);
+            if (alternate.empty()) {
+                // 当前状态这个按钮没有绑定键：回退到原版美术，而不是一个不存在的测试类。
+                alternate = alt_class_name(name, len, kOrigClassPrefix);
+            }
+        } else {
+            alternate = alt_class_name(name, len, kOrigClassPrefix);
+        }
         if (!alternate.empty()) {
             g_prev_get_definition(vm, domain, out, alternate.c_str(),
                                   static_cast<std::uint32_t>(alternate.size()));

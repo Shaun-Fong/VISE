@@ -119,8 +119,12 @@ std::string take_log();
 // 按钮的显示名（"A".."Menu"；下标越界返回空字符串）。
 std::string button_name(int button);
 
-// 某个手柄按钮“第一条绑定键”的名字（按键表按状态顺序扫，取第一个非空绑定）。
-// 图标替换用它决定这个按钮该显示哪个键的图标；没有绑定返回 false。
+// 按指定状态解析某个手柄按钮的第一个绑定键（沿状态回退链；[menu] 不回退，
+// 菜单表里没写的按钮在菜单里就是没有）。没有绑定或显式禁用返回 false。
+bool first_key_for_button_in_state(int state, int button, std::string& label);
+
+// 当前状态（g_state）下某个手柄按钮的第一个绑定键。图标替换用它决定这个按钮
+// 该显示哪个键的图标；没有绑定返回 false。
 bool first_key_for_button(int button, std::string& label);
 
 // 图标影片 platform_xbsx.input_icons.Main_Button_<N> 的编号 N 对应哪个手柄按钮
