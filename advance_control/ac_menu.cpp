@@ -289,11 +289,12 @@ void refresh_state_row() {
             char debug_text[256] = {};
             std::snprintf(debug_text, sizeof debug_text,
                           "潜行原生=%d 想潜=%d 模式=%d 战斗=%d 姿态=%d 载具类=%d "
-                          "模型=0x%X 自行车=%d 摩托=%d 伞=%d flags=0x%X 菜单=%d",
+                          "模型=0x%X 自行车=%d 摩托=%d 伞=%d 手机=%d(%d) flags=0x%X 菜单=%d",
                           stealth_raw, stealth_want, ped_mode, combat_mov, combat_stance,
                           st.vehicle_class, static_cast<unsigned>(st.vehicle_model),
                           st.is_bicycle ? 1 : 0, st.is_motorcycle ? 1 : 0,
-                          st.parachute_state, static_cast<unsigned>(st.flags),
+                          st.parachute_state, st.phone_active ? 1 : 0, st.phone_state,
+                          static_cast<unsigned>(st.flags),
                           g_menu_open.load(std::memory_order_relaxed) ? 1 : 0);
             label += " [";
             label += debug_text;

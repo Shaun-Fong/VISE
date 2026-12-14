@@ -154,6 +154,8 @@ struct Runtime {
     ext_handle state_row = 0;
     ext_handle keymap_reload_item = 0;
     std::string state_label;
+    // 最近一次玩家状态的一行描述（含手机），只写进诊断文件，方便确认手机检测。
+    std::string ps_text;
     vise_ps::Reader state_reader;
     double next_state_poll = 0.0;
 

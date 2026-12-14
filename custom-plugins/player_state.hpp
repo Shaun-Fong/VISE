@@ -91,6 +91,8 @@ struct PlayerState {
     bool is_bicycle = false;            // VEHICLE::IS_THIS_MODEL_A_BICYCLE
     bool is_motorcycle = false;         // VEHICLE::IS_THIS_MODEL_A_BIKE
     int parachute_state = -1;           // GET_PED_PARACHUTE_STATE 原始值
+    bool phone_active = false;          // MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE（手机拿在手上）
+    int phone_state = -1;               // MOBILE::_GET_MOBILE_PHONE_STATE_FOR_PED 原始值
     VehicleKind vehicle_kind = VehicleKind::None;
     std::uint32_t flags = 0u;           // PFlag 位掩码
     Entity interaction;                 // 当前可交互 / 拾取目标（invalid = 没有）
@@ -100,6 +102,9 @@ struct PlayerState {
     }
     bool on_foot() const noexcept { return has(kOnFoot); }
     bool in_vehicle() const noexcept { return has(kInVehicle); }
+
+    // 正在用手机：手机 UI 打开时游戏自己吃输入，键位表要换成 [phone]。
+    bool phone_in_use() const noexcept { return phone_active; }
 
     // 中文一行描述，例如：
     // "步行 | 冲刺 瞄准 | 交互=0x1234"
@@ -179,6 +184,10 @@ inline constexpr std::uint64_t kNIsPedAimingFromCover = 0x95CCFF1AC6674ED8ull;
 inline constexpr std::uint64_t kNIsPedJumpingOutOfVehicle = 0xDFBB49C9BCC22001ull;
 inline constexpr std::uint64_t kNGetIsCarryingSomething = 0xC422CF44DBFC497Full;
 inline constexpr std::uint64_t kNGetEntityPedIsInteractingWith = 0x060CE1CFB5EC3AE0ull;
+// 手机：_IS_PED_MOBILE_PHONE_ACTIVE 在角色把手机拿出来（UI 打开）时为真，
+// _GET_MOBILE_PHONE_STATE_FOR_PED 给出更细的相位（数值含义没见过文档，先原样记日志）。
+inline constexpr std::uint64_t kNIsPedMobilePhoneActive = 0x7030AF245D52AA90ull;
+inline constexpr std::uint64_t kNGetMobilePhoneStateForPed = 0xA0567FFC02A30D36ull;
 
 inline constexpr int kVehicleClassMotorcycle = 8; // GTA 类号：摩托
 inline constexpr int kVehicleClassBicycle = 13;    // GTA 类号：脚踏自行车
@@ -218,6 +227,11 @@ inline std::string PlayerState::describe() const {
         }
     }
 
+    if (phone_active || phone_state > 0) {
+        char buf[48]{};
+        std::snprintf(buf, sizeof(buf), " | 手机=%d(状态%d)", phone_active ? 1 : 0, phone_state);
+        out += buf;
+    }
     if (vehicle.valid()) {
         char buf[64]{};
         std::snprintf(buf, sizeof(buf), " | 载具类=%d(%s)", vehicle_class,
@@ -376,6 +390,16 @@ inline bool Reader::poll(PlayerState& out) noexcept {
             if (out.parachute_state >= 1 && out.parachute_state <= 2) {
                 out.flags |= static_cast<std::uint32_t>(kParachute);
             }
+        }
+    }
+
+    // 手机：角色把手机拿出来时 UI 打开，键位要换成 [phone]。
+    out.phone_active = bool_native(detail::kNIsPedMobilePhoneActive, 0) == 1;
+    {
+        vise::NativeCall phone_call;
+        push_entity(phone_call, out.ped);
+        if (api.invoke_native(detail::kNGetMobilePhoneStateForPed, phone_call) == VISE_OK) {
+            out.phone_state = phone_call.return_i32(0);
         }
     }
 

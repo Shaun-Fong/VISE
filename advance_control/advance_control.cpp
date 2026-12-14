@@ -223,12 +223,16 @@ void update_vehicle_kind() {
 }
 
 // ---------------------------------------------------------------------------
-// 按键映射：把玩家状态折算成 8 张键位表里的一张。
-// 优先级：跳伞 > 游泳 > 自行车 > 载具（空中 / 地面）> 瞄准 > 近战 > 步行。
+// 按键映射：把玩家状态折算成 10 张键位表里的一张。
+// 优先级：手机 > 跳伞 > 游泳 > 自行车 > 载具（空中 / 地面）> 瞄准 > 近战 > 步行。
 // 瞄准 / 近战只在步行时生效：坐在载具里按 LT 仍然是载具那一套。
+// 手机排最前：手机 UI 打开时输入全归手机（在车里、跳伞前掏手机都一样）。
 // ---------------------------------------------------------------------------
 ac_keymap::State keymap_state_for(const vise_ps::PlayerState& st) {
     const auto has = [&st](vise_ps::PFlag flag) { return st.has(flag); };
+    if (st.phone_in_use()) {
+        return ac_keymap::State::Phone;
+    }
     if (has(vise_ps::kParachute) || st.parachute_state == 1 || st.parachute_state == 2) {
         return ac_keymap::State::Parachute;
     }
@@ -350,6 +354,7 @@ void poll_keymap_state() {
     if (state_ok) {
         g_rt.world_ready.store(true, std::memory_order_relaxed);
     }
+    g_rt.ps_text = state_ok ? st.describe() : std::string("状态: 无效（没读到玩家）");
     g_menu_open.store(detect_menu_open(state_ok), std::memory_order_relaxed);
     if (g_menu_open.load(std::memory_order_relaxed)) {
         ac_keymap::set_state(ac_keymap::State::Menu);
@@ -519,8 +524,9 @@ void write_keymap_diag(const char* reason) {
     }
     if (need_header) {
         std::fputs("\xEF\xBB\xBF", file);
-        std::fputs("# advance_control 0.15.0 按键映射诊断（UTF-8，记事本可直接打开）\n"
+        std::fputs("# advance_control 0.16.0 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
+                   "# ps: 角色状态一行；手机拿在手上时出现“手机=1”，此时按 [phone] 表映射\n"
                    "# gmenu: 游戏菜单检测（open=1 才切 [menu]）show=系统光标可见 inside=光标在游戏窗口内\n"
                    "#        fg_ours=前台窗口属于本进程 state_ok=ECS 玩家状态读到了\n"
                    "#        cam_stall=相机更新停了（暂停/菜单）cam_idle=距上次相机更新的毫秒数\n"
@@ -546,6 +552,10 @@ void write_keymap_diag(const char* reason) {
                  static_cast<unsigned>(now.wHour), static_cast<unsigned>(now.wMinute),
                  static_cast<unsigned>(now.wSecond), static_cast<unsigned>(now.wMilliseconds),
                  reason, blocking() ? 1 : 0, ac_keymap::loaded() ? 1 : 0, calls, applied);
+    // 角色状态一行（含手机）：手机打开时这里会出现“手机=1”，用来确认检测本身生效了。
+    if (!g_rt.ps_text.empty()) {
+        std::fprintf(file, "  ps: %s\n", g_rt.ps_text.c_str());
+    }
     // 谁在读手柄、走的是哪条 API：用来判定“游戏到底看不看得到我们合成的手柄”。
     std::fprintf(file, "  xinput: state=%llu state_ex=%llu caps=%llu blocked_caps=%llu\n",
                  g_xinput_block_calls.load(std::memory_order_relaxed),
@@ -969,7 +979,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.15.0", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.16.0", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

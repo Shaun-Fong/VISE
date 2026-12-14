@@ -96,6 +96,7 @@ constexpr int kFallback[kStateCount] = {
     static_cast<int>(State::OnFoot),      // swimming
     static_cast<int>(State::OnFoot),      // parachute
     static_cast<int>(State::Menu),        // menu（主菜单/暂停菜单，缺省时自己兜底）
+    static_cast<int>(State::OnFoot),      // phone（手机 UI：缺省时沿用步行表，写了的逐键覆盖）
 };
 
 std::mutex g_mutex;
@@ -150,12 +151,12 @@ void set_log(std::string message) {
 }
 
 const char kStateNames[kStateCount][16] = {
-    "步行", "瞄准", "近战", "地面载具", "空中载具", "自行车", "游泳", "降落伞", "菜单",
+    "步行", "瞄准", "近战", "地面载具", "空中载具", "自行车", "游泳", "降落伞", "菜单", "手机",
 };
 
 const char kStateKeys[kStateCount][16] = {
-    "on_foot", "aiming",    "melee",    "vehicle_land", "vehicle_air",
-    "bicycle", "swimming",  "parachute", "menu",
+    "on_foot", "aiming",   "melee",     "vehicle_land", "vehicle_air",
+    "bicycle", "swimming", "parachute", "menu",         "phone",
 };
 
 std::string trim(const std::string& text) {
@@ -268,7 +269,8 @@ int key_from_name(const std::string& raw) {
         int vk;
     };
     static const NamedKey kNamed[] = {
-        {"BACKSPACE", VK_BACK},      {"BKSP", VK_BACK},         {"TAB", VK_TAB},
+        {"BACKSPACE", VK_BACK},      {"BKSP", VK_BACK},         {"BACK", VK_BACK},
+        {"TAB", VK_TAB},
         {"ENTER", VK_RETURN},        {"RETURN", VK_RETURN},
         {"SHIFT", VK_SHIFT},
         {"LSHIFT", VK_LSHIFT},       {"RSHIFT", VK_RSHIFT},     {"CTRL", VK_CONTROL},
@@ -367,6 +369,10 @@ int state_from_name(const std::string& raw) {
     if (name == "MENU" || name == "MAINMENU" || name == "LAUNCHER" || name == "PAUSE" ||
         name == "PAUSEMENU" || name == "FRONTEND") {
         return static_cast<int>(State::Menu);
+    }
+    if (name == "PHONE" || name == "MOBILE" || name == "CELL" || name == "CELLPHONE" ||
+        name == "HANDSET") {
+        return static_cast<int>(State::Phone);
     }
     return -1;
 }
