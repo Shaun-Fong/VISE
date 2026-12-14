@@ -103,10 +103,6 @@ void sync_toggle_state() {
         g_rt.ext->set_toggle_state(g_rt.icon_toggle,
                                    g_rt.icon_block.load(std::memory_order_relaxed) ? 1 : 0);
     }
-    if (g_rt.icon_test_toggle != 0u) {
-        g_rt.ext->set_toggle_state(g_rt.icon_test_toggle,
-                                   g_rt.icon_test.load(std::memory_order_relaxed) ? 1 : 0);
-    }
     for (int kind = 0; kind < kKindCount; ++kind) {
         if (g_rt.camera_toggle[kind] != 0u) {
             g_rt.ext->set_toggle_state(
@@ -136,9 +132,6 @@ void drop_registration(bool unregister_items) {
         if (g_rt.icon_toggle != 0u) {
             ext->unregister_item(g_rt.icon_toggle);
         }
-        if (g_rt.icon_test_toggle != 0u) {
-            ext->unregister_item(g_rt.icon_test_toggle);
-        }
         if (g_rt.submenu != 0u) {
             ext->unregister_submenu(g_rt.submenu);
         }
@@ -146,7 +139,6 @@ void drop_registration(bool unregister_items) {
     g_rt.submenu = 0u;
     g_rt.toggle_item = 0u;
     g_rt.icon_toggle = 0u;
-    g_rt.icon_test_toggle = 0u;
     g_rt.state_row = 0u;
     g_rt.keymap_reload_item = 0u;
     g_rt.state_label.clear();
@@ -349,22 +341,6 @@ bool register_menu() {
         return false;
     }
 
-    if (ext->register_toggle(
-            kPageId, "图标替换测试（全换成测试图片）",
-            "把按键图标换成一张测试图片：优先读插件目录的 advance_control-test-icon.png"
-            "（也支持 .jpg / .bmp），没有就用内置四色图案。要配合【图标屏蔽】使用：屏蔽打开后"
-            "再开测试，影片换成测试图片（包括设置页）；关掉测试回到原版。屏蔽关着时测试打不开。"
-            "所有图标用同一尺寸、保持图片比例。游戏加载影片时，插件把每个图标的图形改写成测试"
-            "图片的色块拼图，并以 vise_test.input_icons.Main_Button_<N> 的类名重新导出；"
-            "getDefinition 钩子把原图标类的查询重定向过去。打开后重新加载的界面（包括设置页）"
-            "显示测试图片。默认关闭。",
-            g_rt.icon_test.load(std::memory_order_relaxed) ? 1 : 0, &on_icon_test_toggle, nullptr,
-            &g_rt.icon_test_toggle) != VISE_OK) {
-        g_rt.ext = ext;
-        g_rt.menu_ready = true;
-        drop_registration(true);
-        return false;
-    }
 
     static const char* const kLabels[kKindCount] = {
         "关闭步行摄像机自动回正",

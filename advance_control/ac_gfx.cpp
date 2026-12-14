@@ -945,31 +945,22 @@ void make_builtin_test_image(TestImage& out) {
     out.ok = true;
 }
 
-void ensure_test_image() {
-    if (g_test_image.ok) {
-        return;
+bool gfx_load_image_file(const std::wstring& path, TestImage& out) {
+    if (path.empty()) {
+        return false;
     }
-    const wchar_t* names[] = {L"advance_control-test-icon.png", L"advance_control-test-icon.jpg",
-                              L"advance_control-test-icon.bmp"};
-    for (const wchar_t* name : names) {
-        const std::wstring path = plugin_path(name);
-        if (path.empty() || !std::filesystem::exists(path)) {
-            continue;
-        }
-        TestImage image;
-        if (decode_test_image(path, image)) {
-            image.source = std::filesystem::path(path).filename().string() + " " +
-                           std::to_string(image.width) + "x" + std::to_string(image.height);
-            g_test_image = std::move(image);
-            log("图标测试: 已载入测试图片 %s", g_test_image.source.c_str());
-            return;
-        }
-        log("图标测试: 测试图片解码失败：%s",
-            std::filesystem::path(path).filename().string().c_str());
+    std::error_code ec;
+    if (!std::filesystem::exists(std::filesystem::path(path), ec) || ec) {
+        return false;
     }
-    make_builtin_test_image(g_test_image);
-    log("图标测试: 没找到测试图片，用内置四色图案（64x64）；把图片放到插件目录并命名为 "
-        "advance_control-test-icon.png 可替换");
+    TestImage image;
+    if (!decode_test_image(path, image) || !image.ok) {
+        return false;
+    }
+    image.source = std::filesystem::path(path).filename().string() + " " +
+                   std::to_string(image.width) + "x" + std::to_string(image.height);
+    out = std::move(image);
+    return true;
 }
 
 // 把精灵外壳（DefineSprite + PlaceObject2 + ShowFrame + End）拼出来。
@@ -1382,7 +1373,8 @@ bool icon_art_find(const std::vector<GfxClass>& classes, const std::string& name
     return false;
 }
 
-bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out, bool inplace) {
+bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
+                            const IconImageFor& image_for) {
     {
         char marker[160]{};
         std::snprintf(marker, sizeof(marker), "aug:enter %zu %02X%02X%02X%02X %02X%02X%02X%02X",
@@ -1396,6 +1388,9 @@ bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
     out.class_names.clear();
     out.error.clear();
     out.ok = false;
+    // 0.17.0 起只做原地替换：纯追加变体实机加载会崩（0.10.8 实测），而原地替换
+    // 连设置页那种缓存了原始类实例的界面也能换过来。
+    constexpr bool inplace = true;
     trace_stage("aug:c1");
     // 有的存储会带上对齐填充：按头部声明的长度收一下，头部比实际还大就放弃。
     if (input.size() >= 8) {
@@ -1590,42 +1585,22 @@ bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
     };
     std::vector<ReplacedTag> replaced;
 
-    // 有测试图片就用位图填充（整张图缩放到每个图标的包围盒）；没有就退回 TEST 字母。
-    const int image_mode = g_test_image_mode.load(std::memory_order_relaxed);
-    std::uint16_t bitmap_id = 0;
-    bool use_bitmap = false;
-    if (g_test_image.ok && image_mode >= 1 && image_mode <= 2 && max_id < 0xFFF0u) {
-        std::vector<std::uint8_t> bitmap_body;
-        if (gfx_make_bitmap_tag(static_cast<std::uint16_t>(max_id + 1), g_test_image, bitmap_body)) {
-            bitmap_id = static_cast<std::uint16_t>(max_id + 1);
-            max_id += 1;
-            added.push_back(AddedTag{kTagDefineBitsLossless2, bitmap_id, std::move(bitmap_body)});
-            use_bitmap = image_mode >= 2;
-            trace_fmt("aug:bitmap id=%u %dx%d %s mode=%d", bitmap_id, g_test_image.width,
-                      g_test_image.height, g_test_image.source.c_str(), image_mode);
-        } else {
-            log("图标测试: 生成测试图片标签失败，退回 TEST 字母");
-        }
-    }
-
-    // 统一尺寸：先扫一遍图标，取所有图标格子边长的最大值当统一边长。
+    // 统一尺寸：先扫一遍有图的图标，取所有图标格子边长的最大值当统一边长。
     int uniform_box = 0;
-    if (image_mode == 3 && g_test_image.ok) {
-        for (const auto& [character, name] : icons) {
-            ShapeBounds bounds{0, 64, 0, 64};
-            if (!gfx_character_bounds(input, tags, character, bounds)) {
-                continue;
-            }
-            const int width = bounds.right - bounds.left;
-            const int height = bounds.bottom - bounds.top;
-            uniform_box = std::max(uniform_box, std::max(width, height));
+    for (const auto& [character, name] : icons) {
+        const TestImage* art = image_for != nullptr ? image_for(name) : nullptr;
+        if (art == nullptr || !art->ok) {
+            continue;
         }
-        const int forced = g_test_cell_override.load(std::memory_order_relaxed);
-        if (forced > 0 && forced <= 4096) {
-            uniform_box = forced;
+        ShapeBounds bounds{0, 64, 0, 64};
+        if (!gfx_character_bounds(input, tags, character, bounds)) {
+            continue;
         }
-        trace_fmt("aug:uniform %d", uniform_box);
+        const int width = bounds.right - bounds.left;
+        const int height = bounds.bottom - bounds.top;
+        uniform_box = std::max(uniform_box, std::max(width, height));
     }
+    trace_fmt("aug:uniform %d", uniform_box);
 
     // 原版美术副本：优先从“游戏自己那份图标影片”里克隆（启动器影片里只有启动器的
     // 美术），没有就退回当前影片。精灵连同放置矩阵、帧一起复制，子形状也克隆一份并
@@ -1719,6 +1694,10 @@ bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
     }
 
     for (const auto& [character, name] : icons) {
+        const TestImage* art = image_for != nullptr ? image_for(name) : nullptr;
+        if (art == nullptr || !art->ok) {
+            continue;  // 这个键没有图标文件：保持原版美术。
+        }
         if (max_id >= 0xFFF0u) {
             out.error = "字符 id 用完了";
             return false;
@@ -1740,92 +1719,35 @@ bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
         }
         const int cell_left = cell_bounds.left;
         const int cell_top = cell_bounds.top;
-        const int forced_cell = g_test_cell_override.load(std::memory_order_relaxed);
-        const int cell_width =
-            (forced_cell > 0 && forced_cell <= 4096) ? forced_cell
-                                                     : ((measured_width > 0 && measured_width <= 4096)
-                                                            ? measured_width
-                                                            : 64);
+        const int cell_width = (measured_width > 0 && measured_width <= 4096) ? measured_width : 64;
         const int cell_height =
-            (forced_cell > 0 && forced_cell <= 4096)
-                ? forced_cell
-                : ((measured_height > 0 && measured_height <= 4096) ? measured_height : cell_width);
-        trace_fmt("aug:cell %d x %d measured=%d x %d forced=%d", cell_width, cell_height,
-                  measured_width, measured_height, forced_cell);
-        // 色块坐标从 (cell_left, cell_top) 开始，和原形状自己的坐标范围对齐。
-        const auto shift_quads = [&](std::vector<MosaicQuad>& quads) {
-            for (MosaicQuad& quad : quads) {
-                quad.x0 += cell_left;
-                quad.x1 += cell_left;
-                quad.y0 += cell_top;
-                quad.y1 += cell_top;
-            }
-        };
-        const auto build_shape = [&](std::uint16_t target, std::vector<std::uint8_t>& body) {
-            if (use_bitmap) {
-                return gfx_make_bitmap_shape(target, cell_width, cell_height, bitmap_id,
-                                             g_test_image.width, g_test_image.height, body);
-            }
-            if (image_mode == 3 && g_test_image.ok &&
-                gfx_make_mosaic_shape(target, cell_width, cell_height, g_test_image, body)) {
-                return true;
-            }
-            std::vector<std::vector<GfxPoint>> contours;
-            gfx_test_letters(cell_width, contours);
-            for (std::vector<GfxPoint>& contour : contours) {
-                for (GfxPoint& point : contour) {
-                    point.x += cell_left;
-                    point.y += cell_top;
-                }
-            }
-            return gfx_make_shape(target, contours, body);
-        };
-
+            (measured_height > 0 && measured_height <= 4096) ? measured_height : cell_width;
+        trace_fmt("aug:cell %d x %d measured=%d x %d", cell_width, cell_height, measured_width,
+                  measured_height);
         // 色块模式：整张图变成“一张形状、多种填充”，再用只含一个子对象的精灵包起来
         // （单子对象精灵是实测能显示的；多子对象精灵实测画不出来）。
-        std::vector<std::uint16_t> children;
-        std::uint16_t mosaic_id = 0;
-        std::vector<std::uint8_t> mosaic_body;
-        if (image_mode == 3 && g_test_image.ok) {
-            std::vector<MosaicQuad> quads;
-            gfx_mosaic_rects(cell_width, cell_height, g_test_image, quads, uniform_box);
-            if (!quads.empty()) {
-                shift_quads(quads);
-                const std::uint16_t qid = static_cast<std::uint16_t>(max_id + 1);
-                if (gfx_make_quads_shape(qid, quads, mosaic_body)) {
-                    max_id = qid;
-                    mosaic_id = qid;
-                    added.push_back(AddedTag{kTagDefineShape3, qid, mosaic_body});
-                    trace_fmt("aug:quads %zu", quads.size());
-                }
-            }
-            if (mosaic_id == 0) {
-                trace_fmt("aug:quads_failed %d x %d", cell_width, cell_height);
-            }
-        } else if (image_mode == 4 || image_mode == 5) {
-            std::vector<MosaicQuad> quads;
-            if (image_mode == 4) {
-                // 单个满格色块：验证“一张形状 + 一个子对象”的精灵能不能显示。
-                quads.push_back(MosaicQuad{0, 0, cell_width, cell_height, {255, 0, 255, 255}});
-            } else {
-                // 四个象限四种颜色：验证多填充样式一张形状。
-                const int half_w = cell_width / 2;
-                const int half_h = cell_height / 2;
-                quads.push_back(MosaicQuad{0, 0, half_w, half_h, {255, 0, 255, 255}});
-                quads.push_back(MosaicQuad{half_w, 0, cell_width, half_h, {0, 255, 255, 255}});
-                quads.push_back(MosaicQuad{0, half_h, half_w, cell_height, {255, 255, 0, 255}});
-                quads.push_back(
-                    MosaicQuad{half_w, half_h, cell_width, cell_height, {0, 0, 0, 255}});
-            }
-            const std::uint16_t qid = static_cast<std::uint16_t>(max_id + 1);
-            shift_quads(quads);
-            if (gfx_make_quads_shape(qid, quads, mosaic_body)) {
-                max_id = qid;
-                mosaic_id = qid;
-                added.push_back(AddedTag{kTagDefineShape3, qid, mosaic_body});
-                trace_fmt("aug:quads %zu mode=%d", quads.size(), image_mode);
-            }
+        std::vector<MosaicQuad> quads;
+        gfx_mosaic_rects(cell_width, cell_height, *art, quads, uniform_box);
+        if (quads.empty()) {
+            trace_fmt("aug:quads_failed %d x %d", cell_width, cell_height);
+            continue;
         }
+        // 色块坐标从 (cell_left, cell_top) 开始，和原形状自己的坐标范围对齐。
+        for (MosaicQuad& quad : quads) {
+            quad.x0 += cell_left;
+            quad.x1 += cell_left;
+            quad.y0 += cell_top;
+            quad.y1 += cell_top;
+        }
+        std::vector<std::uint8_t> mosaic_body;
+        const std::uint16_t mosaic_id = static_cast<std::uint16_t>(max_id + 1);
+        if (!gfx_make_quads_shape(mosaic_id, quads, mosaic_body)) {
+            trace_fmt("aug:quads_shape_failed %zu", quads.size());
+            continue;
+        }
+        max_id = mosaic_id;
+        added.push_back(AddedTag{kTagDefineShape3, mosaic_id, mosaic_body});
+        trace_fmt("aug:quads %zu art=%s", quads.size(), art->source.c_str());
 
         bool original_is_sprite = false;
         for (const GfxTag& tag : tags) {
@@ -1837,34 +1759,15 @@ bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
         }
 
         std::vector<std::uint8_t> sprite_body;
-        std::uint16_t single_shape = mosaic_id;
-        if (single_shape == 0) {
-            if (children.empty()) {
-                const std::uint16_t shape = static_cast<std::uint16_t>(max_id + 1);
-                max_id = shape;
-                single_shape = shape;
-                std::vector<std::uint8_t> shape_body;
-                if (!build_shape(shape, shape_body)) {
-                    out.error = use_bitmap ? "生成位图图标形状失败" : "生成 TEST 形状失败";
-                    return false;
-                }
-                added.push_back(AddedTag{kTagDefineShape3, shape, std::move(shape_body)});
-            }
+        const std::uint16_t single_shape = mosaic_id;
+        // 原角色是精灵时，连它的放置矩阵一起复制：910 高的图在 1220 的格子里是靠
+        // 矩阵平移居中的，自己新写一个 (0,0) 的放置会把图标顶到格子左上角。
+        if (!(original_is_sprite &&
+              gfx_make_sprite_like(input, tags, wrapper, single_shape, sprite_body))) {
+            gfx_make_wrapper_sprite(wrapper, single_shape, sprite_body);
         }
-        if (mosaic_id != 0 || children.empty()) {
-            // 原角色是精灵时，连它的放置矩阵一起复制：910 高的图在 1220 的格子里是靠
-            // 矩阵平移居中的，自己新写一个 (0,0) 的放置会把图标顶到格子左上角。
-            if (!(original_is_sprite &&
-                  gfx_make_sprite_like(input, tags, wrapper, single_shape, sprite_body))) {
-                gfx_make_wrapper_sprite(wrapper, single_shape, sprite_body);
-            }
-            trace_fmt("aug:sprite %u children=1 body=%zu like=%d", wrapper, sprite_body.size(),
-                      original_is_sprite ? 1 : 0);
-        } else {
-            gfx_make_multi_sprite(wrapper, children, sprite_body);
-            trace_fmt("aug:sprite %u children=%zu body=%zu", wrapper, children.size(),
-                      sprite_body.size());
-        }
+        trace_fmt("aug:sprite %u children=1 body=%zu like=%d", wrapper, sprite_body.size(),
+                  original_is_sprite ? 1 : 0);
         added.push_back(AddedTag{kTagDefineSprite, wrapper, std::move(sprite_body)});
         const std::string test_name =
             std::string(kTestClassPrefix) + name.substr(prefix_len);
@@ -1894,34 +1797,24 @@ bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
             }
         }
 
-        // inplace = true 时把原定义也换成 TEST：有些界面（设置页）在 VM 建好时就把
-        // 原始类实例缓存住了，重定向改不到它们，只能改原字符自己的 shape。
-        if (inplace) {
-            for (const GfxTag& tag : tags) {
-                if ((tag.code != kTagDefineShape3 && tag.code != kTagDefineSprite) ||
-                    tag.end < tag.body + 2 || gfx_u16(input, tag.body) != character) {
-                    continue;
-                }
-                ReplacedTag replacement;
-                replacement.code = tag.code;
-                replacement.id = character;
-                if (tag.code == kTagDefineShape3) {
-                    if (mosaic_id != 0) {
-                        replacement.body = mosaic_body;  // 色块形状直接顶替原形状
-                    } else if (!build_shape(character, replacement.body)) {
-                        break;
-                    }
-                } else if (children.empty()) {
-                    if (!(gfx_make_sprite_like(input, tags, character, single_shape,
-                                               replacement.body))) {
-                        gfx_make_wrapper_sprite(character, single_shape, replacement.body);
-                    }
-                } else {
-                    gfx_make_multi_sprite(character, children, replacement.body);
-                }
-                replaced.push_back(std::move(replacement));
-                break;
+        // 原地替换：启动器接管了 getDefinition，有些界面（设置页）在 VM 建好时就把
+        // 原始类实例缓存住了，重定向改不到它们，只有改原字符自己的定义才能保证显示。
+        for (const GfxTag& tag : tags) {
+            if ((tag.code != kTagDefineShape3 && tag.code != kTagDefineSprite) ||
+                tag.end < tag.body + 2 || gfx_u16(input, tag.body) != character) {
+                continue;
             }
+            ReplacedTag replacement;
+            replacement.code = tag.code;
+            replacement.id = character;
+            if (tag.code == kTagDefineShape3) {
+                replacement.body = mosaic_body;  // 色块形状直接顶替原形状
+            } else if (!(gfx_make_sprite_like(input, tags, character, single_shape,
+                                               replacement.body))) {
+                gfx_make_wrapper_sprite(character, single_shape, replacement.body);
+            }
+            replaced.push_back(std::move(replacement));
+            break;
         }
     }
 
@@ -2176,33 +2069,15 @@ bool gfx_self_test() {
     movie[6] = static_cast<std::uint8_t>((length >> 16) & 0xFFu);
     movie[7] = static_cast<std::uint8_t>((length >> 24) & 0xFFu);
     IconTestMovie result;
-    if (!gfx_augment_icon_movie(movie, result, false)) {
+    TestImage art;
+    make_builtin_test_image(art);
+    if (!gfx_augment_icon_movie(movie, result,
+                                [&art](const std::string&) { return &art; })) {
         log("图标测试: 改写器自检失败 —— %s", result.error.c_str());
         return false;
     }
-    // 位图模式下，改写后的影片里必须真的带上一张位图定义；色块拼图模式只用纯色形状，不查位图。
-    if (g_test_image.ok && g_test_image_mode.load(std::memory_order_relaxed) <= 2) {
-        std::size_t check_first = 0;
-        std::vector<GfxTag> check_tags;
-        if (!gfx_split_movie(result.bytes, check_first, check_tags)) {
-            log("图标测试: 改写器自检失败 —— 改写后的影片不可解析");
-            return false;
-        }
-        bool has_bitmap = false;
-        for (const GfxTag& tag : check_tags) {
-            if (tag.code == kTagDefineBitsLossless2) {
-                has_bitmap = true;
-                break;
-            }
-        }
-        if (!has_bitmap) {
-            log("图标测试: 改写器自检失败 —— 改写后的影片里没有位图定义");
-            return false;
-        }
-    }
-    log("图标测试: 改写器自检通过（合成影片 %zu -> %zu 字节，测试类 %zu 个，图片 %s %dx%d）",
-        movie.size(), result.bytes.size(), result.class_names.size(), g_test_image.ok ? "有" : "无",
-        g_test_image.width, g_test_image.height);
+    log("图标测试: 改写器自检通过（合成影片 %zu -> %zu 字节，测试类 %zu 个，原地替换 %zu 个）",
+        movie.size(), result.bytes.size(), result.class_names.size(), result.replaced);
     return true;
 }
 

@@ -1,7 +1,9 @@
-// 图标影片：接管启动器的影片地址槽、改写 / 缓存 / 服务图标影片、
-// getDefinition 重定向，以及菜单里的图标屏蔽 / 替换测试开关。
+// 图标影片：接管启动器的影片地址槽、按绑定键改写 / 缓存 / 服务图标影片。
 #include "ac_common.hpp"
 #include "ac_gfx.hpp"
+#include "keymap.hpp"
+
+#include <unordered_map>
 
 
 // ---------------------------------------------------------------------------
@@ -323,17 +325,8 @@ void dump_movie_file(const wchar_t* file_name, const void* data, std::size_t siz
     if (g_self_module == nullptr || data == nullptr || size == 0) {
         return;
     }
-    wchar_t buffer[MAX_PATH]{};
-    const DWORD length = GetModuleFileNameW(g_self_module, buffer, MAX_PATH);
-    if (length == 0 || length >= MAX_PATH) {
-        return;
-    }
-    std::wstring path(buffer, length);
-    const auto slash = path.find_last_of(L"\\/");
-    if (slash == std::wstring::npos) {
-        return;
-    }
-    path = path.substr(0, slash + 1) + file_name;
+    // 0.17.0 起所有生成的文件都落在 <插件目录>\advance_control\ 里。
+    const std::wstring path = data_path(file_name);
     HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
@@ -357,12 +350,7 @@ void trace_stage(const char* stage) {
     if (length == 0 || length >= MAX_PATH) {
         return;
     }
-    std::wstring path(buffer, length);
-    const auto slash = path.find_last_of(L"\\/");
-    if (slash == std::wstring::npos) {
-        return;
-    }
-    path = path.substr(0, slash + 1) + L"advance_control-trace.txt";
+    const std::wstring path = data_path(L"advance_control-trace.txt");
     HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA,
                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -411,12 +399,7 @@ void reset_trace_file() {
     if (length == 0 || length >= MAX_PATH) {
         return;
     }
-    std::wstring path(buffer, length);
-    const auto slash = path.find_last_of(L"\\/");
-    if (slash == std::wstring::npos) {
-        return;
-    }
-    path = path.substr(0, slash + 1) + L"advance_control-trace.txt";
+    const std::wstring path = data_path(L"advance_control-trace.txt");
     DeleteFileW(path.c_str());
 }
 
@@ -436,12 +419,14 @@ int augment_fault_filter(EXCEPTION_POINTERS* info) {
 struct AugmentCall {
     std::vector<std::uint8_t>* input = nullptr;
     IconTestMovie* out = nullptr;
-    bool inplace = false;
+    const IconImageFor* image_for = nullptr;
 };
 
 bool augment_thunk(void* raw) {
     auto* call = static_cast<AugmentCall*>(raw);
-    return gfx_augment_icon_movie(std::move(*call->input), *call->out, call->inplace);
+    return gfx_augment_icon_movie(std::move(*call->input), *call->out,
+                                  call->image_for != nullptr ? *call->image_for
+                                                             : IconImageFor{});
 }
 
 __declspec(noinline) bool augment_guarded(AugmentCall* call) {
@@ -484,6 +469,94 @@ IconTestMovie* find_movie_locked(std::uintptr_t source, std::size_t len, bool in
     return nullptr;
 }
 
+// ---- 按键图标：按 keymap 里的绑定，从 advance_control\icon 里取对应键盘按键的图片 ----
+std::mutex g_art_mutex;
+std::unordered_map<std::string, TestImage> g_art_by_key;
+unsigned long long g_art_logged = 0;
+
+// 启动器的图标类名是 platform_xbsx.input_icons.Main_Button_N，N 从 1 开始，
+// 顺序与 XInput 一致：1=A 2=B 3=X 4=Y 5=LB 6=RB 7=LT 8=RT 9=LS 10=RS
+// 11=十字上 12=下 13=左 14=右 15=View 16=Menu。
+int button_from_icon_index(int index) {
+    if (index <= 0) {
+        return 0;
+    }
+    if (index <= ac_keymap::kButtonCount) {
+        return index - 1;
+    }
+    return -1;
+}
+
+std::wstring wide_from_ascii(const std::string& text) {
+    return std::wstring(text.begin(), text.end());
+}
+
+const TestImage* lookup_icon_art(const std::string& class_name) {
+    static const char kSuffix[] = "Main_Button_";
+    const std::size_t at = class_name.rfind(kSuffix);
+    if (at == std::string::npos) {
+        return nullptr;
+    }
+    const std::size_t digits = at + sizeof(kSuffix) - 1;
+    if (digits >= class_name.size() || class_name[digits] < '0' || class_name[digits] > '9') {
+        return nullptr;
+    }
+    const int index = std::atoi(class_name.c_str() + digits);
+    const int button = button_from_icon_index(index);
+    if (button < 0) {
+        return nullptr;
+    }
+    std::string key;
+    if (!ac_keymap::first_key_for_button(button, key) || key.empty()) {
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(g_art_mutex);
+    const auto found = g_art_by_key.find(key);
+    if (found != g_art_by_key.end()) {
+        return found->second.ok ? &found->second : nullptr;
+    }
+    TestImage image;
+    bool loaded = false;
+    static const wchar_t* kExts[] = {L".png", L".jpg", L".jpeg", L".bmp"};
+    for (const wchar_t* ext : kExts) {
+        const std::wstring leaf = L"icon\\" + wide_from_ascii(key) + ext;
+        if (gfx_load_image_file(data_path(leaf.c_str()), image)) {
+            loaded = true;
+            break;
+        }
+        image = TestImage{};
+    }
+    if (!loaded) {
+        g_art_by_key.emplace(key, TestImage{});
+        if (g_art_logged < 64) {
+            ++g_art_logged;
+            log("按键图标: %s 绑的是 %s，但 %s 里没有这张图（这个按钮保持原版图标）",
+                ac_keymap::button_name(button).c_str(), key.c_str(),
+                utf8_from_wide(data_path(L"icon\\")).c_str());
+        }
+        return nullptr;
+    }
+    const auto inserted = g_art_by_key.emplace(key, std::move(image));
+    if (g_art_logged < 64) {
+        ++g_art_logged;
+        log("按键图标: %s（第 %d 号图标）-> 按钮 %s -> 键 %s -> %s %dx%d",
+            class_name.c_str(), index, ac_keymap::button_name(button).c_str(), key.c_str(),
+            inserted.first->second.source.c_str(), inserted.first->second.width,
+            inserted.first->second.height);
+    }
+    return &inserted.first->second;
+}
+
+void refresh_icon_art() {
+    std::lock_guard<std::mutex> lock(g_art_mutex);
+    g_art_by_key.clear();
+    g_art_logged = 0;
+}
+
+IconImageFor g_icon_image_source = [](const std::string& class_name) {
+    return lookup_icon_art(class_name);
+};
+
 // 改写出一种变体并缓存。data 会被 augment_thunk 移动掉，所以调用前必须先存原始字节。
 IconTestMovie* build_movie_locked(std::vector<std::uint8_t> data, std::uintptr_t source,
                                   std::size_t len, bool inplace, const char* movie_name) {
@@ -491,7 +564,7 @@ IconTestMovie* build_movie_locked(std::vector<std::uint8_t> data, std::uintptr_t
     fresh->source = source;
     fresh->source_len = len;
     trace_stage("serve:alloc_ok");
-    AugmentCall call{&data, fresh.get(), inplace};
+    AugmentCall call{&data, fresh.get(), &g_icon_image_source};
     g_augment_fault_code = 0;
     g_augment_fault_address = nullptr;
     const bool augmented = augment_guarded(&call);
@@ -505,7 +578,7 @@ IconTestMovie* build_movie_locked(std::vector<std::uint8_t> data, std::uintptr_t
         trace_stage(marker);
         if (!g_test_failure_logged) {
             g_test_failure_logged = true;
-            log("图标测试: 改写影片时发生异常 0x%08lX（模块 +0x%llX），已跳过替换",
+            log("图标: 改写影片时发生异常 0x%08lX（模块 +0x%llX），已跳过替换",
                 g_augment_fault_code, static_cast<unsigned long long>(fault - self));
         }
         return nullptr;
@@ -514,7 +587,7 @@ IconTestMovie* build_movie_locked(std::vector<std::uint8_t> data, std::uintptr_t
         trace_stage("serve:augment_false");
         if (!g_test_failure_logged) {
             g_test_failure_logged = true;
-            log("图标测试: 改写影片失败（%s）—— %s（继续使用原影片）",
+            log("图标: 改写影片失败（%s）—— %s（继续使用原影片）",
                 movie_name != nullptr ? movie_name : "?", fresh->error.c_str());
         }
         trace_stage("serve:fail_augment");
@@ -526,7 +599,7 @@ IconTestMovie* build_movie_locked(std::vector<std::uint8_t> data, std::uintptr_t
                       fresh->bytes.size(), inplace ? " inplace" : "");
         trace_stage(marker);
     }
-    log("图标测试: 已改写图标影片 %zu -> %zu 字节，测试类 %zu 个，原地替换 %zu 个，新增 %zu 个%s",
+    log("图标: 已改写图标影片 %zu -> %zu 字节，测试类 %zu 个，原地替换 %zu 个，新增 %zu 个%s",
         len, fresh->bytes.size(), fresh->class_names.size(), fresh->replaced, fresh->added,
         inplace ? "（原地替换，缓存的界面也会变）" : "");
     {
@@ -581,7 +654,7 @@ void serve_test_movie(void* out, const char* movie_name) {
         static bool answer_logged = false;
         if (!answer_logged) {
             answer_logged = true;
-            log("图标测试: 读不到影片答案文本（out=%p）", out);
+            log("图标: 读不到影片答案文本（out=%p）", out);
         }
         return;
     }
@@ -589,7 +662,7 @@ void serve_test_movie(void* out, const char* movie_name) {
         static bool sample_logged = false;
         if (!sample_logged) {
             sample_logged = true;
-            log("图标测试: 影片答案示例：%.80s", answer);
+            log("图标: 影片答案示例：%.80s", answer);
         }
     }
     trace_stage("serve:answer_ok");
@@ -600,7 +673,7 @@ void serve_test_movie(void* out, const char* movie_name) {
         static bool format_logged = false;
         if (!format_logged) {
             format_logged = true;
-            log("图标测试: 影片答案不是 memory:$ 格式：%.120s", answer);
+            log("图标: 影片答案不是 memory:$ 格式：%.120s", answer);
         }
         trace_stage("serve:fail_parse");
         return;
@@ -615,7 +688,7 @@ void serve_test_movie(void* out, const char* movie_name) {
         static bool length_logged = false;
         if (!length_logged) {
             length_logged = true;
-            log("图标测试: 影片长度异常 %zu 字节（地址 0x%llX）", source_len,
+            log("图标: 影片长度异常 %zu 字节（地址 0x%llX）", source_len,
                 static_cast<unsigned long long>(source));
         }
         return;
@@ -630,7 +703,7 @@ void serve_test_movie(void* out, const char* movie_name) {
             static bool not_gfx_logged = false;
             if (!not_gfx_logged) {
                 not_gfx_logged = true;
-                log("图标测试: 影片答案指向的不是 GFX 影片（地址 0x%llX，%zu 字节），已跳过",
+                log("图标: 影片答案指向的不是 GFX 影片（地址 0x%llX，%zu 字节），已跳过",
                     static_cast<unsigned long long>(source), source_len);
             }
             return;
@@ -644,13 +717,9 @@ void serve_test_movie(void* out, const char* movie_name) {
             return;
         }
     }
-    // 开关打开时交回“原地替换”变体：设置页这类缓存了原始类实例的界面只有改原字符
-    // 本身才会变；开关关闭时交回纯追加变体，重载界面的提示才会回原版（已加载的界面
-    // 要等重载）。纯追加变体实机加载会崩（0.10.8 实测），所以不能作为默认。
-    const bool inplace =
-        g_test_inplace.load(std::memory_order_relaxed) ||
-        (g_test_enabled.load(std::memory_order_relaxed) &&
-         !g_icon_keep_original.load(std::memory_order_relaxed));
+    // 0.17.0 起只做原地替换：设置页这类缓存了原始类实例的界面只有改原字符本身才会变，
+    // 而纯追加变体实机加载会崩（0.10.8 实测）。
+    const bool inplace = true;
     IconTestMovie* movie = nullptr;
     {
         std::lock_guard<std::recursive_mutex> lock(g_test_mutex);
@@ -667,7 +736,7 @@ void serve_test_movie(void* out, const char* movie_name) {
                     static bool read_logged = false;
                     if (!read_logged) {
                         read_logged = true;
-                        log("图标测试: 读不到影片字节（地址 0x%llX，%zu 字节）",
+                        log("图标: 读不到影片字节（地址 0x%llX，%zu 字节）",
                             static_cast<unsigned long long>(source), source_len);
                     }
                     trace_stage("serve:fail_read");
@@ -743,19 +812,14 @@ void assign_movie_answer(void* out, const std::vector<std::uint8_t>* bytes,
     g_test_served.fetch_add(1, std::memory_order_relaxed);
 }
 
-// 按名加载（kind 3）：按开关挑变体交回去。开关打开 → 原地替换变体（连缓存了原始类
-// 实例的界面也会变 TEST）；开关关闭 → 纯追加变体（视觉回到原版，已加载的界面要等
-// 重载）。变体没建过就从 kind 0 存下的原始字节现建一份。
+// 按名加载（kind 3）：只交回原地替换变体。变体没建过就从 kind 0 存下的原始字节现建一份。
 void serve_cached_movie(void* out, const char* movie_name) {
     if (!g_test_ready.load(std::memory_order_relaxed) || g_icon_base == nullptr ||
         out == nullptr) {
         return;
     }
     trace_stage("serve:cached_enter");
-    const bool inplace =
-        g_test_inplace.load(std::memory_order_relaxed) ||
-        (g_test_enabled.load(std::memory_order_relaxed) &&
-         !g_icon_keep_original.load(std::memory_order_relaxed));
+    const bool inplace = true;
     // 只拿指针：IconTestMovie 由 g_test_movies 里的 unique_ptr 常驻持有，字节在那之后
     // 不再改动，把副本留在局部 vector 里会让加载器读到已释放的内存。
     const std::vector<std::uint8_t>* bytes = nullptr;
@@ -987,7 +1051,7 @@ bool install_get_definition_hook(std::uint8_t* base) {
                         g_prev_get_definition = reinterpret_cast<GetDefinitionFn>(dest);
                         g_get_definition_target = target;
                         g_get_definition_active = true;
-                        log("图标测试: 启动器已钩过 getDefinition，改为接力它的跳转"
+                        log("图标: 启动器已钩过 getDefinition，改为接力它的跳转"
                             "（目标 +0x%llX，中转页 %p）",
                             static_cast<unsigned long long>(
                                 reinterpret_cast<std::uintptr_t>(dest) -
@@ -1001,7 +1065,7 @@ bool install_get_definition_hook(std::uint8_t* base) {
         }
         if (!mismatch_logged) {
             mismatch_logged = true;
-            log("图标测试: getDefinition 的入口字节不匹配（可能已被别的启动器钩过），跳过重定向；"
+            log("图标: getDefinition 的入口字节不匹配（可能已被别的启动器钩过），跳过重定向；"
                 "读到 %02X %02X %02X %02X %02X %02X %02X",
                 bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6]);
         }
@@ -1014,18 +1078,18 @@ bool install_get_definition_hook(std::uint8_t* base) {
     const MH_STATUS status =
         MH_CreateHook(target, reinterpret_cast<void*>(&detour_get_definition), &original);
     if (status != MH_OK && status != MH_ERROR_ALREADY_CREATED) {
-        log("图标测试: getDefinition 挂钩失败（MH_STATUS=%d）", static_cast<int>(status));
+        log("图标: getDefinition 挂钩失败（MH_STATUS=%d）", static_cast<int>(status));
         return false;
     }
     if (status == MH_OK && MH_EnableHook(target) != MH_OK) {
         MH_RemoveHook(target);
-        log("图标测试: getDefinition 启用失败");
+        log("图标: getDefinition 启用失败");
         return false;
     }
     g_prev_get_definition = reinterpret_cast<GetDefinitionFn>(original);
     g_get_definition_target = target;
     g_get_definition_active = true;
-    log("图标测试: 已挂钩 getDefinition（+0x%llX），开关打开后把图标类重定向到测试类",
+    log("图标: 已挂钩 getDefinition（+0x%llX），开关打开后把图标类重定向到测试类",
         static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(target) -
                                         reinterpret_cast<std::uintptr_t>(base)));
     return true;
@@ -1122,12 +1186,11 @@ void detour_movie_address(void* self, void* out, const void* location) {
         g_other_movie_count.fetch_add(1, std::memory_order_relaxed);
     }
 
-    // 屏蔽打开、测试关着：直接调用游戏原版构建函数，新加载的图标影片就是游戏原版美术。
-    // 屏蔽关着（两个开关都关）：接力启动器，交回启动器自己的影片——界面从头到脚都是
-    // 启动器美术，这时不能重定向到 vise_orig（否则“都关着”也会显示成原版图标）。
-    const bool bypass = g_icon_block.load(std::memory_order_relaxed) &&
-                        !g_test_enabled.load(std::memory_order_relaxed) && (is_icon || !named);
-    MovieAddressFn target = bypass ? g_original_movie_address : g_prev_movie_address;
+    // 高级控制关着：一字不改，接力启动器自己的影片——界面从头到脚都是启动器美术。
+    // 高级控制开着：直接调用游戏原版构建函数，拿到游戏原版影片，再由下面把按键图标
+    // 换成 advance_control\icon 里的图片。
+    const bool bypass = !g_icon_block.load(std::memory_order_relaxed);
+    MovieAddressFn target = bypass ? g_prev_movie_address : g_original_movie_address;
     if (target == nullptr) {
         target = g_original_movie_address;
     }
@@ -1135,19 +1198,14 @@ void detour_movie_address(void* self, void* out, const void* location) {
         return;
     }
     target(self, out, location);
-    // kind 0 是游戏自己把图标影片读进内存的时机：先留一份，后面克隆原版美术要用。
-    if (kind == 0) {
-        capture_icon_answer(out);
-    }
     if (bypass) {
         g_icon_bypass_count.fetch_add(1, std::memory_order_relaxed);
-        // 交回的就是游戏原版影片，不再做任何改写。
         return;
     }
-    // 【图标替换测试】/【图标屏蔽】共用同一份改写：
-    //   kind 0 = 存储刚把影片读进内存（答案指向真实影片字节），只缓存、不改答案；
-    //   kind 3 = 按名字加载图标影片，交回缓存的变体（没有就现改）。
+    // kind 0 = 存储刚把影片读进内存（答案指向真实影片字节），只缓存、不改答案；
+    // kind 3 = 按名字加载图标影片，交回改写后的变体（没有就现改）。
     if (kind == 0) {
+        capture_icon_answer(out);
         serve_test_movie(out, nullptr);
         return;
     }
@@ -1243,8 +1301,7 @@ bool install_icon_hook() {
             "打开【屏蔽启动器按键图标】后直通游戏原影片",
             static_cast<unsigned long long>(slot_value));
     }
-    // getDefinition 只用于【图标替换测试】的重定向；装不上不影响屏蔽功能。
-    install_get_definition_hook(base);
+    // 0.17.0 起只做原地替换，getDefinition 重定向这条链路保留但不再安装。
     return true;
 }
 
@@ -1269,7 +1326,6 @@ void refresh_icon_slot() {
 
 void uninstall_icon_hook() {
     g_icon_block.store(false, std::memory_order_relaxed);
-    g_test_enabled.store(false, std::memory_order_relaxed);
     uninstall_get_definition_hook();
     if (!g_icon_active) {
         return;
@@ -1306,9 +1362,6 @@ void apply_icon_block(bool on, bool save) {
     g_rt.icon_block.store(on, std::memory_order_relaxed);
     g_icon_block.store(on, std::memory_order_relaxed);
     if (!on) {
-        // 屏蔽关掉之后测试就没有意义了：测试的“替换”是拿屏蔽后的原版影片做基准的。
-        g_rt.icon_test.store(false, std::memory_order_relaxed);
-        g_test_enabled.store(false, std::memory_order_relaxed);
         g_trace_enabled.store(g_rt.debug.load(std::memory_order_relaxed),
                               std::memory_order_relaxed);
     }
@@ -1328,60 +1381,4 @@ void apply_icon_block(bool on, bool save) {
 
 void on_icon_toggle(void* /*user*/, std::int32_t enabled) {
     g_rt.icon_pending.store(enabled != 0 ? 1 : -1, std::memory_order_relaxed);
-}
-
-// 【图标替换测试】的开关处理：影片改写是必需的，getDefinition 重定向是加分项。
-// 测试不要求图标屏蔽打开：屏蔽关着时我们接力启动器的影片（原样保留它的图标），
-// 只在它交回的那份影片上追加测试类；屏蔽打开时则直接用游戏原版影片追加。
-void apply_icon_test(bool on, bool save) {
-    if (on && !g_icon_active) {
-        install_icon_hook();
-    }
-    if (on && !g_icon_active) {
-        g_rt.icon_test.store(false, std::memory_order_relaxed);
-        g_test_enabled.store(false, std::memory_order_relaxed);
-        sync_toggle_state();
-        log("图标测试: 打开失败 —— 还没接管图标影片（需要游戏镜像 1.0.2.1 和 "
-            "+0x0062F3388 的指针槽）");
-        return;
-    }
-    if (on && !g_get_definition_active) {
-        install_get_definition_hook(g_icon_base);
-    }
-    if (on && !g_test_ready.load(std::memory_order_relaxed)) {
-        g_rt.icon_test.store(false, std::memory_order_relaxed);
-        sync_toggle_state();
-        log("图标测试: 打开失败 —— 影片改写器自检没通过（见启动日志）");
-        return;
-    }
-    if (on && !g_icon_block.load(std::memory_order_relaxed)) {
-        // 测试必须配合“图标屏蔽”：屏蔽关着时影片是启动器画的，替换测试不应该生效。
-        g_rt.icon_test.store(false, std::memory_order_relaxed);
-        g_test_enabled.store(false, std::memory_order_relaxed);
-        sync_toggle_state();
-        log("图标测试: 打不开 —— 先打开【图标屏蔽】再开测试（测试要配合屏蔽使用）");
-        return;
-    }
-    g_rt.icon_test.store(on, std::memory_order_relaxed);
-    g_test_enabled.store(on, std::memory_order_relaxed);
-    g_trace_enabled.store(on || g_rt.debug.load(std::memory_order_relaxed),
-                          std::memory_order_relaxed);
-    sync_toggle_state();
-    if (save) {
-        save_config();
-    }
-    if (on && !g_get_definition_active) {
-        log("图标测试: 已打开（降级模式）—— getDefinition 没装上，只有之后重新加载图标影片的"
-            "界面会变 TEST");
-    } else {
-        log("图标测试: %s",
-            on ? "已打开 —— 之后加载的图标影片会换成测试图片（包括设置页）；已经在屏幕上画好的"
-                 "提示要等界面重新加载图标影片才会变（打开一下设置页等界面即可）"
-               : "已关闭 —— 之后加载的图标影片回到原版；已经在屏幕上画好的提示要等界面重新加载"
-                 "图标影片才会恢复");
-    }
-}
-
-void on_icon_test_toggle(void* /*user*/, std::int32_t enabled) {
-    g_rt.icon_test_pending.store(enabled != 0 ? 1 : -1, std::memory_order_relaxed);
 }

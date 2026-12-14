@@ -8,14 +8,14 @@
 | `ac_common.hpp` | 跨模块共享的类型、全局与只读工具（路径/PE/读取） |
 | `ac_input.cpp` | 输入屏蔽：键盘/鼠标/XInput/GameInput/DirectInput 钩子与按键映射注入 |
 | `ac_menu.cpp` | 菜单注册/注销、开关回调 |
-| `ac_icon.cpp` | 图标影片钩子、`getDefinition` 重定向、原版美术缓存 |
+| `ac_icon.cpp` | 图标影片接管、按 `icon\<键名>` 替换图标、原片缓存 |
 | `ac_gfx.cpp` | GFX 字节层：tag 解析、克隆原版字符、TEST/色块拼图、PNG 解码 |
 | `ac_camera.cpp` | 相机自动回正、原生 1:1 鼠标瞄准（`look_pull`） |
 | `ac_state.cpp` | 玩家/载具 ECS 状态 |
 | `ac_util.cpp` | 路径、日志、ini、只读内存读取等基础件 |
 | `keymap.cpp` / `keymap.hpp` | keymap.ini 解析、八状态切表、诊断输出 |
 | `advance_abc.hpp` | AS3 `DoABC` 生成器（`getDefinition` 能查到的空类；与启动器 vodka 的 `abc.rs` 逐字节对齐） |
-| `advance_control-test-icon.png` | 64×64 测试图（橙蓝棋盘格）。复制到 `.asi` 同目录可作为【图标替换测试】的图片素材 |
+| `icon\<键名>.png` | 按键图标素材（键名见 2.6，如 `W.png`、`Space.png`、`Mouse1.png`），运行时从 `advance_control\icon\` 读 |
 | `README.md` | 本文件 |
 
 共享依赖仍在 `custom-plugins/` 下：`../custom-plugins/player_state.hpp`（玩家状态）、`../custom-plugins/third_party/minhook/`（x64 API 钩子，BSD-2-Clause）、`../sdk/include`（VISE 插件 ABI）。构建脚本仍是 `custom-plugins/CMakeLists.txt` 里的 `advance_control_asi` 目标，只是源文件路径指向本目录。
@@ -26,12 +26,11 @@
 
 ## 1. 功能
 
-菜单在 **F4 → 扩展与自定义菜单 → 高级控制**，共 8 项：
+菜单在 **F4 → 扩展与自定义菜单 → 高级控制**：5 个开关 + 1 个热重载动作 + 1 行只读状态。
 
 | 菜单项 | ini 键 | 默认 | 作用 |
 |---|---|---|---|
-| 开启高级控制 | `enabled` | 关 | 屏蔽非白名单调用方的键盘 / 鼠标 / 手柄读取；**图标屏蔽跟随本开关**（`icon_block` 变量保留、自动同步） |
-| 图标替换测试（全换成测试图片） | `icon_test` | 关 | 把按键提示图标换成测试图片；**必须配合开启高级控制** |
+| 开启高级控制 | `enabled` | 关 | 屏蔽非白名单调用方的键盘 / 鼠标 / 手柄读取；**同时启用按键图标替换**（0.17.0 起没有单独的图标开关） |
 | 关闭步行摄像机自动回正 | `camera_walk_disable` | 开 | 见下 |
 | 关闭地面载具摄像机自动回正 | `camera_ground_disable` | 开 | 见下 |
 | 关闭飞机摄像机自动回正 | `camera_air_disable` | 开 | 见下 |
@@ -41,19 +40,16 @@
 
 紧急关闭：**Ctrl+Alt+Shift+F12**。开关状态写回 `.asi` 同目录的 `advance_control.ini`。
 
-### 开关矩阵（图标部分）
+### 图标怎么换（0.17.0）
 
-| 高级控制（`icon_block`） | `icon_test` | 新加载的图标影片（含设置页） | 已加载界面里**新建**的提示 |
-|---|---|---|---|
-| 0 | 0 | 启动器影片（原样追加两套类，视觉=启动器美术） | 启动器美术（不重定向） |
-| 1 | 0 | 游戏原版构建函数 → 游戏原版影片 | `getDefinition` → `vise_orig.*`（游戏原版美术） |
-| 1 | 1 | 启动器影片的**原地替换变体**（原字符定义换成测试图） | `getDefinition` → `vise_test.*`（测试图） |
+| 高级控制 | 新加载的图标影片 | 已经画在屏幕上的提示 |
+|---|---|---|
+| 关 | 启动器影片，一字不改直接接力 | 启动器美术 |
+| 开 | 游戏原版影片 + 按 `advance_control\icon\` 里的图**原地替换**图标 | 等界面重新加载图标影片（例如退出设置再进）才换 |
 
-注意：
-
-- 已经**画在屏幕上**的提示不会自己重画，要等界面重新加载图标影片（例如退出设置再进）。
-- `icon_test=1` 但高级控制关着：启动时强制关测试并写日志；菜单里点测试也会被拒绝。
-- 关掉高级控制时测试自动关（它依赖图标屏蔽才有意义）。
+- 一个按钮绑了多个键时，只用**第一条**绑定去找图（`X = R, F` → `R.png`）。
+- 没放图的按钮保持原版 Xbox 图标，不会变白。
+- 支持 `.png` / `.jpg` / `.jpeg` / `.bmp`，最长边超过 256 会等比缩小。
 
 ---
 
@@ -81,61 +77,26 @@
 
 插件在入口接管同一个槽：
 
-- 屏蔽开 → 直接调用镜像里的原构建函数（`+0x001A30040`，12 字节 prologue `41 57 41 56 56 57 53 48 83 EC 40 48`）；
-- 屏蔽关 → 继续调用接管前的那个函数，启动器功能照旧。
+- 高级控制关 → 原样接力接管前的那个函数，启动器美术照旧，插件一个字节都不动；
+- 高级控制开 → 直接调用镜像里的原构建函数（`+0x001A30040`，12 字节 prologue `41 57 41 56 56 57 53 48 83 EC 40 48`），拿到游戏原版影片，再按 2.4 就地替换图标。
 
-**不能**“链到启动器再改答案”：启动器的 `getDefinition` 钩子会在它的 serve 里把图标类的 `EXPORTED` 位置位，之后即使把地址换成原影片，图标类仍会被重定向到只存在于它副本里的 `platform_live.*` 类，图标反而全丢。
+只在打开时改写，所以关着时启动器的 `getDefinition` 重定向完全不受影响；0.17.0 起插件也不再安装 `getDefinition` 钩子（`vise_test.*` / `vise_orig.*` 那套随之退役）。
 
 启动器后装钩子覆盖指针槽时，插件每秒检查一次并重新接管；卸载时把槽恢复成接管前的值。找不到 1.0.2.1 或 prologue 不匹配会跳过接管并在 `vise.log` 说明。
 
-### 2.4 图标替换测试（影片改写 + 类重定向）
+### 2.4 按键图标替换（0.17.0）
 
-核心是两步：**改写图标影片**，以及**在 `getDefinition` 上按开关改名**。
+`kind 0`（存储刚把影片读进内存）：先把答案里的原片截获下来（见 2.5），答案原样交回（换长度会让存储越界，实测图标变白）。
+`kind 3`（按名字加载图标影片）：用截获的原片构建改写变体，交回 `memory:$<新地址>,<长度>,0:darner:…`。
 
-#### 影片来源
+改写规则：
 
-`detour_movie_address` 处理 `kind`：
+1. 在 GFX 里定位第一个 `DefineShape3` / `DefineSprite`，新字符定义插在 `FileAttributes` / `Metadata` / 背景色之后（插到最前会把必须是第一个 tag 的 `FileAttributes` 挤掉，整片失效）；
+2. 遍历 `platform_xbsx.input_icons.Main_Button_<N>`：`N` 按 XInput 顺序取按钮（`1→A, 2→B, 3→X, 4→Y, 5→LB, 6→RB, 7→LT, 8→RT, 9→LS, 10→RS, 11→上, 12→下, 13→左, 14→右, 15→View, 16→Menu`），再问 keymap 这个按钮**第一条**绑定的是哪个键，去 `advance_control\icon\<键名>.png` 找图；没图就跳过，该按钮保持原版图标；
+3. 图片按 16×16 网格采样、每通道量化到 5 位、同色矩形贪心合并，画成一张 `DefineShape3` + 只含一个子对象的 `DefineSprite`（多子对象精灵、`DefineBitsLossless2` 位图填充实测画不出来 / 会崩）；
+4. **只做原地替换**：把原图标 sprite 的定义换成我们的，类名、导出表、字符 id 全都不动——所以不需要 `getDefinition` 重定向，已经加载过的界面重开时也会跟着变。
 
-- `kind 0` = 存储刚把影片读进内存（答案形如 `memory:$<地址,16 位 hex>,<长度>,<尾串>`），此时影片本体可读；
-- `kind 3` = 按名字加载（`platform_xbsx.input_icons...`），答案地址指向的不一定是原始 GFX 字节（常常是 `RBF0` 或 zlib 缓冲）。
-
-分派规则：
-
-- 屏蔽开 + 测试关：整体 bypass 到游戏原版构建函数，答案原样透传（不 parse、不改写）；
-- 其它情况：走启动器（或原函数），然后在答案上做改写。
-
-`kind 0` 一律处理：先尝试截获**游戏原版**图标影片（见 2.5），再校验 GFX 头、缓存原始字节、构建变体，但**答案原样交回**（换长度会让存储越界，实测图标变白）。
-
-#### 影片改写
-
-`gfx_augment_icon_movie` 在 GFX/SWF 里：
-
-1. 定位第一个 `DefineShape3` / `DefineSprite`，把新增字符定义插在它前面（必须在 `FileAttributes` / `Metadata` / 背景色之后——插到最前会把必须是第一个 tag 的 `FileAttributes` 挤掉，整片失效）；
-2. 为每个 `platform_xbsx.input_icons.Main_Button_<N>` 追加两套类：`vise_test.*`（测试图）与 `vise_orig.*`（原版美术副本），各 38 个；
-3. 追加一张 `SymbolClass`（tag 76）和一张 `ExportAssets`（tag 56），各 76 项（测试类 38 + 原版类 38），再追加一段 `DoABC`（`advance_abc.hpp` 生成空类，继承影片自带的 `mx.core.SpriteAsset`），否则 `getDefinition` 查不到 AS3 类；
-4. 变体两种：**纯追加**（原字符定义不动，视觉仍是原版）与**原地替换**（把原图标 sprite 的定义换成我们的），按“源地址 + 长度 + 是否原地替换”缓存。
-
-图标美术的编码（这版 Scaleform 实测能画的形态）：
-
-- 每个图标 = **一张** `DefineShape3`（每种颜色一个填充样式，每个矩形一条轮廓）+ **只含一个子对象**的 `DefineSprite`（`PlaceObject2` 摆进去，body 约 15 字节，带放置矩阵时 22 字节）；
-- 记录字段顺序必须 `flags(0b00011) → moveto(NumBits + x,y) → 填充索引(fill_bits 位，1 起) → 四条边`；顺序反了整条形状画不出来；
-- 测试图按 16×16 网格采样，每通道量化到 5 位，同色矩形贪心合并；
-- 多子对象精灵、每格一张形状都画不出来（实测图标位置全空）；`DefineBitsLossless2`（tag 36）+ `0x41` 位图填充会让游戏崩溃——都不用了；
-- 所有图标统一尺寸：取整部影片里图标格子的最大边长（`icon_test_cell` 可强制），图片等比放进格子、居中；
-- 原版副本：精灵连放置矩阵一起复制、子形状也克隆、只改角色 id（`gfx_make_sprite_like` / `clone_original`）。
-
-#### 类重定向
-
-挂钩 `ApplicationDomain.getDefinition`（`0x0058F2B90`，prologue `56 57 53 48 83 EC 60`）。命中 `platform_xbsx.input_icons.Main_Button_*` 且 `icon_block` 打开时，改查：
-
-- 测试开 → `vise_test.input_icons.Main_Button_<N>`；
-- 测试关 → `vise_orig.input_icons.Main_Button_<N>`。
-
-命中判断：结果的 `Value` 布局（kind 在首 dword 低 5 位、`0xC` 表示对象、对象指针在 `+0x10`）非 0。查不到就退回原名。
-
-屏蔽关着时**完全不重定向**——两个开关都关必须保持启动器美术（0.11.6 修的：0.11.4/0.11.5 无条件重定向到 `vise_orig`，导致“都关着也显示原版”）。
-
-入口已经是 5 字节 `E9 rel32`（启动器 inline 钩子）时接力：解析目标、在入口附近分配中转页写 `mov rax, detour; jmp rax`，卸载时还原这 5 字节并释放中转页。
+日志里能看到每个图标的映射结果：`按键图标: platform_xbsx.input_icons.Main_Button_3（第 3 号图标）-> 按钮 X -> 键 R -> …\icon\R.png 32x32`；没图时是 `按键图标: … 绑的是 R，但 …\icon 里没有这张图（这个按钮保持原版图标）`。
 
 ### 2.5 原版美术的截获
 
@@ -145,7 +106,7 @@
 - 存成 `.asi` 同目录的 `advance_control-original-icons.gfx`（已存在就不覆盖；启动时读回来，失败打日志）；
 - 建 `vise_orig.*` 时先在它里面按类名找定义克隆，找不到（或没有文件）才退回从当前影片克隆该图标自己的定义。
 
-所以第一次以 `icon_block=1` 启动后，`plugins/` 目录里会出现这个文件；之后重定向能用上真正的 Xbox 图标美术。
+所以第一次以高级控制启动后，`advance_control\` 目录里会出现 `advance_control-original-icons.gfx`；它是改写变体的源片，启动时读回来复用（不再生成 `vise_orig.*` 类）。
 
 ### 2.6 按键映射（keymap.ini）
 
@@ -158,7 +119,7 @@
 - 状态每 0.15 秒从 `player_state.hpp` 采一次：`menu（光标可见） > phone（手机界面开着） > parachute(伞 1..2) > swimming > bicycle > vehicle_air > vehicle_land > aiming > melee > on_foot`；坐载具时瞄准 / 近战不单独算状态。
 - **菜单状态**（0.14.0）：主菜单 / 暂停菜单和游戏内是两张不同的表。检测判据是“系统光标可见 + 前台窗口属于本进程 + 光标落在该窗口矩形内”（`CURSORINFO` + `GetForegroundWindow` + `GetWindowRect`/`PtInRect`），命中就切到 `[menu]`、优先级最高。这样启动器把鼠标左键当成手柄 A 的行为在【高级控制】打开时被挡掉，用户可以在 `[menu]` 里把 A 绑到回车（`A = Enter`）用键盘确认菜单。`[menu]` 没有回退：不写这一段，菜单里所有键都不映射。状态调试后缀会显示 `菜单=1`；0.14.4 起只认游戏自己的菜单（主菜单 / 暂停菜单），F4 的 VISE 菜单不算——诊断 `gmenu:` 行给出 `open/show/inside/fg_ours/state_ok` 与 `cam_stall/cam_idle`。
 - **手机状态**（0.16.0 / 0.16.1 修正）：手机界面打开时切到 `[phone]`。判据要两个原生一起看：`MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE` 只在举起手机那一瞬返回 1，界面还开着就回 0 了；`MOBILE::_GET_MOBILE_PHONE_STATE_FOR_PED` 在界面开着期间稳定为 9（收起后回 0 / -1）。0.16.0 只看前者，`[phone]` 只亮一秒，所以按 Backspace 没反应、方向键也操作不了手机；0.16.1 改成“任一为真”。原始值记在诊断 `ps:` 行的 `手机=1(状态N)` 里。手机界面的“返回 / 收起手机”是手柄 B，模板里默认 `B = Backspace`；`[phone]` 里没写的键沿用 `[on_foot]`，写了的逐键覆盖，要禁用就写 `none`。
-- 文件名：优先 `keymap.ini`，其次模板里写的 `advance_control-keymap.ini`，都没有时退回 `keymap.template.ini`；三者都放 `.asi` 同目录。启动时一个都没找到的话，tick 每秒重试一次（不会刷日志），后放进去的文件不用重启游戏就能生效。
+- 文件名：优先 `advance_control\keymap.ini`（0.17.0 起的统一数据目录），其次 `.asi` 同目录的 `keymap.ini` / `advance_control-keymap.ini`。启动时一个都没找到的话，tick 每秒重试一次（不会刷日志），后放进去的文件不用重启游戏就能生效。
 - 格式是 `[sticks]` + 十个状态段 + `按钮 = 键1, 键2`；解析器容忍 BOM、注释（`;` / `#` / `//`）、大小写、段名下划线；未知按钮 / 键名会让整份文件**加载失败并保留上一份**（避免手滑清空绑定），未知段只告警。
 - 状态表是**逐键覆盖**（0.15.0）：当前状态表里写了的按钮就用它，`= none` 表示这个状态显式不映射，留空就沿回退链沿用上一张表的绑定。回退链：`[aiming]`、`[melee]` → `[on_foot]`；`[bicycle]`、`[vehicle_water]` → `[vehicle_land]`；`[swimming]`、`[parachute]`、`[phone]` → `[on_foot]`；`[menu]` 不回退（菜单里没写的键就是没有）。这样 `[melee]` 只写 `X = Mouse1` 时，蹲下 / 手电 / 地图仍然沿用 `[on_foot]`，不会因为按了一下近战就整片失灵。
 - `[mouse]`（0.12.6）：`RightStick=1` 打开“鼠标移动 → 右摇杆”。每帧把 raw input 的 `lLastX/lLastY` 乘上 `Sensitivity`（百分比，100 ≈ 20 像素/帧打满）变成右摇杆偏转，累计转角和鼠标总位移成正比；`InvertY=1` 反转上下。和键盘摇杆同时按着时取幅度大的一侧。鼠标按键仍写在状态表里（`Mouse1`-`Mouse5`）。
@@ -170,42 +131,35 @@
 - 键名支持 A-Z、0-9、F1-F24、Space/Enter/Tab/Esc/方向键、`Shift`/`Ctrl`/`Alt`（不分左右）、`LShift`/`RShift`/`LCtrl`/`RCtrl`/`LAlt`/`RAlt`（左右分开，也认 `Left Shift`/`Right Control` 这种带空格的写法）、`Mouse1`-`Mouse5`、`WheelUp`/`WheelDown`（滚轮由 raw input 钩子累计后每帧取走）。
 - 热重载：tick 每秒比较文件时间（`GetFileAttributesExW` 的 `ftLastWriteTime`），变化就重读；菜单【热重载按键绑定】调 `force_reload()`；成功后日志 `按键映射: 已加载 keymap.ini，共 N 条绑定`。
 - 状态切换日志 `按键映射: 状态表 → …`，同一状态 2 秒内不重复；解析告警随加载日志一起打。
-- 诊断文件：`.asi` 同目录的 `advance_control-keymap.txt`（UTF-8 带 BOM，记事本能直接打开；**有变化才写**，不刷屏——开关、状态切换、按键按下/松开、计数第一次变化各留一块），每块以 `[时:分:秒.毫秒] 原因 block=… loaded=… calls=… applied=…` 开头，包含 `block=`（屏蔽是否打开）、`loaded=`、`calls=`（游戏在屏蔽中读手柄的次数）、`applied=`（真正叠上映射的次数），以及当前状态 / 生效的表 / 合成出的按钮与摇杆 / 每条绑定按键的 `(1)`、`(0)`。0.12.2 起另有 `xinput:`（`state`/`state_ex`/`caps` 各自被调用多少次）、`caller:`（屏蔽中是谁在读手柄，按模块名归类）与 `modules:`（`GameInput`/`dinput8`/`xinput1_3` 等是否加载）；0.12.3 再加 `input:`（游戏侧读键盘 `kb`、原始输入 `raw_kbd/raw_mouse/raw_hid/raw_buf` 各多少次——全 0 说明它根本不走这些 API）和 `mods:`（进程里名字带 input/hid/sdl/steam/x360 的模块清单）——用来判断游戏到底走哪条输入路径；0.13.3 起 `gameinput:` 行给出 `hooked=`（是否接管）、`read_m/read_p/read_k`（游戏请求鼠标/手柄/键盘读数的次数）、`mouse=`（真正读鼠标状态次数）、`zeroed=`（被清掉按键的帧数）、`key=`/`trimmed=`（键盘读数与被剔掉鼠标键的次数）、`raw=`（游戏自己解析 HID 报文的次数）、`dinput=`（`DirectInput8Create` 调用次数）——`read_m`/`mouse` 都不涨、`raw` 涨，说明游戏绕过了 `GetMouseState`，要另找路径。0.13.4 起还有 `exe:` 行（主模块路径、基址、`pe=` 是否 PE 映像、`look=preset/mismatch` 与 RVA `0x00E4E3D0` 处的 8 字节），`native:` 行加 `src=`（1=RVA 直挂、2=特征码兜底、3=跟随 E9 跳转）与 `mh=`（最近一次 `MH_CreateHook` 返回值，非 0 即失败原因）；0.13.6 起 `game:` 行尾加 `jump=`（E9 跳转目标，0=没有），`input:` 行加 `raw_pass=`（备用通路放行的鼠标位移次数）。0.13.7 起 `gameinput:` 行再加 `dinput_state=`/`dinput_zero=`（DirectInput 设备读状态次数 / 被清掉按键的次数）与 `msg=`/`msg_drop=`（`PeekMessage` 调用次数 / 被丢掉的鼠标按键消息条数）——这两组数就是判断左右键到底从哪条路径进来的依据。文件超过 1 MB 会自动清空重写。 0.14.8 起每次合成结果后还有一行 `stat:`，记每个按钮“按下边缘次数(按下帧数)”（例如 `X=5(37)`），按几次就应该是几次；边缘数明显偏少说明采样丢了。0.16.0 起首行后面多一行 `ps:`：角色状态一行，手机拿在手上时里面会出现 `手机=1(状态N)`，用来确认手机检测本身生效了。
+- 诊断文件：`advance_control\advance_control-keymap.txt`（UTF-8 带 BOM，记事本能直接打开；**有变化才写**，不刷屏——开关、状态切换、按键按下/松开、计数第一次变化各留一块），每块以 `[时:分:秒.毫秒] 原因 block=… loaded=… calls=… applied=…` 开头，包含 `block=`（屏蔽是否打开）、`loaded=`、`calls=`（游戏在屏蔽中读手柄的次数）、`applied=`（真正叠上映射的次数），以及当前状态 / 生效的表 / 合成出的按钮与摇杆 / 每条绑定按键的 `(1)`、`(0)`。0.12.2 起另有 `xinput:`（`state`/`state_ex`/`caps` 各自被调用多少次）、`caller:`（屏蔽中是谁在读手柄，按模块名归类）与 `modules:`（`GameInput`/`dinput8`/`xinput1_3` 等是否加载）；0.12.3 再加 `input:`（游戏侧读键盘 `kb`、原始输入 `raw_kbd/raw_mouse/raw_hid/raw_buf` 各多少次——全 0 说明它根本不走这些 API）和 `mods:`（进程里名字带 input/hid/sdl/steam/x360 的模块清单）——用来判断游戏到底走哪条输入路径；0.13.3 起 `gameinput:` 行给出 `hooked=`（是否接管）、`read_m/read_p/read_k`（游戏请求鼠标/手柄/键盘读数的次数）、`mouse=`（真正读鼠标状态次数）、`zeroed=`（被清掉按键的帧数）、`key=`/`trimmed=`（键盘读数与被剔掉鼠标键的次数）、`raw=`（游戏自己解析 HID 报文的次数）、`dinput=`（`DirectInput8Create` 调用次数）——`read_m`/`mouse` 都不涨、`raw` 涨，说明游戏绕过了 `GetMouseState`，要另找路径。0.13.4 起还有 `exe:` 行（主模块路径、基址、`pe=` 是否 PE 映像、`look=preset/mismatch` 与 RVA `0x00E4E3D0` 处的 8 字节），`native:` 行加 `src=`（1=RVA 直挂、2=特征码兜底、3=跟随 E9 跳转）与 `mh=`（最近一次 `MH_CreateHook` 返回值，非 0 即失败原因）；0.13.6 起 `game:` 行尾加 `jump=`（E9 跳转目标，0=没有），`input:` 行加 `raw_pass=`（备用通路放行的鼠标位移次数）。0.13.7 起 `gameinput:` 行再加 `dinput_state=`/`dinput_zero=`（DirectInput 设备读状态次数 / 被清掉按键的次数）与 `msg=`/`msg_drop=`（`PeekMessage` 调用次数 / 被丢掉的鼠标按键消息条数）——这两组数就是判断左右键到底从哪条路径进来的依据。文件超过 1 MB 会自动清空重写。 0.14.8 起每次合成结果后还有一行 `stat:`，记每个按钮“按下边缘次数(按下帧数)”（例如 `X=5(37)`），按几次就应该是几次；边缘数明显偏少说明采样丢了。0.16.0 起首行后面多一行 `ps:`：角色状态一行，手机拿在手上时里面会出现 `手机=1(状态N)`，用来确认手机检测本身生效了。
 
 ---
 
 ## 3. `advance_control.ini`
 
 ```ini
-enabled=1              ; 输入屏蔽；图标屏蔽跟随它
+enabled=1              ; 输入屏蔽 + 按键图标替换
 debug=0                ; 详细日志 + trace
-icon_block=0           ; 兼容键：启动时被 enabled 覆盖，只影响图标部分
+icon_block=1           ; 兼容键：启动时被 enabled 覆盖
 virtual_pad=1          ; 1=映射表加载后手柄常驻（可中途开关高级控制）；0=启动前必须打开
-icon_test=0            ; 图标替换测试（需要高级控制打开）
-icon_test_inplace=0    ; 强制所有加载都用原地替换变体
-icon_test_keep_original=0 ; 只重定向、绝不动原字符定义
-icon_test_image=3      ; 测试图呈现方式，见下
-icon_test_cell=0       ; 0=自动取整片最大格子；>0 强制格子边长（twips）
 camera_walk_disable=1
 camera_ground_disable=1
 camera_air_disable=1
 camera_boat_disable=1
 ```
 
-按键映射不在 `advance_control.ini` 里，而是单独的 `keymap.ini`（见 2.6 节）。
+0.17.0 起，插件生成的所有文件都在 `.asi` 同目录的 `advance_control\` 文件夹里（没有就自动创建）：
 
-`icon_test_image`：
-
-| 值 | 含义 |
+| 文件 | 内容 |
 |---|---|
-| `3`（默认） | 色块拼图：把图缩成 16×16 色块、用纯色矩形画 |
-| `4` | 整格一个洋红色块（诊断：验证“一张形状 + 一个子对象”） |
-| `5` | 四象限四色（诊断：验证多颜色填充） |
-| `1` | 旧档：只加 `DefineBitsLossless2` 标签，形状仍画字母（对照用） |
-| `0` | 旧档：完全不碰位图，纯字母 TEST |
-| `2` | 已退役：位图填充（`DefineBitsLossless2` + `0x41` 填充）会崩，ini 里读到 2 一律按 3 处理 |
+| `advance_control\keymap.ini` | 按键映射（见 2.6） |
+| `advance_control\icon\<键名>.png` | 按键图标素材 |
+| `advance_control\advance_control-keymap.txt` | 按键映射诊断（有变化才写） |
+| `advance_control\advance_control-original-icons.gfx` | 截获的游戏原版图标影片 |
+| `advance_control\advance_control-input_icons*.gfx` | 改写变体 dump（排查用） |
+| `advance_control\advance_control-trace.txt` | `debug=1` 时的分步 trace |
 
-图片：`.asi` 同目录的 `advance_control-test-icon.png`（也支持 `.jpg` / `.bmp`），最长边超过 256 会等比缩小；没有就用内置 64×64 四色图案（四色方块 + 白边 + 中心黑点）。换图后重启游戏生效。
+旧的 `advance_control.ini` 仍在 `.asi` 同目录；`keymap.ini` 也还认 `.asi` 同目录那一份（方便升级），但优先用数据文件夹里的。
 
 ---
 
@@ -215,7 +169,7 @@ camera_boat_disable=1
 
 - 接管：`图标: 检测到启动器图标钩子 …已接管指针槽` / `图标: 指针槽原值是游戏镜像内的原函数`；
 - 请求：`图标: 图标影片请求示例 kind=… name=…`，每窗口汇总 `图标: 本窗口影片请求 图标=N 其它=M（屏蔽=…，直通原版图标=K）`；
-- 测试：`图标测试: 改写器自检通过（…）`、`图标测试: ini 里 icon_test=1 但 icon_block=0，已按关闭处理`、`图标测试: 影片答案指向的不是 GFX 影片…已跳过`；
+- 替换：`图标: 改写器自检通过（…）`、`图标: 已改写图标影片 … -> … 字节…`、`按键图标: …Main_Button_3（第 3 号图标）-> 按钮 X -> 键 R -> …\icon\R.png 32x32`；
 - 美术：`aug:art captured/saved/using …`。
 
 `advance_control-trace.txt`（`debug=1` 或测试开关打开时写）里的关键序列：
@@ -323,3 +277,4 @@ build-zhc\tmp\keymap_test.exe
 | 0.15.0 | 状态表改成**逐键覆盖**：本状态写了就用本状态，`= none` 显式不映射，留空沿回退链继承上一张表（原来“写了 `[melee]` 段就等于整张表替换”，没写的按钮整片失效——按 R 打出近战以后蹲下、手电、地图一起失灵，看起来像按键时好时坏）；同时补上模板里早就写着、但解析器不认的 `= none`（以前写它会当成未知按键，整份文件加载失败并保留旧表）；诊断 `bind:` 行对继承来的绑定标 `(继承)`，`[menu]` 仍不回退 |
 | 0.16.0 | 新增**手机状态**：角色把手机拿出来（`MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE`）时切到 `[phone]`，优先级在 `menu` 之后、跳伞之前；手机界面里“收起手机”是手柄 B，模板默认 `B = Backspace`。`[phone]` 回退到 `[on_foot]`（没写的键照常用，写了的逐键覆盖，不写这一段也不会整片失灵）。诊断新增 `ps:` 行（角色状态一行，含 `手机=1(状态N)`），菜单状态调试行加 `手机=`；键名解析补上 `Back`（等同 `Backspace`）。 |
 | 0.16.1 | 修 `[phone]` 只生效一秒：`MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE` 只在举起手机那一瞬返回 1，界面还开着就回 0，于是手机打开后状态很快掉回 `on_foot`——按 Backspace 没反应、方向键也操作不了手机（那段时间 B 还是 `LCtrl`，所以反而能用 LCtrl 关掉）。改成 `phone_active || phone_state > 0`：`MOBILE::_GET_MOBILE_PHONE_STATE_FOR_PED` 在界面开着期间稳定为 9，收起后回 0 / -1。 |
+| 0.17.0 | 图标替换正式上线：去掉【图标替换测试】开关，高级控制一开就接管图标影片；按 `advance_control\icon\<键名>.png` 给每个手柄按钮画对应键盘键的图（一个按钮多绑定时只取第一条），没图的按钮保持原版；只做原地替换，不再生成 `vise_test.*`/`vise_orig.*` 类、也不再安装 `getDefinition` 重定向；截获原片只用于改写；插件生成的文件（keymap.ini、icon\、诊断日志、gfx dump、trace）统一进 `.asi` 同目录的 `advance_control\` 文件夹 |

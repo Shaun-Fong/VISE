@@ -107,9 +107,6 @@ struct Runtime {
     // 0 号槽对游戏永远报“已连接”，高级控制关着就喂中立状态，打开就喂映射表。
     std::atomic<bool> virtual_pad{true};
     std::atomic<int> icon_pending{0};
-    // 【图标替换测试】：把按键图标换成 “TEST”，用来验证动态替换通路。
-    std::atomic<bool> icon_test{false};
-    std::atomic<int> icon_test_pending{0};
     std::atomic<HMODULE> menu_module{nullptr};
     std::atomic<HMODULE> core_module{nullptr};
 
@@ -149,7 +146,6 @@ struct Runtime {
     ext_handle submenu = 0;
     ext_handle toggle_item = 0;
     ext_handle icon_toggle = 0;
-    ext_handle icon_test_toggle = 0;
     ext_handle camera_toggle[kKindCount]{};
     ext_handle state_row = 0;
     ext_handle keymap_reload_item = 0;
@@ -184,10 +180,6 @@ extern std::wstring g_ini_path;
 
 // 图标 / 状态相关的开关（定义在 ac_util.cpp，ini 与菜单、图标代码共用）。
 extern std::atomic<bool> g_trace_enabled;
-extern std::atomic<bool> g_test_inplace;
-extern std::atomic<bool> g_icon_keep_original;
-extern std::atomic<int> g_test_image_mode;
-extern std::atomic<int> g_test_cell_override;
 extern std::atomic<bool> g_state_debug;
 
 // ---------------------------------------------------------------------------
@@ -227,6 +219,10 @@ bool read_mem(const void* address, T& out) noexcept {
 void log(const char* fmt, ...);
 std::string utf8_from_wide(const std::wstring& text);
 std::wstring plugin_path(const wchar_t* leaf);
+// 插件自己的数据目录 <插件目录>\advance_control\（需要时自动创建，带结尾反斜杠）。
+std::wstring data_dir();
+// 数据目录里的一个文件；leaf 可以带子目录（如 L"icon\\W.png"），子目录会自动创建。
+std::wstring data_path(const wchar_t* leaf);
 
 void resolve_ini_path();
 void load_config();
@@ -429,10 +425,9 @@ bool install_icon_hook();
 void uninstall_icon_hook();
 void refresh_icon_slot();
 void apply_icon_block(bool on, bool save);
-void apply_icon_test(bool on, bool save);
 void on_icon_toggle(void* user, std::int32_t enabled);
-void on_icon_test_toggle(void* user, std::int32_t enabled);
-void ensure_test_image();
+// 按键图标换图后清掉图片缓存（keymap 热重载时调用）。
+void refresh_icon_art();
 bool gfx_self_test();
 void load_icon_art_file();
 void reset_trace_file();

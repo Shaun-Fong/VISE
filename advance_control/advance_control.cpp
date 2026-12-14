@@ -441,7 +441,7 @@ std::string process_image_name(DWORD pid) {
 }
 
 void write_keymap_diag(const char* reason) {
-    const std::wstring path = plugin_path(L"advance_control-keymap.txt");
+    const std::wstring path = data_path(L"advance_control-keymap.txt");
     if (path.empty()) {
         return;
     }
@@ -524,7 +524,7 @@ void write_keymap_diag(const char* reason) {
     }
     if (need_header) {
         std::fputs("\xEF\xBB\xBF", file);
-        std::fputs("# advance_control 0.16.1 按键映射诊断（UTF-8，记事本可直接打开）\n"
+        std::fputs("# advance_control 0.17.0 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
                    "# ps: 角色状态一行；手机界面开着时出现“手机=1(状态9)”，此时按 [phone] 表映射\n"
                    "# gmenu: 游戏菜单检测（open=1 才切 [menu]）show=系统光标可见 inside=光标在游戏窗口内\n"
@@ -754,13 +754,6 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         apply_icon_block(false, true);
     }
 
-    const int icon_test_pending = g_rt.icon_test_pending.exchange(0, std::memory_order_relaxed);
-    if (icon_test_pending > 0) {
-        apply_icon_test(true, true);
-    } else if (icon_test_pending < 0) {
-        apply_icon_test(false, true);
-    }
-
     for (int kind = 0; kind < kKindCount; ++kind) {
         const int toggle_pending = g_rt.camera_pending[kind].exchange(0, std::memory_order_relaxed);
         if (toggle_pending > 0) {
@@ -792,7 +785,10 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
     if (g_rt.clock >= g_rt.next_keymap_reload) {
         g_rt.next_keymap_reload = g_rt.clock + 1.0;
         if (ac_keymap::loaded()) {
-            ac_keymap::reload_if_changed();
+            if (ac_keymap::reload_if_changed()) {
+                // 绑定变了，图标要按新绑定重新找图（缓存清掉后下一帧重新读盘）。
+                refresh_icon_art();
+            }
         } else {
             // 启动时没找到 keymap.ini（或文件名不对）：每秒重试候选文件名，
             // 用户后放进去的文件不用重启游戏也能生效。
@@ -848,7 +844,6 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
             g_rt.submenu = 0u;
             g_rt.toggle_item = 0u;
             g_rt.icon_toggle = 0u;
-            g_rt.icon_test_toggle = 0u;
             g_rt.state_row = 0u;
             g_rt.keymap_reload_item = 0u;
             g_rt.state_label.clear();
@@ -875,9 +870,6 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
             }
         } else {
             refresh_icon_slot();
-            if (g_rt.icon_test.load(std::memory_order_relaxed) && !g_get_definition_active) {
-                install_get_definition_hook(g_icon_base);
-            }
         }
         const std::uint64_t icons = g_icon_request_count.exchange(0, std::memory_order_relaxed);
         flush_movie_names();
@@ -907,39 +899,12 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         }
     }
 
-    // 【图标替换测试】诊断：只在 debug=1 时打；有替换/命中变化立刻打，否则 10 秒一条。
-    const std::int64_t getdef_calls = g_getdef_calls.load(std::memory_order_relaxed);
-    const std::int64_t getdef_hits = g_test_redirect_hits.load(std::memory_order_relaxed);
-    const std::int64_t test_served = g_test_served.load(std::memory_order_relaxed);
-    const bool icon_test_activity = getdef_hits != g_rt.reported_getdef_hits ||
-                                    test_served != g_rt.reported_test_served;
-    if (g_rt.debug.load(std::memory_order_relaxed) &&
-        (icon_test_activity || g_rt.clock >= g_rt.next_icon_test_log)) {
-        g_rt.next_icon_test_log = g_rt.clock + (icon_test_activity ? 2.0 : 10.0);
-        g_rt.reported_getdef_calls = getdef_calls;
-        g_rt.reported_getdef_hits = getdef_hits;
-        g_rt.reported_test_served = test_served;
-        log("图标测试: 影片替换=%llu 次，getDefinition 调用=%llu（命中 %llu / 未命中 %llu）",
-            static_cast<unsigned long long>(test_served),
-            static_cast<unsigned long long>(getdef_calls),
-            static_cast<unsigned long long>(getdef_hits),
-            static_cast<unsigned long long>(
-                g_test_redirect_misses.load(std::memory_order_relaxed)));
-        const int names = g_getdef_name_count.load(std::memory_order_relaxed);
-        for (int i = 0; i < names && i < 3; ++i) {
-            log("图标测试: getDefinition 查询示例 %d = %s", i + 1, g_getdef_names[i]);
-        }
-        const int vm_count = g_vm_stat_count.load(std::memory_order_relaxed);
-        for (int i = 0; i < vm_count; ++i) {
-            VmLookupStat stat{};
-            {
-                std::lock_guard<std::mutex> guard(g_vm_stat_mutex);
-                stat = g_vm_stats[i];
-            }
-            log("图标测试: 查询 vm=%p 命中=%llu 未命中=%llu", stat.vm,
-                static_cast<unsigned long long>(stat.hits),
-                static_cast<unsigned long long>(stat.misses));
-        }
+    // 图标替换诊断：只在 debug=1 时打，10 秒一条。
+    if (g_rt.debug.load(std::memory_order_relaxed) && g_rt.clock >= g_rt.next_icon_test_log) {
+        g_rt.next_icon_test_log = g_rt.clock + 10.0;
+        log("图标: 累计已替换图标影片 %llu 次（改写器自检=%d）",
+            static_cast<unsigned long long>(g_test_served.load(std::memory_order_relaxed)),
+            g_test_ready.load(std::memory_order_relaxed) ? 1 : 0);
     }
 
     if (g_rt.clock >= g_rt.next_status) {
@@ -958,11 +923,11 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
 // 插件入口
 // ---------------------------------------------------------------------------
 
-// 按键映射文件：优先 keymap.ini；也接受模板里写的 advance_control-keymap.ini；
-// 都没改名时退回仓库里的 keymap.template.ini。
+// 按键映射文件：优先 advance_control\keymap.ini（0.17.0 起的统一数据目录）；
+// 没改名时退回插件目录里的旧位置，方便老配置继续用。
 void load_keymap_file() {
-    const wchar_t* kCandidates[] = {L"keymap.ini", L"advance_control-keymap.ini",
-                                    L"keymap.template.ini"};
+    const wchar_t* kCandidates[] = {L"advance_control\\keymap.ini", L"keymap.ini",
+                                    L"advance_control-keymap.ini"};
     for (const wchar_t* leaf : kCandidates) {
         const std::wstring path = plugin_path(leaf);
         if (!path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
@@ -974,12 +939,12 @@ void load_keymap_file() {
     static int miss_logs = 0;
     if (miss_logs < 3) {
         ++miss_logs;
-        log("按键映射: 插件目录里没有 keymap.ini，按键映射未启用");
+        log("按键映射: 插件目录里没有 advance_control\\keymap.ini，按键映射未启用");
     }
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.16.1", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.0", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
@@ -1009,45 +974,25 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     install_gameinput_hook();
     install_dinput_probe();
     load_keymap_file();
-    // 【图标替换测试】：改写器先自检（纯内存，不需要游戏），失败就永远不启用。
-    ensure_test_image();
+    // 按键图标替换：改写器先自检（纯内存，不需要游戏），失败就永远不启用。
     g_test_ready.store(gfx_self_test(), std::memory_order_relaxed);
-    // 测试必须配合图标屏蔽：屏蔽关着时影片是启动器画的，ini 里只写 icon_test=1 不生效。
-    if (g_rt.icon_test.load(std::memory_order_relaxed) &&
-        !g_icon_block.load(std::memory_order_relaxed)) {
-        g_rt.icon_test.store(false, std::memory_order_relaxed);
-        log("图标测试: ini 里 icon_test=1 但高级控制没开，已按关闭处理（测试要配合高级控制）");
-    }
-    g_test_enabled.store(g_rt.icon_test.load(std::memory_order_relaxed) &&
-                             g_test_ready.load(std::memory_order_relaxed),
-                         std::memory_order_relaxed);
-    install_icon_hook();  // 接管指针槽 + getDefinition；是否屏蔽/替换由两个开关决定
+    // 0.17.0 起没有【图标替换测试】这个开关：高级控制一打开就按 keymap 里每个按钮的
+    // 第一条绑定键去 advance_control\icon 找图；没有图的按钮保持游戏原版图标。
+    g_test_enabled.store(false, std::memory_order_relaxed);
+    install_icon_hook();  // 接管指针槽；是否真的替换由 g_icon_block 决定（= 高级控制）
     if (g_rt.icon_block.load(std::memory_order_relaxed)) {
-        log("图标: 高级控制已开启（ini enabled=1），启动即屏蔽启动器图标；"
-            "要恢复启动器图标请把 enabled 改成 0 并重启");
+        log("图标: 高级控制已开启，启动即接管启动器图标；按键图标按 %s 里的图片替换",
+            utf8_from_wide(data_path(L"icon\\")).c_str());
     }
-    if (g_rt.icon_test.load(std::memory_order_relaxed)) {
-        log("图标测试: ini 里 icon_test=1，启动即把按键图标换成测试图片（只影响图标影片）");
-        log("图标测试: 图片模式=%d（0=字母 1=字母+位图标签 2=位图填充 3=色块拼图 4=单色块 "
-            "5=四分格 诊断），不透明度/统一尺寸自动处理，图片=%s %dx%d 格子=%d",
-            g_test_image_mode.load(std::memory_order_relaxed), g_test_image.source.c_str(),
-            g_test_image.width, g_test_image.height,
-            g_test_cell_override.load(std::memory_order_relaxed));
-        if (g_icon_keep_original.load(std::memory_order_relaxed)) {
-            log("图标测试: 只做重定向（icon_test_keep_original=1）—— 不改原字符定义，"
-                "关掉开关后所有界面都能恢复原版，但设置页这类缓存了原始类实例的界面保持原版");
-        }
-    }
-    if (g_rt.icon_test.load(std::memory_order_relaxed) && g_icon_active) {
-        install_get_definition_hook(g_icon_base);
+    if (!g_test_ready.load(std::memory_order_relaxed)) {
+        log("图标: 影片改写器自检失败，本次不替换按键图标（见上面的日志）");
     }
 
-    log("advance_control 已加载（enabled=%d debug=%d 图标屏蔽=%d 图标测试=%d "
+    log("advance_control 已加载（enabled=%d debug=%d 图标接管=%d "
         "相机：步行=%d 地面=%d 飞机=%d 船=%d）",
         g_rt.block.load(std::memory_order_relaxed) ? 1 : 0,
         g_rt.debug.load(std::memory_order_relaxed) ? 1 : 0,
         g_rt.icon_block.load(std::memory_order_relaxed) ? 1 : 0,
-        g_rt.icon_test.load(std::memory_order_relaxed) ? 1 : 0,
         g_rt.camera_walk_disable.load(std::memory_order_relaxed) ? 1 : 0,
         g_rt.camera_ground_disable.load(std::memory_order_relaxed) ? 1 : 0,
         g_rt.camera_air_disable.load(std::memory_order_relaxed) ? 1 : 0,

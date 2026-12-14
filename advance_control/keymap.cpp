@@ -1206,4 +1206,27 @@ std::string take_log() {
     return result;
 }
 
+std::string button_name(int button) {
+    if (button < 0 || button >= kButtonCount) {
+        return {};
+    }
+    return kButtonNames[button];
+}
+
+bool first_key_for_button(int button, std::string& label) {
+    if (button < 0 || button >= kButtonCount || !g_loaded.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (int table = 0; table < kStateCount; ++table) {
+        const Binding& binding = g_layout.tables[table].bindings[button];
+        if (binding.disabled || binding.keys.empty()) {
+            continue;
+        }
+        label = key_label(binding.keys.front());
+        return true;
+    }
+    return false;
+}
+
 }  // namespace ac_keymap

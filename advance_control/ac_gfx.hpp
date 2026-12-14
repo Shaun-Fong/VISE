@@ -83,7 +83,13 @@ void trace_value(const char* tag, int index, const void* out);
 // 接口
 // ---------------------------------------------------------------------------
 
-bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out, bool inplace);
+// 图标图片的来源：给定影片里的类名（如 platform_xbsx.input_icons.Main_Button_3），
+// 返回要画上去的图片；返回 nullptr 表示这个键没有自定义图标，保持原版美术。
+using IconImageFor = std::function<const TestImage*(const std::string&)>;
+
+bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
+                            const IconImageFor& image_for);
+bool gfx_load_image_file(const std::wstring& path, TestImage& out);
 bool gfx_self_test();
 
 bool icon_art_is_movie(const std::vector<std::uint8_t>& bytes, std::size_t& icons,

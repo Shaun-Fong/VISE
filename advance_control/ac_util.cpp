@@ -9,10 +9,6 @@ std::wstring g_ini_path;
 
 // 图标 / 状态开关（ini、菜单、图标代码共享）。
 std::atomic<bool> g_trace_enabled{false};
-std::atomic<bool> g_test_inplace{false};
-std::atomic<bool> g_icon_keep_original{false};
-std::atomic<int> g_test_image_mode{3};
-std::atomic<int> g_test_cell_override{0};
 std::atomic<bool> g_state_debug{true};
 
 bool read_guarded(const void* source, void* destination, std::size_t size) noexcept {
@@ -93,6 +89,28 @@ std::wstring plugin_path(const wchar_t* leaf) {
     path += leaf;
     return path;
 }
+std::wstring data_dir() {
+    const std::wstring base = plugin_path(L"advance_control");
+    if (base.empty()) {
+        return {};
+    }
+    CreateDirectoryW(base.c_str(), nullptr);
+    return base + L"\\";
+}
+std::wstring data_path(const wchar_t* leaf) {
+    const std::wstring dir = data_dir();
+    if (dir.empty() || leaf == nullptr) {
+        return {};
+    }
+    std::wstring path = dir + leaf;
+    const auto slash = path.find_last_of(L"\\/");
+    if (slash != std::wstring::npos && slash + 1 < dir.size()) {
+        // leaf 带了子目录：先把子目录建出来。
+        const std::wstring parent = path.substr(0, slash);
+        CreateDirectoryW(parent.c_str(), nullptr);
+    }
+    return path;
+}
 void resolve_ini_path() {
     g_ini_path.clear();
     if (g_self_module == nullptr) {
@@ -139,45 +157,15 @@ void load_config() {
             g_rt.block.store(value == "1", std::memory_order_relaxed);
         } else if (key == "debug") {
             g_rt.debug.store(value != "0", std::memory_order_relaxed);
-            g_trace_enabled.store(g_rt.debug.load(std::memory_order_relaxed) ||
-                                      g_rt.icon_test.load(std::memory_order_relaxed),
+            g_trace_enabled.store(g_rt.debug.load(std::memory_order_relaxed),
                                   std::memory_order_relaxed);
         } else if (key == "icon_block") {
-            // 独立的图标屏蔽开关（和【高级控制】无关），1 = 启动即为开。
+            // 独立的图标开关（和【高级控制】无关），1 = 启动即为开。
             g_rt.icon_block.store(value == "1", std::memory_order_relaxed);
         } else if (key == "virtual_pad") {
             // 1（默认）= 映射表加载后 0 号槽永远报“已连接”，高级控制可以中途开关；
             // 0 = 只在高级控制打开时伪装已连接（必须启动游戏前就打开高级控制）。
             g_rt.virtual_pad.store(value != "0", std::memory_order_relaxed);
-        } else if (key == "icon_test") {
-            // 【图标替换测试】：1 = 启动即把所有按键图标换成 TEST。
-            g_rt.icon_test.store(value == "1", std::memory_order_relaxed);
-            g_trace_enabled.store(g_rt.debug.load(std::memory_order_relaxed) ||
-                                      g_rt.icon_test.load(std::memory_order_relaxed),
-                                  std::memory_order_relaxed);
-        } else if (key == "icon_test_inplace") {
-            // 1 = 原地替换原定义（兜底：TEST 一定显示，但关掉开关后已加载的界面仍是
-            // TEST）；默认 0 = 只追加测试类，靠 getDefinition 重定向切换。
-            // 旧版的 icon_test_abc 键故意不再识别：它的 0 会打开原地替换，导致
-            // icon_test=0 启动时也显示 TEST。
-            g_test_inplace.store(value == "1", std::memory_order_relaxed);
-        } else if (key == "icon_test_keep_original") {
-            // 1 = 只追加测试类，绝不改原字符定义。开关关掉后任何界面都能恢复原版；
-            // 代价是缓存了原始类实例的界面（设置页）不会显示图片。
-            g_icon_keep_original.store(value == "1", std::memory_order_relaxed);
-        } else if (key == "icon_test_image") {
-            // 0 = 纯字母（不碰位图）；1 = 加位图标签但形状画字母；3 = 色块拼图（默认）。
-            // 2（位图填充）在这版 Scaleform 上必然崩溃，已经退役：旧 ini 里残留的 2
-            // 和旧版本的默认值都直接映射到 3，免得用户升级后照旧踩着崩溃。
-            const int mode = std::atoi(value.c_str());
-            // 4 / 5 是诊断模式（单色块 / 四分格），保留原值；其它 >1 的旧值一律按 3 走。
-            const int chosen = (mode == 4 || mode == 5) ? mode : ((mode <= 1) ? (mode < 0 ? 0 : mode) : 3);
-            g_test_image_mode.store(chosen, std::memory_order_relaxed);
-        } else if (key == "icon_test_cell") {
-            // 0 = 自动测量图标格子尺寸；>0 = 强制用这个 Twips 值（量出来偏小时救急）。
-            const int cell = std::atoi(value.c_str());
-            g_test_cell_override.store(
-                (cell > 0 && cell <= 4096) ? cell : 0, std::memory_order_relaxed);
         } else if (key == "state_debug") {
             // 1 = 状态行显示潜行原生的原始返回值（默认开，排查完关掉）。
             g_state_debug.store(value != "0", std::memory_order_relaxed);
@@ -218,18 +206,6 @@ void save_config() {
     out << "debug=" << (g_rt.debug.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
     out << "icon_block=" << (g_rt.icon_block.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
     out << "virtual_pad=" << (g_rt.virtual_pad.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
-    out << "icon_test=" << (g_rt.icon_test.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
-    out << "icon_test_inplace=" << (g_test_inplace.load(std::memory_order_relaxed) ? 1 : 0)
-        << "\n";
-    out << "icon_test_keep_original="
-        << (g_icon_keep_original.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
-    const int saved_mode = g_test_image_mode.load(std::memory_order_relaxed);
-    // 位图模式（2）已经退役，写回 3；诊断模式 4 / 5 原样保留。
-    out << "icon_test_image=" << ((saved_mode == 4 || saved_mode == 5 || saved_mode <= 1)
-                                      ? saved_mode
-                                      : 3)
-        << "\n";
-    out << "icon_test_cell=" << g_test_cell_override.load(std::memory_order_relaxed) << "\n";
     out << "state_debug=" << (g_state_debug.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
     out << "camera_walk_disable="
         << (g_rt.camera_walk_disable.load(std::memory_order_relaxed) ? 1 : 0) << "\n";

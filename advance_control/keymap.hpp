@@ -116,4 +116,11 @@ std::string describe();
 // 取走一条待写日志的提示（没有则为空字符串）。
 std::string take_log();
 
+// 按钮的显示名（"A".."Menu"；下标越界返回空字符串）。
+std::string button_name(int button);
+
+// 某个手柄按钮“第一条绑定键”的名字（按键表按状态顺序扫，取第一个非空绑定）。
+// 图标替换用它决定这个按钮该显示哪个键的图标；没有绑定返回 false。
+bool first_key_for_button(int button, std::string& label);
+
 }  // namespace ac_keymap
