@@ -519,7 +519,7 @@ void write_keymap_diag(const char* reason) {
     }
     if (need_header) {
         std::fputs("\xEF\xBB\xBF", file);
-        std::fputs("# advance_control 0.14.8 按键映射诊断（UTF-8，记事本可直接打开）\n"
+        std::fputs("# advance_control 0.14.9 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
                    "# gmenu: 游戏菜单检测（open=1 才切 [menu]）show=系统光标可见 inside=光标在游戏窗口内\n"
                    "#        fg_ours=前台窗口属于本进程 state_ok=ECS 玩家状态读到了\n"
@@ -533,6 +533,8 @@ void write_keymap_diag(const char* reason) {
                    "#            dinput_state=DirectInput 设备读状态次数 dinput_zero=被清掉按键次数\n"
                    "#            msg=PeekMessage 调用次数 msg_drop=被丢掉的鼠标按键消息条数\n"
                    "#            若 read_m 不涨说明游戏根本没请求鼠标读数，要另找输入路径\n"
+                   "# padchg: n=游戏看到的按钮位变化总次数 dt=最近几次变化的间隔（毫秒，旧→新）\n"
+                   "#         按住一个键不松时 n 只该 +1；n 一直涨说明输出在抖，不是游戏的锅\n"
                    "# 最新的一块在最下面；文件超过 1 MB 会自动清空重写\n",
                    file);
     }
@@ -645,6 +647,21 @@ void write_keymap_diag(const char* reason) {
                  g_raw_hid_calls.load(std::memory_order_relaxed),
                  g_raw_buffer_calls.load(std::memory_order_relaxed),
                  g_raw_seen.load(std::memory_order_relaxed));
+    // 游戏实际看到的按钮位变化：n=总变化次数，dt=最近 7 次变化的间隔（毫秒，旧→新）。
+    // 按住一个键不松时 n 应该只 +1；如果 n 一直涨，就是我们的输出在抖，而不是游戏的锅。
+    {
+        const unsigned changes = pad_change_count();
+        std::fprintf(file, "  padchg: n=%u dt=", changes);
+        const unsigned shown = changes < 8u ? (changes > 1u ? changes - 1u : 0u) : 7u;
+        for (unsigned i = shown; i > 0; --i) {
+            const long long newer = pad_change_at(i - 1u);
+            const long long older = pad_change_at(i);
+            if (newer >= 0 && older >= 0) {
+                std::fprintf(file, "%lld,", newer - older);
+            }
+        }
+        std::fprintf(file, "\n");
+    }
     std::fprintf(file, "  mods: %s\n", input_module_list().c_str());
     // 游戏菜单检测的每个条件分开写：open=1 才会切到 [menu] 表。show 是系统光标是否
     // 显示，inside 是光标是否在游戏窗口里，fg_ours 是前台窗口是否属于本进程，
@@ -952,7 +969,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.14.8", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.14.9", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

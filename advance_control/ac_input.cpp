@@ -383,6 +383,40 @@ void apply_keymap_state(void* state) {
     }
 }
 
+// 诊断：把“游戏实际看到的按钮位”每次变化的时刻记进环形缓冲。按键按住却反复
+// 触发时，看这里就能分清是我们的输出在抖，还是游戏自己把一次按下当成了多次。
+std::atomic<unsigned> g_pad_change_count{0};
+std::atomic<long long> g_pad_change_ring[8] = {};
+std::atomic<std::uint16_t> g_pad_last_buttons{0};
+
+void note_pad_buttons(void* state) {
+    if (state == nullptr) {
+        return;
+    }
+    const auto value = *reinterpret_cast<std::uint16_t*>(static_cast<std::uint8_t*>(state) + 4);
+    if (g_pad_last_buttons.exchange(value, std::memory_order_relaxed) == value) {
+        return;
+    }
+    const unsigned slot = g_pad_change_count.fetch_add(1, std::memory_order_relaxed) & 7u;
+    const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now().time_since_epoch())
+                             .count();
+    g_pad_change_ring[slot].store(ms, std::memory_order_relaxed);
+}
+
+unsigned pad_change_count() {
+    return g_pad_change_count.load(std::memory_order_relaxed);
+}
+
+long long pad_change_at(unsigned newest_index) {
+    const unsigned count = g_pad_change_count.load(std::memory_order_relaxed);
+    if (newest_index >= count || newest_index >= 8u) {
+        return -1;
+    }
+    const unsigned slot = (count - 1u - newest_index) & 7u;
+    return g_pad_change_ring[slot].load(std::memory_order_relaxed);
+}
+
 // 虚拟手柄：只在映射表加载后启用，避免完全不用映射的机器也被报成“插了手柄”。
 // 游戏只在启动时枚举设备，所以 0 号槽必须从启动第一帧就“已连接”，中途打开高级控制才有效。
 bool virtual_pad_active() {
@@ -419,6 +453,7 @@ DWORD WINAPI detour_xinput_get_state(DWORD index, void* state) {
             std::memset(state, 0, 16);  // XINPUT_STATE
             apply_keymap_state(state);
             *static_cast<DWORD*>(state) = g_packet.fetch_add(1, std::memory_order_relaxed) + 1;
+            note_pad_buttons(state);
         }
         return ERROR_SUCCESS;
     }
@@ -448,6 +483,7 @@ DWORD WINAPI detour_xinput_get_state_ex(DWORD index, void* state) {
             std::memset(state, 0, 16);
             apply_keymap_state(state);
             *static_cast<DWORD*>(state) = g_packet.fetch_add(1, std::memory_order_relaxed) + 1;
+            note_pad_buttons(state);
         }
         return ERROR_SUCCESS;
     }

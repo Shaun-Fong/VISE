@@ -286,6 +286,10 @@ extern std::atomic<bool> g_msg_filter_installed;
 extern std::atomic<bool> g_gi_hooked;
 extern bool g_minhook_owner;
 
+// 诊断：游戏看到的按钮位变化次数与最近 8 次的时刻（毫秒，steady_clock）。
+unsigned pad_change_count();
+long long pad_change_at(unsigned newest_index);
+
 // 屏蔽中到底是谁在读手柄：最多记 8 个调用点（诊断用）。
 struct CallerSlot {
     std::atomic<void*> address{nullptr};
