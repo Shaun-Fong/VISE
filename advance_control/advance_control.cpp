@@ -524,9 +524,9 @@ void write_keymap_diag(const char* reason) {
     }
     if (need_header) {
         std::fputs("\xEF\xBB\xBF", file);
-        std::fputs("# advance_control 0.16.0 按键映射诊断（UTF-8，记事本可直接打开）\n"
+        std::fputs("# advance_control 0.16.1 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
-                   "# ps: 角色状态一行；手机拿在手上时出现“手机=1”，此时按 [phone] 表映射\n"
+                   "# ps: 角色状态一行；手机界面开着时出现“手机=1(状态9)”，此时按 [phone] 表映射\n"
                    "# gmenu: 游戏菜单检测（open=1 才切 [menu]）show=系统光标可见 inside=光标在游戏窗口内\n"
                    "#        fg_ours=前台窗口属于本进程 state_ok=ECS 玩家状态读到了\n"
                    "#        cam_stall=相机更新停了（暂停/菜单）cam_idle=距上次相机更新的毫秒数\n"
@@ -979,7 +979,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.16.0", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.16.1", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

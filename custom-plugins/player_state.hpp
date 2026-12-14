@@ -91,8 +91,8 @@ struct PlayerState {
     bool is_bicycle = false;            // VEHICLE::IS_THIS_MODEL_A_BICYCLE
     bool is_motorcycle = false;         // VEHICLE::IS_THIS_MODEL_A_BIKE
     int parachute_state = -1;           // GET_PED_PARACHUTE_STATE 原始值
-    bool phone_active = false;          // MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE（手机拿在手上）
-    int phone_state = -1;               // MOBILE::_GET_MOBILE_PHONE_STATE_FOR_PED 原始值
+    bool phone_active = false;          // MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE（举起手机的瞬间为 1）
+    int phone_state = -1;               // MOBILE::_GET_MOBILE_PHONE_STATE_FOR_PED 原始值（手机界面开着时实测为 9）
     VehicleKind vehicle_kind = VehicleKind::None;
     std::uint32_t flags = 0u;           // PFlag 位掩码
     Entity interaction;                 // 当前可交互 / 拾取目标（invalid = 没有）
@@ -103,8 +103,11 @@ struct PlayerState {
     bool on_foot() const noexcept { return has(kOnFoot); }
     bool in_vehicle() const noexcept { return has(kInVehicle); }
 
-    // 正在用手机：手机 UI 打开时游戏自己吃输入，键位表要换成 [phone]。
-    bool phone_in_use() const noexcept { return phone_active; }
+    // 正在用手机：手机界面打开时游戏自己吃输入，键位表要换成 [phone]。
+    // _IS_PED_MOBILE_PHONE_ACTIVE 只在举起手机那一瞬为 1，界面还开着就回 0 了；
+    // _GET_MOBILE_PHONE_STATE_FOR_PED 在界面开着期间稳定为 9（收起后回 0/-1），
+    // 所以两个一起看，否则 [phone] 只会亮一秒。
+    bool phone_in_use() const noexcept { return phone_active || phone_state > 0; }
 
     // 中文一行描述，例如：
     // "步行 | 冲刺 瞄准 | 交互=0x1234"
