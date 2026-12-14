@@ -442,7 +442,7 @@ std::string process_image_name(DWORD pid) {
 
 // 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
 // 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
-constexpr char kDiagHeader[] = "# advance_control 0.17.3";
+constexpr char kDiagHeader[] = "# advance_control 0.17.4";
 
 void write_keymap_diag(const char* reason) {
     const std::wstring path = data_path(L"advance_control-keymap.txt");
@@ -556,6 +556,7 @@ void write_keymap_diag(const char* reason) {
                    "#         按住一个键不松时 n 只该 +1；n 一直涨说明输出在抖，不是游戏的锅\n"
                    "# icon: 按键图标接管状态 hook=1 才可能改写影片 art_hit/art_miss=有图/缺图次数\n"
                    "#       bypass=高级控制关时原样放行的次数 served=已改写并交回的影片次数\n"
+                   "#       pre=1 表示把指针槽里原来那个取影片函数本身也钩住了（游戏缓存了函数指针也能拦）\n"
                    "# icon_keys: 每个手柄按钮取的是哪个键的图标（有/缺）；缺的照这张表往\n"
                    "#            advance_control\\icon\\ 里放 <键名>.png\n"
                    "# icon_map: 游戏请求的图标类 -> 按钮 -> 键 -> 图片文件（一个图标类一行）\n"
@@ -966,7 +967,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.3", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.4", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
@@ -1000,6 +1001,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     g_test_ready.store(gfx_self_test(), std::memory_order_relaxed);
     // 0.17.0 起没有【图标替换测试】这个开关：高级控制一打开就按 keymap 里每个按钮的
     // 第一条绑定键去 advance_control\icon 找图；没有图的按钮保持游戏原版图标。
+    // 0.17.4 起 detour 也把指针槽里原来的函数钩住（pre=1），游戏若缓存了函数指针也能拦。
     // 0.17.3 起 g_test_enabled 表示“允许把图标类重定向到我们造的那一份”：菜单界面
     // 里的实例大多是影片建好之后才创建的，只有原地替换改不到它们。
     g_test_enabled.store(true, std::memory_order_relaxed);

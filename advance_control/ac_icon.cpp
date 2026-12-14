@@ -34,6 +34,13 @@ std::uint8_t* g_icon_base = nullptr;
 void** g_icon_slot = nullptr;
 MovieAddressFn g_prev_movie_address = nullptr;
 MovieAddressFn g_original_movie_address = nullptr;
+// 指针槽里原来的那个函数（启动器的钩子）本身也钩住：游戏如果在启动时就把槽里的
+// 函数指针读走缓存了，只改槽（变量值）永远追不上缓存指针。
+MovieAddressFn g_slot_previous = nullptr;     // 槽里原来的函数（还原用）
+MovieAddressFn g_prev_trampoline = nullptr;   // 钩住它之后的跳板（链式调用走这里）
+bool g_prev_movie_hooked = false;
+void* g_prev_hooked_target = nullptr;         // 被钩住的地址
+thread_local bool g_in_movie_detour = false;
 bool g_icon_active = false;
 bool g_icon_launcher_detected = false;
 bool g_icon_install_failed_logged = false;
@@ -633,7 +640,7 @@ std::string icon_diag_text() {
     char line[512];
     std::snprintf(line, sizeof(line),
                   "  icon: hook=%d ready=%d redirect=%d base=0x%llX slot=0x%llX orig=0x%llX "
-                  "launcher=%d bypass=%llu req=%llu other=%llu served=%llu "
+                  "launcher=%d pre=%d bypass=%llu req=%llu other=%llu served=%llu "
                   "art_hit=%llu art_miss=%llu\n",
                   g_icon_active ? 1 : 0,
                   g_test_ready.load(std::memory_order_relaxed) ? 1 : 0,
@@ -643,6 +650,7 @@ std::string icon_diag_text() {
                   static_cast<unsigned long long>(
                       reinterpret_cast<std::uintptr_t>(g_original_movie_address)),
                   g_icon_launcher_detected ? 1 : 0,
+                  g_prev_movie_hooked ? 1 : 0,
                   static_cast<unsigned long long>(
                       g_icon_bypass_count.load(std::memory_order_relaxed)),
                   static_cast<unsigned long long>(
@@ -1310,6 +1318,25 @@ bool write_icon_slot(void* value) {
 }
 
 void detour_movie_address(void* self, void* out, const void* location) {
+    if (g_in_movie_detour) {
+        // 重入（上一级函数又绕回我们）：直接走游戏原始构建函数，别自己套自己。
+        MovieAddressFn raw = g_original_movie_address;
+        if (raw == nullptr ||
+            reinterpret_cast<void*>(raw) ==
+                reinterpret_cast<void*>(&detour_movie_address)) {
+            return;
+        }
+        if (g_prev_movie_hooked && g_prev_trampoline != nullptr &&
+            reinterpret_cast<void*>(raw) == g_prev_hooked_target) {
+            raw = g_prev_trampoline;
+        }
+        raw(self, out, location);
+        return;
+    }
+    struct DetourScope {
+        DetourScope() { g_in_movie_detour = true; }
+        ~DetourScope() { g_in_movie_detour = false; }
+    } scope;
     std::uint32_t kind = 0xFFFFFFFFu;
     char name[96]{};
     const bool named = read_movie_name(location, kind, name, sizeof(name));
@@ -1379,6 +1406,62 @@ void detour_movie_address(void* self, void* out, const void* location) {
         // 交接时没抓到原片：直接从答案地址改。
         serve_test_movie(out, name);
     }
+}
+
+// 游戏如果在模块初始化时就把指针槽里的函数指针读走缓存了（只改槽值追不上），
+// 就把槽里原来那个函数（启动器的钩子）本身也钩住，让“缓存了函数指针”的调用
+// 路径也能进 detour。成功时链式目标改成跳板，避免 detour 调到自己。
+bool install_prev_movie_hook(std::uint64_t previous) {
+    if (previous == 0) {
+        return false;
+    }
+    void* target = reinterpret_cast<void*>(previous);
+    if (target == reinterpret_cast<void*>(&detour_movie_address)) {
+        return false;
+    }
+    if (g_prev_movie_hooked && g_prev_hooked_target == target &&
+        g_prev_trampoline != nullptr) {
+        g_prev_movie_address = g_prev_trampoline;
+        return true;
+    }
+    if (g_prev_movie_hooked && g_prev_hooked_target != nullptr) {
+        MH_DisableHook(g_prev_hooked_target);
+        MH_RemoveHook(g_prev_hooked_target);
+        g_prev_movie_hooked = false;
+        g_prev_hooked_target = nullptr;
+        g_prev_trampoline = nullptr;
+    }
+    if (!ensure_minhook()) {
+        return false;
+    }
+    void* original = nullptr;
+    const MH_STATUS status =
+        MH_CreateHook(target, reinterpret_cast<void*>(&detour_movie_address), &original);
+    if (status != MH_OK) {
+        if (status == MH_ERROR_ALREADY_CREATED && g_prev_trampoline == nullptr) {
+            g_prev_movie_address = reinterpret_cast<MovieAddressFn>(previous);
+            log("图标: 上一个取影片函数 0x%llX 已经被钩过（MH_ERROR_ALREADY_CREATED），"
+                "保持接力原函数",
+                static_cast<unsigned long long>(previous));
+            return false;
+        }
+        log("图标: 钩住上一个取影片函数 0x%llX 失败（MH_STATUS=%d），只靠指针槽"
+            "（游戏若缓存过函数指针，替换仍不会生效）",
+            static_cast<unsigned long long>(previous), static_cast<int>(status));
+        return false;
+    }
+    if (MH_EnableHook(target) != MH_OK) {
+        MH_RemoveHook(target);
+        log("图标: 启用上一个取影片函数的钩子失败");
+        return false;
+    }
+    g_prev_hooked_target = target;
+    g_prev_trampoline = reinterpret_cast<MovieAddressFn>(original);
+    g_prev_movie_address = g_prev_trampoline;
+    g_prev_movie_hooked = true;
+    log("图标: 已钩住上一个取影片函数 0x%llX（游戏若缓存了函数指针，也会走到这里）",
+        static_cast<unsigned long long>(previous));
+    return true;
 }
 
 bool install_icon_hook() {
@@ -1453,6 +1536,8 @@ bool install_icon_hook() {
     }
     g_icon_active = true;
     g_icon_launcher_detected = !slot_in_image;
+    g_slot_previous = reinterpret_cast<MovieAddressFn>(slot_value);
+    install_prev_movie_hook(slot_value);
     if (slot_in_image) {
         log("图标: 指针槽原值是游戏镜像内的原函数 0x%llX（未检测到启动器的图标钩子），已接管",
             static_cast<unsigned long long>(slot_value));
@@ -1482,6 +1567,8 @@ void refresh_icon_slot() {
     }
     if (current != 0) {
         g_prev_movie_address = reinterpret_cast<MovieAddressFn>(current);
+        g_slot_previous = reinterpret_cast<MovieAddressFn>(current);
+        install_prev_movie_hook(current);
     }
     if (write_icon_slot(reinterpret_cast<void*>(&detour_movie_address))) {
         log("图标: 指针槽被重新写入 0x%llX（启动器后装的钩子？），已重新接管",
@@ -1517,9 +1604,17 @@ void uninstall_icon_hook() {
         return;
     }
     g_icon_active = false;
-    if (g_prev_movie_address != nullptr) {
-        write_icon_slot(reinterpret_cast<void*>(g_prev_movie_address));
+    if (g_prev_movie_hooked && g_prev_hooked_target != nullptr) {
+        MH_DisableHook(g_prev_hooked_target);
+        MH_RemoveHook(g_prev_hooked_target);
+        g_prev_movie_hooked = false;
+        g_prev_hooked_target = nullptr;
+        g_prev_trampoline = nullptr;
     }
+    if (g_slot_previous != nullptr) {
+        write_icon_slot(reinterpret_cast<void*>(g_slot_previous));
+    }
+    g_slot_previous = nullptr;
     g_icon_base = nullptr;
     g_icon_slot = nullptr;
     g_prev_movie_address = nullptr;
