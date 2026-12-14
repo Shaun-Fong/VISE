@@ -136,10 +136,20 @@ bool blocking() {
     return g_rt.block.load(std::memory_order_relaxed);
 }
 
-// 世界还没起来（启动器主菜单 / 载入中）就不屏蔽：那时候没人读手柄，
-// 我们合成的 pad 没人接，挡住只会让菜单死掉。
+// 世界还没起来（启动器主菜单 / 载入中）就不屏蔽键盘：那时候没人读手柄，
+// 我们合成的 pad 没人接，挡住只会让菜单死掉。键盘要留给菜单导航。
 bool block_input() {
     return blocking() && g_rt.world_ready.load(std::memory_order_relaxed);
+}
+
+// 鼠标按键不受 world_ready 影响：启动器把鼠标左键当手柄 A 用（点一下直接进游戏），
+// 玩家没在 [menu] 里配鼠标键，就不该让左键替它做决定。
+bool block_mouse() {
+    return blocking();
+}
+
+bool is_mouse_button_vk(int vk) {
+    return vk >= VK_LBUTTON && vk <= VK_XBUTTON2;
 }
 
 bool is_allowed_caller(void* address) {
@@ -168,7 +178,8 @@ bool is_menu_toggle_key(int vk) {
 SHORT WINAPI detour_get_async_key_state(int vk) {
     void* caller = _ReturnAddress();
     g_kb_calls.fetch_add(1, std::memory_order_relaxed);
-    if (block_input() && !is_menu_toggle_key(vk) && !is_allowed_caller(caller)) {
+    const bool block = block_input() || (block_mouse() && is_mouse_button_vk(vk));
+    if (block && !is_menu_toggle_key(vk) && !is_allowed_caller(caller)) {
         g_kb_block_calls.fetch_add(1, std::memory_order_relaxed);
         note_blocked_key_caller(caller);
         return 0;
@@ -179,7 +190,8 @@ SHORT WINAPI detour_get_async_key_state(int vk) {
 SHORT WINAPI detour_get_key_state(int vk) {
     void* caller = _ReturnAddress();
     g_kb_calls.fetch_add(1, std::memory_order_relaxed);
-    if (block_input() && !is_menu_toggle_key(vk) && !is_allowed_caller(caller)) {
+    const bool block = block_input() || (block_mouse() && is_mouse_button_vk(vk));
+    if (block && !is_menu_toggle_key(vk) && !is_allowed_caller(caller)) {
         g_kb_block_calls.fetch_add(1, std::memory_order_relaxed);
         note_blocked_key_caller(caller);
         return 0;
@@ -192,7 +204,10 @@ BOOL WINAPI detour_get_keyboard_state(PBYTE keys) {
     g_kb_calls.fetch_add(1, std::memory_order_relaxed);
     const BOOL ok = g_real_get_keyboard_state != nullptr ? g_real_get_keyboard_state(keys)
                                                           : FALSE;
-    if (block_input() && !is_allowed_caller(caller) && keys != nullptr) {
+    if (keys == nullptr || is_allowed_caller(caller)) {
+        return ok;
+    }
+    if (block_input()) {
         g_kb_block_calls.fetch_add(1, std::memory_order_relaxed);
         note_blocked_key_caller(caller);
         // 整块清掉，但把菜单热键的状态留下：overlay 有时用 GetKeyboardState 轮询。
@@ -201,6 +216,11 @@ BOOL WINAPI detour_get_keyboard_state(PBYTE keys) {
         std::memset(keys, 0, 256);
         keys[VK_F4] = toggle_f4;
         keys[VK_INSERT] = toggle_insert;
+    } else if (block_mouse()) {
+        // 世界还没起（启动器菜单）：键盘照常，鼠标按键清掉。
+        for (int vk = VK_LBUTTON; vk <= VK_XBUTTON2; ++vk) {
+            keys[vk] = 0;
+        }
     }
     return ok;
 }
@@ -251,12 +271,20 @@ UINT WINAPI detour_get_raw_input_data(HRAWINPUT raw, UINT command, LPVOID data, 
     if (result != static_cast<UINT>(-1) && command == RID_INPUT && data != nullptr) {
         feed_raw_mouse(static_cast<const RAWINPUT*>(data));
     }
-    if (block_input() && !is_allowed_caller(caller)) {
+    const bool key_blocked = block_input() && !is_allowed_caller(caller);
+    const bool mouse_blocked = block_mouse() && !is_allowed_caller(caller);
+    if (key_blocked || mouse_blocked) {
         if (command == RID_INPUT && data != nullptr) {
             const DWORD type = static_cast<const RAWINPUT*>(data)->header.dwType;
             if (type == RIM_TYPEKEYBOARD) {
+                if (!key_blocked) {
+                    return result;
+                }
                 g_raw_kbd_calls.fetch_add(1, std::memory_order_relaxed);
             } else if (type == RIM_TYPEMOUSE) {
+                if (!mouse_blocked) {
+                    return result;
+                }
                 g_raw_mouse_calls.fetch_add(1, std::memory_order_relaxed);
                 // 原生 1:1 的备用通路：look_pull 挂不上时，把鼠标位移原样放行（只清按键和
                 // 滚轮），让游戏自己的视角计算去吃这段位移；按键屏蔽照旧，摇杆不再重复推。
@@ -269,6 +297,9 @@ UINT WINAPI detour_get_raw_input_data(HRAWINPUT raw, UINT command, LPVOID data, 
                     return result;
                 }
             } else if (type == RIM_TYPEHID) {
+                if (!key_blocked) {
+                    return result;
+                }
                 g_raw_hid_calls.fetch_add(1, std::memory_order_relaxed);
             }
         }
@@ -282,8 +313,9 @@ UINT WINAPI detour_get_raw_input_data(HRAWINPUT raw, UINT command, LPVOID data, 
 
 UINT WINAPI detour_get_raw_input_buffer(PRAWINPUT data, PUINT size, UINT header) {
     void* caller = _ReturnAddress();
-    const bool blocked = block_input() && !is_allowed_caller(caller);
-    if (blocked) {
+    const bool key_blocked = block_input() && !is_allowed_caller(caller);
+    const bool mouse_blocked = block_mouse() && !is_allowed_caller(caller);
+    if (key_blocked || mouse_blocked) {
         g_raw_buffer_calls.fetch_add(1, std::memory_order_relaxed);
     }
     if (g_real_get_raw_input_buffer == nullptr) {
@@ -294,22 +326,26 @@ UINT WINAPI detour_get_raw_input_buffer(PRAWINPUT data, PUINT size, UINT header)
         *size > 0 && *size <= 128) {
         feed_raw_inputs(data, *size);
     }
-    if (blocked) {
-        // 同 GetRawInputData：原生 1:1 备用通路——鼠标位移放行，只清按键/滚轮。
+    if ((key_blocked || mouse_blocked) && data != nullptr && size != nullptr && *size > 0 &&
+        *size <= 128) {
+        // 鼠标按键（和滚轮）永远清掉；键盘条目只在 key_blocked 时才整块丢掉。
+        auto* at = reinterpret_cast<unsigned char*>(data);
+        for (UINT i = 0; i < *size; ++i) {
+            auto* input = reinterpret_cast<RAWINPUT*>(at);
+            if (input->header.dwSize < sizeof(RAWINPUTHEADER)) {
+                break;
+            }
+            if (input->header.dwType == RIM_TYPEMOUSE && mouse_blocked) {
+                input->data.mouse.usButtonFlags = 0;
+                input->data.mouse.usButtonData = 0;
+            }
+            at += input->header.dwSize;
+        }
+    }
+    if (key_blocked) {
+        // 原生 1:1 备用通路：位移放行、只清按键，让游戏自己的视角计算吃这段位移。
         if (ac_keymap::native_aim() && !g_look_hooked.load(std::memory_order_acquire) &&
             data != nullptr && size != nullptr && *size > 0 && *size <= 128) {
-            auto* at = reinterpret_cast<unsigned char*>(data);
-            for (UINT i = 0; i < *size; ++i) {
-                auto* input = reinterpret_cast<RAWINPUT*>(at);
-                if (input->header.dwSize < sizeof(RAWINPUTHEADER)) {
-                    break;
-                }
-                if (input->header.dwType == RIM_TYPEMOUSE) {
-                    input->data.mouse.usButtonFlags = 0;
-                    input->data.mouse.usButtonData = 0;
-                }
-                at += input->header.dwSize;
-            }
             g_raw_mouse_pass.fetch_add(*size, std::memory_order_relaxed);
             return result;
         }
@@ -709,7 +745,7 @@ bool STDMETHODCALLTYPE detour_gi_mouse_state(IGameInputReading* self, GameInputM
     }
     const bool ok = entry->mouse_state(self, state);
     g_gi_mouse_calls.fetch_add(1, std::memory_order_relaxed);
-    if (ok && state != nullptr && block_input()) {
+    if (ok && state != nullptr && block_mouse()) {
         state->buttons = GameInputMouseNone;
         g_gi_mouse_zeroed.fetch_add(1, std::memory_order_relaxed);
     }
@@ -724,7 +760,7 @@ std::uint32_t STDMETHODCALLTYPE detour_gi_key_state(IGameInputReading* self, std
     }
     const std::uint32_t written = entry->key_state(self, count, states);
     g_gi_key_calls.fetch_add(1, std::memory_order_relaxed);
-    if (states == nullptr || written == 0 || !block_input()) {
+    if (states == nullptr || written == 0 || !block_mouse()) {
         return written;
     }
     // 部分游戏把鼠标键也塞进键盘读数里（VK_LBUTTON/RBUTTON/MBUTTON/XBUTTON1/2）。
@@ -890,7 +926,7 @@ HRESULT STDMETHODCALLTYPE detour_dinput_get_device_state(void* self, DWORD size,
     const HRESULT result = g_real_dinput_get_device_state != nullptr
                                ? g_real_dinput_get_device_state(self, size, data)
                                : E_FAIL;
-    if (SUCCEEDED(result) && data != nullptr && size >= 16 && size <= 64 && block_input() &&
+    if (SUCCEEDED(result) && data != nullptr && size >= 16 && size <= 64 && block_mouse() &&
         !is_allowed_caller(caller)) {
         auto* bytes = static_cast<std::uint8_t*>(data);
         DWORD count = size - 12;
@@ -1017,7 +1053,7 @@ BOOL WINAPI detour_peek_message_w(LPMSG msg, HWND hwnd, UINT filter_min, UINT fi
             g_real_peek_message_w != nullptr ? g_real_peek_message_w(msg, hwnd, filter_min,
                                                                      filter_max, remove)
                                              : FALSE;
-        if (!got || msg == nullptr || (remove & PM_REMOVE) == 0 || !block_input() ||
+        if (!got || msg == nullptr || (remove & PM_REMOVE) == 0 || !block_mouse() ||
             is_allowed_caller(caller) || !blocked_mouse_message(msg->message)) {
             return got;
         }
@@ -1035,7 +1071,7 @@ BOOL WINAPI detour_peek_message_a(LPMSG msg, HWND hwnd, UINT filter_min, UINT fi
             g_real_peek_message_a != nullptr ? g_real_peek_message_a(msg, hwnd, filter_min,
                                                                      filter_max, remove)
                                              : FALSE;
-        if (!got || msg == nullptr || (remove & PM_REMOVE) == 0 || !block_input() ||
+        if (!got || msg == nullptr || (remove & PM_REMOVE) == 0 || !block_mouse() ||
             is_allowed_caller(caller) || !blocked_mouse_message(msg->message)) {
             return got;
         }
@@ -1051,7 +1087,7 @@ BOOL WINAPI detour_get_message_w(LPMSG msg, HWND hwnd, UINT filter_min, UINT fil
         const BOOL got = g_real_get_message_w != nullptr
                              ? g_real_get_message_w(msg, hwnd, filter_min, filter_max)
                              : FALSE;
-        if (got == 0 || got == static_cast<BOOL>(-1) || msg == nullptr || !block_input() ||
+        if (got == 0 || got == static_cast<BOOL>(-1) || msg == nullptr || !block_mouse() ||
             is_allowed_caller(caller) || msg->message == WM_QUIT ||
             !blocked_mouse_message(msg->message)) {
             return got;
@@ -1068,7 +1104,7 @@ BOOL WINAPI detour_get_message_a(LPMSG msg, HWND hwnd, UINT filter_min, UINT fil
         const BOOL got = g_real_get_message_a != nullptr
                              ? g_real_get_message_a(msg, hwnd, filter_min, filter_max)
                              : FALSE;
-        if (got == 0 || got == static_cast<BOOL>(-1) || msg == nullptr || !block_input() ||
+        if (got == 0 || got == static_cast<BOOL>(-1) || msg == nullptr || !block_mouse() ||
             is_allowed_caller(caller) || msg->message == WM_QUIT ||
             !blocked_mouse_message(msg->message)) {
             return got;

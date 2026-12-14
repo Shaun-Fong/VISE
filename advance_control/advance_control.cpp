@@ -519,7 +519,7 @@ void write_keymap_diag(const char* reason) {
     }
     if (need_header) {
         std::fputs("\xEF\xBB\xBF", file);
-        std::fputs("# advance_control 0.14.6 按键映射诊断（UTF-8，记事本可直接打开）\n"
+        std::fputs("# advance_control 0.14.7 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
                    "# gmenu: 游戏菜单检测（open=1 才切 [menu]）show=系统光标可见 inside=光标在游戏窗口内\n"
                    "#        fg_ours=前台窗口属于本进程 state_ok=ECS 玩家状态读到了\n"
@@ -952,7 +952,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.14.6", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.14.7", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

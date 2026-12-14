@@ -797,6 +797,29 @@ std::string key_label(int key) {
     return buffer;
 }
 
+// 扳机键跨状态继承：按住扳机（比如右键=LT 瞄准）会让游戏切进 [aiming]，
+// 如果那一张表没写 LT，按下就变成了松开，游戏退出瞄准又切回 [on_foot]，
+// 于是扳机一下一下地跳。这里让 LT/RT 在“当前表没绑”时沿回退链找上一张表。
+const Binding* trigger_binding(int table_index, int button) {
+    if (table_index < 0 || table_index >= kStateCount || button < 0 || button >= kButtonCount) {
+        return nullptr;
+    }
+    if (!g_layout.tables[table_index].bindings[button].empty()) {
+        return &g_layout.tables[table_index].bindings[button];
+    }
+    int walk = table_index;
+    for (int guard = 0; guard < kStateCount && kFallback[walk] != walk; ++guard) {
+        walk = kFallback[walk];
+        if (!g_layout.present[walk]) {
+            continue;
+        }
+        if (!g_layout.tables[walk].bindings[button].empty()) {
+            return &g_layout.tables[walk].bindings[button];
+        }
+    }
+    return nullptr;
+}
+
 std::string describe() {
     const PadFrame pad = frame();
     int current = g_state.load();
@@ -889,19 +912,27 @@ std::string describe() {
 
     out += "\n  bind:";
     for (int i = 0; i < kButtonCount; ++i) {
-        const Binding& binding = g_layout.tables[table_index].bindings[i];
-        if (binding.empty()) {
+        const Binding* binding = &g_layout.tables[table_index].bindings[i];
+        bool inherited = false;
+        if (binding->empty() && (i == kLeftTrigger || i == kRightTrigger)) {
+            binding = trigger_binding(table_index, i);
+            inherited = binding != nullptr;
+        }
+        if (binding == nullptr || binding->empty()) {
             continue;
         }
         out += "\n    ";
         out += kButtonNames[i];
         out += " <- ";
         bool first = true;
-        for (const int vk : binding.keys) {
+        for (const int vk : binding->keys) {
             if (!first) out += ", ";
             first = false;
             out += key_label(vk);
             out += down(vk) ? "(1)" : "(0)";
+        }
+        if (inherited) {
+            out += " (继承)";
         }
     }
 
@@ -962,9 +993,15 @@ void update() {
             bool lt_held = false;
             bool rt_held = false;
             for (int button = 0; button < kButtonCount; ++button) {
-                const Binding& binding = table.bindings[button];
+                const Binding* binding = &table.bindings[button];
+                if (binding->empty() && (button == kLeftTrigger || button == kRightTrigger)) {
+                    binding = trigger_binding(table_index, button);
+                }
+                if (binding == nullptr || binding->empty()) {
+                    continue;
+                }
                 bool pressed = false;
-                for (const int vk : binding.keys) {
+                for (const int vk : binding->keys) {
                     if (down(vk)) {
                         pressed = true;
                         break;
