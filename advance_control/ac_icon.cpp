@@ -486,19 +486,9 @@ std::mutex g_art_mutex;
 std::unordered_map<std::string, TestImage> g_art_by_key;
 unsigned long long g_art_logged = 0;
 
-// 启动器的图标类名是 platform_xbsx.input_icons.Main_Button_N，N 从 1 开始，
-// 顺序与 XInput 一致：1=A 2=B 3=X 4=Y 5=LB 6=RB 7=LT 8=RT 9=LS 10=RS
-// 11=十字上 12=下 13=左 14=右 15=View 16=Menu。
-int button_from_icon_index(int index) {
-    if (index <= 0) {
-        return 0;
-    }
-    if (index <= ac_keymap::kButtonCount) {
-        return index - 1;
-    }
-    return -1;
-}
-
+// 图标类名是 platform_xbsx.input_icons.Main_Button_N，编号与 XInput 顺序无关：
+// A=30 B=31 X=32 Y=33 LB=34 LT=35 RB=36 RT=37 Menu=38 View=39，L3=16 R3=25，
+// 十字 4/5/6/7。编号→按钮的对照表在 keymap.cpp 的 icon_index_to_button()。
 std::wstring wide_from_ascii(const std::string& text) {
     return std::wstring(text.begin(), text.end());
 }
@@ -557,7 +547,7 @@ const TestImage* lookup_icon_art(const std::string& class_name) {
         return nullptr;
     }
     const int index = std::atoi(class_name.c_str() + digits);
-    const int button = button_from_icon_index(index);
+    const int button = ac_keymap::icon_index_to_button(index);
     if (button < 0) {
         note_art_probe(class_name, -1, std::string(), false, std::string(), 0, 0);
         return nullptr;
@@ -615,7 +605,8 @@ void flush_icon_probes() {
     }
     for (const ArtProbe& probe : pending) {
         if (probe.button < 0) {
-            log("按键图标: %s 的编号超出了手柄按钮范围，这个图标保持原版", probe.class_name.c_str());
+            log("按键图标: %s 的编号没有对应的手柄按钮（组合/未知图标），这个图标保持原版",
+                probe.class_name.c_str());
             continue;
         }
         const std::string button = ac_keymap::button_name(probe.button);
@@ -698,7 +689,8 @@ std::string icon_diag_text() {
     std::lock_guard<std::mutex> lock(g_art_probe_mutex);
     for (const ArtProbe& probe : g_art_probes) {
         if (probe.button < 0) {
-            std::snprintf(line, sizeof(line), "  icon_map: %s 编号超出范围，忽略\n",
+            std::snprintf(line, sizeof(line),
+                          "  icon_map: %s 编号没有对应的手柄按钮（组合/未知图标），保持原版\n",
                           probe.class_name.c_str());
         } else if (probe.key.empty()) {
             std::snprintf(line, sizeof(line), "  icon_map: %s -> 按钮 %s（没有绑定键）\n",

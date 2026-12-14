@@ -122,7 +122,7 @@ cmake --build build-zhc/custom-plugins --config Release
 - 调试日志：`debug=1` 且屏蔽中每 2 秒一条 `屏蔽中 键盘按下=N 手柄=已连接 按键=0x....`；
 - 相机钩子：先按 `profiles/1.0.2.1.json` 的 `pe_image_size` / `coff_timestamp` 定位游戏镜像——先枚举已加载模块，找不到再扫进程里的映射 PE（运行器可能手动映射游戏镜像，进程主模块是运行器本身），在镜像 `+0x00B69900` 处校验 7 字节 prologue `56 57 53 48 83 EC 20` 和可读代码后才挂钩；detour 只做浮点回写 + 原子读写（调用点持相机自旋锁），`vehicle_kind`（步行 / 地面 / 飞机 / 船）每 0.25 秒在 tick 线程从 ECS 内存刷新；
 - 图标钩子：同样先定位游戏镜像，读 `+0x0062F3388` 的指针槽；原函数优先取槽里指向镜像内的值，否则取 `镜像 + 0x001A30040` 并用 12 字节 prologue `41 57 41 56 56 57 53 48 83 EC 40 48` 校验；`VirtualProtect` 把槽页改成可写后写入 detour，再恢复保护。detour 从 `location`（`+0x00` kind、`+0x08` UiString 名字，文本在块 `+0x0C`）读影片名：**高级控制关**一律接力启动器；**开**时 kind 3 + 名字含 `input_icons` 才改写，其余转发。
-- 图标改写：**kind 0**（存储刚把影片读进内存）把答案里的原版影片截获落盘 `advance_control-original-icons.gfx`（已存在不覆盖），答案**原样交回**（换长度会越界，实测图标变白）。**kind 3** 用截获的原片构建变体：遍历 `SymbolClass` 里的 `platform_xbsx.input_icons.Main_Button_<N>`，`N` 按 XInput 序 `1→A … 16→Menu` 取按钮，问 keymap 该按钮第一条绑定的键名，读 `advance_control\icon\<键名>.png`，把图片按 32×32 网格量化成同色矩形（>255 个色块就跳过这个图标）画成一张 `DefineShape3` + 只含一个子对象的 `DefineSprite`，**原地替换**原图标 sprite 的定义（类名 / 导出表 / 字符 id 全不动，所以不需要 `getDefinition` 重定向），再用 `memory:$<新缓冲>,<长度>,0:darner:<原名>` 交回。没图的按钮跳过。多子对象精灵、`DefineBitsLossless2` 位图填充实测画不出来 / 会崩，已弃用。新增字符定义插在第一个字符定义之前、`FileAttributes` / `Metadata` / 背景色之后。
+- 图标改写：**kind 0**（存储刚把影片读进内存）把答案里的原版影片截获落盘 `advance_control-original-icons.gfx`（已存在不覆盖），答案**原样交回**（换长度会越界，实测图标变白）。**kind 3** 用截获的原片构建变体：遍历 `SymbolClass` 里的 `platform_xbsx.input_icons.Main_Button_<N>`，`N` 按游戏 `input_icons.gfx` 的编号取按钮（`A=30 B=31 X=32 Y=33 LB=34 LT=35 RB=36 RT=37 Menu=38 View=39`，`L3=16 R3=25`，十字 `4/5/6/7`；组合图标保持原版），问 keymap 该按钮第一条绑定的键名，读 `advance_control\icon\<键名>.png`，把图片按 32×32 网格量化成同色矩形（>255 个色块就跳过这个图标）画成一张 `DefineShape3` + 只含一个子对象的 `DefineSprite`，**原地替换**原图标 sprite 的定义（类名 / 导出表 / 字符 id 全不动，所以不需要 `getDefinition` 重定向），再用 `memory:$<新缓冲>,<长度>,0:darner:<原名>` 交回。没图的按钮跳过。多子对象精灵、`DefineBitsLossless2` 位图填充实测画不出来 / 会崩，已弃用。新增字符定义插在第一个字符定义之前、`FileAttributes` / `Metadata` / 背景色之后。
 - 参考实现：`D:\GTA6WorkSpace\scripthook-vi\samples\better_control\better_control.cpp`。
 
 ### 已知边界
@@ -132,7 +132,7 @@ cmake --build build-zhc/custom-plugins --config Release
 - 关闭开关后钩子保留为直通（不卸载），再次开启不需要重新挂钩；插件卸载时才真正摘除；
 - 相机部分只对 `1.0.2.1` 的 `0x00B69900` 有效；找不到匹配的游戏镜像或 prologue 不匹配会跳过并在 `vise.log` 说明；
 - 图标替换只对 `1.0.2.1` 的 `0x0062F3388` / `0x001A30040` 有效；已经加载进内存的图标影片不会自己变，要看游戏有没有重新请求（日志里的 `图标=N`）——不请求就只能重启游戏；
-- 图标替换与【开启高级控制】绑定，没有单独开关；只改写名字里带 `input_icons` 的影片和 `platform_xbsx.input_icons.Main_Button_*` 类，其它影片 / 类原样返回；图标图只认 `advance_control\icon\<键名>.png` / `.jpg` / `.jpeg` / `.bmp`（最长边超过 256 会缩小）；色块取色是近似的；一个按钮多条绑定时只取第一条；kind 3 的答案不是 GFX 影片（`RBF0` 布局、zlib 缓冲等）时直接跳过并透传原答案，不会崩；同一份影片按需缓存一份改写副本；
+- 图标替换与【开启高级控制】绑定，没有单独开关；只改写名字里带 `input_icons` 的影片和 `platform_xbsx.input_icons.Main_Button_*` 类，其它影片 / 类原样返回；图标编号按游戏本位 `A=30 … View=39`（0.17.5 修正，之前误按 XInput 顺序 `1→A`，导致图标全部保持原版）；图标图只认 `advance_control\icon\<键名>.png` / `.jpg` / `.jpeg` / `.bmp`（最长边超过 256 会缩小）；色块取色是近似的；一个按钮多条绑定时只取第一条；kind 3 的答案不是 GFX 影片（`RBF0` 布局、zlib 缓冲等）时直接跳过并透传原答案，不会崩；同一份影片按需缓存一份改写副本；
 - 图标屏蔽只针对“抢同一个指针槽”的启动器（vodka / larp / Victory 的 Scaleform 路线）；如果某个启动器改成直接改流式资源字节（例如 Victory 的 dstorage 重画），指针槽是空的，本插件不会去还原那些字节；
 - 如果游戏 / 启动器自己再挂一层输入钩子并且顺序在我们之后，可能绕过本插件（一般不会）。
 

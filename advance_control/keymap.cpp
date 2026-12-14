@@ -1229,4 +1229,49 @@ bool first_key_for_button(int button, std::string& label) {
     return false;
 }
 
+int icon_index_to_button(int index) {
+    // 游戏 input_icons.gfx 的编号（与 core/src/kit_atlas.cpp 的按钮表一致，不是 XInput 顺序）：
+    //   4..7  = 十字上/下/左/右
+    //   16    = L3，25 = R3
+    //   30..37 = A B X Y LB LT RB RT
+    //   38    = Menu，39 = View
+    // 其余编号是组合方向、双摇杆等图标，不对应单个按钮。
+    switch (index) {
+        case 30:
+            return kA;
+        case 31:
+            return kB;
+        case 32:
+            return kX;
+        case 33:
+            return kY;
+        case 34:
+            return kLeftShoulder;
+        case 35:
+            return kLeftTrigger;
+        case 36:
+            return kRightShoulder;
+        case 37:
+            return kRightTrigger;
+        case 16:
+            return kLeftThumb;
+        case 25:
+            return kRightThumb;
+        case 4:
+            return kDpadUp;
+        case 5:
+            return kDpadDown;
+        case 6:
+            return kDpadLeft;
+        case 7:
+            return kDpadRight;
+        case 39:
+            return kView;
+        case 38:
+            return kMenu;
+        default:
+            return -1;
+    }
+}
+
 }  // namespace ac_keymap

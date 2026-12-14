@@ -123,4 +123,9 @@ std::string button_name(int button);
 // 图标替换用它决定这个按钮该显示哪个键的图标；没有绑定返回 false。
 bool first_key_for_button(int button, std::string& label);
 
+// 图标影片 platform_xbsx.input_icons.Main_Button_<N> 的编号 N 对应哪个手柄按钮
+// （A=30 B=31 X=32 Y=33 LB=34 LT=35 RB=36 RT=37 Menu=38 View=39 L3=16 R3=25
+// 十字 4/5/6/7）。组合图标或不认识的编号返回 -1。
+int icon_index_to_button(int index);
+
 }  // namespace ac_keymap
