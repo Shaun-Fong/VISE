@@ -24,7 +24,9 @@ std::atomic<unsigned long long> g_xinput_caps_calls{0};
 std::atomic<unsigned long long> g_xinput_caps_blocked{0};
 std::atomic<unsigned long long> g_keymap_applied{0};
 // 屏蔽中游戏侧读键盘 / 读原始输入的次数（按设备类型分开），用来判断它到底走哪条输入路径。
+std::atomic<unsigned long long> g_kb_calls{0};
 std::atomic<unsigned long long> g_kb_block_calls{0};
+std::atomic<unsigned long long> g_raw_seen{0};
 std::atomic<unsigned long long> g_raw_kbd_calls{0};
 std::atomic<unsigned long long> g_raw_mouse_calls{0};
 std::atomic<unsigned long long> g_raw_mouse_pass{0};
@@ -85,6 +87,51 @@ void* g_hook_targets[24]{};
 int g_hook_target_count = 0;
 bool g_minhook_owner = false;
 
+// 键盘被挡掉的调用点（按模块归类）：用来确认到底是谁的按键被挡了。
+CallerSlot g_kb_callers[8];
+
+void note_blocked_key_caller(void* address) {
+    if (address == nullptr) {
+        return;
+    }
+    for (CallerSlot& slot : g_kb_callers) {
+        const void* known = slot.address.load(std::memory_order_relaxed);
+        if (known == address) {
+            slot.count.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        if (known == nullptr) {
+            void* expected = nullptr;
+            if (!slot.address.compare_exchange_strong(expected, address,
+                                                      std::memory_order_relaxed)) {
+                continue;
+            }
+            char name[64] = "?";
+            HMODULE module = nullptr;
+            if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   reinterpret_cast<LPCWSTR>(address), &module) != 0 &&
+                module != nullptr) {
+                wchar_t path[MAX_PATH]{};
+                const DWORD length = GetModuleFileNameW(module, path, MAX_PATH);
+                if (length > 0) {
+                    const wchar_t* base = path;
+                    for (DWORD i = 0; i < length; ++i) {
+                        if (path[i] == L'\\' || path[i] == L'/') {
+                            base = path + i + 1;
+                        }
+                    }
+                    WideCharToMultiByte(CP_UTF8, 0, base, -1, name, sizeof(name), nullptr,
+                                        nullptr);
+                }
+            }
+            std::memcpy(slot.module, name, sizeof(slot.module));
+            slot.count.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+}
+
 bool blocking() {
     return g_rt.block.load(std::memory_order_relaxed);
 }
@@ -105,10 +152,19 @@ bool is_allowed_caller(void* address) {
            module == g_self_module;
 }
 
+// 菜单开关热键（vise-menu 的 toggle_vk 默认 F4，Insert 作备用）永远放行：
+// 屏蔽是为了不让游戏看到按键，不是把玩家锁在菜单外面。菜单模块认错/没认出来时，
+// 这几颗键也不受影响。
+bool is_menu_toggle_key(int vk) {
+    return vk == VK_F4 || vk == VK_INSERT;
+}
+
 SHORT WINAPI detour_get_async_key_state(int vk) {
     void* caller = _ReturnAddress();
-    if (blocking() && !is_allowed_caller(caller)) {
+    g_kb_calls.fetch_add(1, std::memory_order_relaxed);
+    if (blocking() && !is_menu_toggle_key(vk) && !is_allowed_caller(caller)) {
         g_kb_block_calls.fetch_add(1, std::memory_order_relaxed);
+        note_blocked_key_caller(caller);
         return 0;
     }
     return g_real_get_async_key != nullptr ? g_real_get_async_key(vk) : 0;
@@ -116,8 +172,10 @@ SHORT WINAPI detour_get_async_key_state(int vk) {
 
 SHORT WINAPI detour_get_key_state(int vk) {
     void* caller = _ReturnAddress();
-    if (blocking() && !is_allowed_caller(caller)) {
+    g_kb_calls.fetch_add(1, std::memory_order_relaxed);
+    if (blocking() && !is_menu_toggle_key(vk) && !is_allowed_caller(caller)) {
         g_kb_block_calls.fetch_add(1, std::memory_order_relaxed);
+        note_blocked_key_caller(caller);
         return 0;
     }
     return g_real_get_key_state != nullptr ? g_real_get_key_state(vk) : 0;
@@ -125,11 +183,18 @@ SHORT WINAPI detour_get_key_state(int vk) {
 
 BOOL WINAPI detour_get_keyboard_state(PBYTE keys) {
     void* caller = _ReturnAddress();
+    g_kb_calls.fetch_add(1, std::memory_order_relaxed);
     const BOOL ok = g_real_get_keyboard_state != nullptr ? g_real_get_keyboard_state(keys)
                                                           : FALSE;
     if (blocking() && !is_allowed_caller(caller) && keys != nullptr) {
         g_kb_block_calls.fetch_add(1, std::memory_order_relaxed);
+        note_blocked_key_caller(caller);
+        // 整块清掉，但把菜单热键的状态留下：overlay 有时用 GetKeyboardState 轮询。
+        const BYTE toggle_f4 = keys[VK_F4];
+        const BYTE toggle_insert = keys[VK_INSERT];
         std::memset(keys, 0, 256);
+        keys[VK_F4] = toggle_f4;
+        keys[VK_INSERT] = toggle_insert;
     }
     return ok;
 }
@@ -173,6 +238,9 @@ UINT WINAPI detour_get_raw_input_data(HRAWINPUT raw, UINT command, LPVOID data, 
         return 0;
     }
     const UINT result = g_real_get_raw_input_data(raw, command, data, size, header);
+    if (command == RID_INPUT) {
+        g_raw_seen.fetch_add(1, std::memory_order_relaxed);
+    }
     // 鼠标输入是物理输入，先喂给按键映射（屏蔽时也要喂，不然轮盘键会失灵）。
     if (result != static_cast<UINT>(-1) && command == RID_INPUT && data != nullptr) {
         feed_raw_mouse(static_cast<const RAWINPUT*>(data));

@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -252,7 +253,9 @@ extern std::atomic<unsigned long long> g_xinput_state_ex_calls;
 extern std::atomic<unsigned long long> g_xinput_caps_calls;
 extern std::atomic<unsigned long long> g_xinput_caps_blocked;
 extern std::atomic<unsigned long long> g_keymap_applied;
+extern std::atomic<unsigned long long> g_kb_calls;
 extern std::atomic<unsigned long long> g_kb_block_calls;
+extern std::atomic<unsigned long long> g_raw_seen;
 extern std::atomic<unsigned long long> g_raw_kbd_calls;
 extern std::atomic<unsigned long long> g_raw_mouse_calls;
 extern std::atomic<unsigned long long> g_raw_mouse_pass;
@@ -282,6 +285,7 @@ struct CallerSlot {
     char module[64]{};
 };
 extern CallerSlot g_callers[8];
+extern CallerSlot g_kb_callers[8];
 
 bool install_hooks();
 void uninstall_hooks();

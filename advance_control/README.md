@@ -311,3 +311,4 @@ build-zhc\tmp\keymap_test.exe
 | 0.13.8 | 修 0.13.7 的短路 bug：`any_key = … \|\| install_message_filter()` 让消息过滤器在键鼠钩子成功时根本不会被安装（诊断里 `msg=0` 就是这个原因）；改成先安装再汇总，窗口鼠标按键这轮才真正生效 |
 | 0.14.0 | 新增第 9 个状态 `[menu]`（主菜单 / 暂停菜单，光标可见时优先级最高）；菜单检测 = 光标可见 + 前台窗口是本进程 + 光标在窗口内；启动器把鼠标左键当 A 的行为在屏蔽中挡掉后，可用 `A = Enter` 让键盘确认菜单；状态调试后缀显示 `菜单=` |
 | 0.14.1 | 菜单检测诊断：诊断文件新增 `menu:` 行，把 `open/show/fg_ours/inside/pos/fg_pid/fg_exe/wnd` 逐项写出来（`fg_exe` 不是本进程就说明菜单在别的进程里）；新增 `hooks:` 行（`ok/failed/msgs`），确认输入钩子和窗口消息过滤器到底装没装上 |
+| 0.14.2 | 修“开屏蔽后 F4 打不开菜单”：①菜单模块不再写死 `vise-menu.asi`，按 `.asi`/`.dll`/文件名含 `vise-menu`/导出 `vise_menu_get_ext_v1` 依次识别；②`F4`、`Insert` 永远放行（屏蔽只针对游戏，不能把玩家锁在菜单外），`GetKeyboardState` 整块清零时也保留这两键；③诊断加 `kb=`（键盘 API 调用总数）/`kb_block=`（被挡次数）/`raw_seen=`（原始输入调用总数）/`kb_caller:`（被挡调用点按模块归类）/`hooks: menu_mod=` |

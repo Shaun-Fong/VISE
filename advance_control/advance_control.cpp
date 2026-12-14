@@ -415,6 +415,9 @@ void write_keymap_diag(const char* reason) {
         moved(g_gi_mouse_zeroed.load(std::memory_order_relaxed));
         moved(g_gi_raw_calls.load(std::memory_order_relaxed));
         moved(g_dinput8_calls.load(std::memory_order_relaxed));
+        moved(g_kb_calls.load(std::memory_order_relaxed));
+        moved(g_raw_seen.load(std::memory_order_relaxed));
+        moved(g_raw_mouse_pass.load(std::memory_order_relaxed));
         if (!event) {
             if (hash == g_diag_last_hash.load(std::memory_order_relaxed)) {
                 return;
@@ -464,11 +467,13 @@ void write_keymap_diag(const char* reason) {
     }
     if (need_header) {
         std::fputs("\xEF\xBB\xBF", file);
-        std::fputs("# advance_control 0.14.1 按键映射诊断（UTF-8，记事本可直接打开）\n"
+        std::fputs("# advance_control 0.14.2 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
-                   "# menu: 菜单检测的每个条件（open=1 才切 [menu]）show=系统光标可见 front=前台窗口属于本进程 inside=光标在窗口内\n"
+                   "# menu: 菜单检测的每个条件（open=1 才切 [menu]）show=系统光标可见 fg_ours=前台窗口属于本进程 inside=光标在窗口内\n"
                    "#       fg_exe=前台窗口所在进程的 exe（不是本进程名，说明菜单在另一个进程里）\n"
-                   "# hooks: ok=输入钩子装上 failed=装失败 msgs=窗口消息过滤器装上\n"
+                   "# hooks: ok=输入钩子装上 failed=装失败 msgs=窗口消息过滤器装上 menu_mod=认出菜单模块\n"
+                   "# input: kb=键盘 API 调用总次数 kb_block=其中被挡掉的次数（都 0 = 游戏根本没读键盘）\n"
+                   "#        raw_seen=GetRawInputData 调用次数 raw_mouse=被挡的鼠标原始输入 raw_pass=位移放行次数\n"
                    "# gameinput: read_m=游戏读鼠标次数 mouse=真正读鼠标状态次数 zeroed=被清掉按键的帧数\n"
                    "#            dinput_state=DirectInput 设备读状态次数 dinput_zero=被清掉按键次数\n"
                    "#            msg=PeekMessage 调用次数 msg_drop=被丢掉的鼠标按键消息条数\n"
@@ -502,6 +507,21 @@ void write_keymap_diag(const char* reason) {
     }
     if (!any_caller) {
         std::fprintf(file, "  caller: (无)\n");
+    }
+    // 键盘被挡掉时的调用点（按模块归类）：看看到底是谁在读按键。
+    {
+        bool any_key_caller = false;
+        for (const CallerSlot& slot : g_kb_callers) {
+            if (slot.address.load(std::memory_order_relaxed) == nullptr) {
+                continue;
+            }
+            any_key_caller = true;
+            std::fprintf(file, "  kb_caller: %s x%llu\n", slot.module,
+                         slot.count.load(std::memory_order_relaxed));
+        }
+        if (!any_key_caller) {
+            std::fprintf(file, "  kb_caller: (无)\n");
+        }
     }
     // 运行时主模块：路径、基址、PE 身份、looa_pull 处 8 字节。
     // look=preset 表示和 1.0.2.1 磁盘镜像一致；mismatch 说明运行的是别的镜像/被壳改过，
@@ -557,16 +577,19 @@ void write_keymap_diag(const char* reason) {
                  GetModuleHandleW(L"GameInput.dll") != nullptr ? 1 : 0,
                  GetModuleHandleW(L"dinput8.dll") != nullptr ? 1 : 0);
     // 游戏有没有读键盘 / 原始输入：全 0 说明它根本不走这些 API（可能直接读 HID 或 DirectInput）。
+    // kb=键盘 API 被调用总次数，kb_block=其中被挡掉的次数（区分“没调用”和“挡掉了”）。
     // raw_pass=鼠标位移被原样放行的次数（look_pull 钩子挂不上时的 1:1 备用通路）。
     std::fprintf(file,
-                 "  input: kb=%llu raw_kbd=%llu raw_mouse=%llu raw_pass=%llu raw_hid=%llu "
-                 "raw_buf=%llu\n",
+                 "  input: kb=%llu kb_block=%llu raw_kbd=%llu raw_mouse=%llu raw_pass=%llu "
+                 "raw_hid=%llu raw_buf=%llu raw_seen=%llu\n",
+                 g_kb_calls.load(std::memory_order_relaxed),
                  g_kb_block_calls.load(std::memory_order_relaxed),
                  g_raw_kbd_calls.load(std::memory_order_relaxed),
                  g_raw_mouse_calls.load(std::memory_order_relaxed),
                  g_raw_mouse_pass.load(std::memory_order_relaxed),
                  g_raw_hid_calls.load(std::memory_order_relaxed),
-                 g_raw_buffer_calls.load(std::memory_order_relaxed));
+                 g_raw_buffer_calls.load(std::memory_order_relaxed),
+                 g_raw_seen.load(std::memory_order_relaxed));
     std::fprintf(file, "  mods: %s\n", input_module_list().c_str());
     // 菜单检测的每个条件分开写：open=1 才会切到 [menu] 表。show 是系统光标是否显示，
     // fg_ours 是前台窗口是否属于本进程，inside 是光标是否在窗口矩形内，fg_exe 是
@@ -579,9 +602,12 @@ void write_keymap_diag(const char* reason) {
                  static_cast<unsigned long>(menu_probe.fg_pid),
                  process_image_name(menu_probe.fg_pid).c_str(), menu_probe.rect.left,
                  menu_probe.rect.top, menu_probe.rect.right, menu_probe.rect.bottom);
-    std::fprintf(file, "  hooks: ok=%d failed=%d msgs=%d\n",
+    // menu_mod=1 表示认出了菜单模块（菜单自己的 GetAsyncKeyState 才不会被挡）；
+    // 另外 F4 / Insert 属于菜单热键，任何情况下都放行。
+    std::fprintf(file, "  hooks: ok=%d failed=%d msgs=%d menu_mod=%d\n",
                  g_rt.hooks_ok ? 1 : 0, g_rt.hooks_failed ? 1 : 0,
-                 g_msg_filter_installed.load(std::memory_order_relaxed) ? 1 : 0);
+                 g_msg_filter_installed.load(std::memory_order_relaxed) ? 1 : 0,
+                 g_rt.menu_module.load(std::memory_order_relaxed) != nullptr ? 1 : 0);
     // 原生 1:1 瞄准：hook=1 才说明 look_pull 挂上了；applied 是真正注入鼠标位移的帧数。
     std::fprintf(file,
                  "  native: hook=%d src=%d mh=%d calls=%llu applied=%llu sens_x=%.5f sens_y=%.5f "
@@ -864,7 +890,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.14.1", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.14.2", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

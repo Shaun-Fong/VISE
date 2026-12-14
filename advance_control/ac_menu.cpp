@@ -7,12 +7,56 @@
 // 菜单
 // ---------------------------------------------------------------------------
 
+// 找菜单模块：名字可能不是 vise-menu.asi（不同安装叫 .dll、或改了前缀），
+// 先按两个常见名字查，再扫一遍已加载模块的文件名，最后用导出函数反查。
+HMODULE find_menu_module() {
+    HMODULE known = GetModuleHandleW(L"vise-menu.asi");
+    if (known != nullptr) {
+        return known;
+    }
+    known = GetModuleHandleW(L"vise-menu.dll");
+    if (known != nullptr) {
+        return known;
+    }
+    HMODULE modules[512]{};
+    DWORD needed = 0;
+    if (EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &needed) == 0) {
+        return nullptr;
+    }
+    const DWORD count = needed / sizeof(HMODULE);
+    for (DWORD i = 0; i < count && i < 512; ++i) {
+        wchar_t path[MAX_PATH]{};
+        if (GetModuleFileNameW(modules[i], path, MAX_PATH) == 0) {
+            continue;
+        }
+        const wchar_t* base = path;
+        for (const wchar_t* cursor = path; *cursor != L'\0'; ++cursor) {
+            if (*cursor == L'\\' || *cursor == L'/') {
+                base = cursor + 1;
+            }
+        }
+        std::wstring lower(base);
+        for (wchar_t& character : lower) {
+            character = static_cast<wchar_t>(towlower(character));
+        }
+        if (lower.find(L"vise-menu") != std::wstring::npos ||
+            lower.find(L"vise_menu") != std::wstring::npos ||
+            lower.find(L"visemenu") != std::wstring::npos) {
+            return modules[i];
+        }
+        if (GetProcAddress(modules[i], "vise_menu_get_ext_v1") != nullptr) {
+            return modules[i];
+        }
+    }
+    return nullptr;
+}
+
 HMODULE menu_module_handle() {
-    return GetModuleHandleW(L"vise-menu.asi");
+    return find_menu_module();
 }
 
 void refresh_module_cache() {
-    g_rt.menu_module.store(GetModuleHandleW(L"vise-menu.asi"), std::memory_order_relaxed);
+    g_rt.menu_module.store(find_menu_module(), std::memory_order_relaxed);
     g_rt.core_module.store(GetModuleHandleW(L"vise_core.dll"), std::memory_order_relaxed);
 }
 
