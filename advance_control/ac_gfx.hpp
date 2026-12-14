@@ -90,6 +90,10 @@ using IconImageFor = std::function<const TestImage*(const std::string&)>;
 bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
                             const IconImageFor& image_for);
 bool gfx_load_image_file(const std::wstring& path, TestImage& out);
+// 诊断：把影片里见过的符号类名记下来（去重，最多 40 个），供诊断文件输出。
+// 图标类前缀在不同版本 / 启动器上不一定都是 platform_xbsx.*，记下真名才能定位。
+void note_gfx_class_name(const std::string& name);
+std::string gfx_class_names_seen();
 bool gfx_self_test();
 
 bool icon_art_is_movie(const std::vector<std::uint8_t>& bytes, std::size_t& icons,

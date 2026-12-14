@@ -491,6 +491,49 @@ std::wstring wide_from_ascii(const std::string& text) {
     return std::wstring(text.begin(), text.end());
 }
 
+// 游戏线程只登记，不打日志；由 tick 线程 flush_icon_probes() 输出并写进诊断文件。
+struct ArtProbe {
+    std::string class_name;
+    std::string key;
+    std::string file;
+    int button = -1;
+    bool found = false;
+    int width = 0;
+    int height = 0;
+};
+std::mutex g_art_probe_mutex;
+std::vector<ArtProbe> g_art_probes;
+int g_art_probe_reported = 0;
+std::atomic<unsigned long long> g_art_hits{0};
+std::atomic<unsigned long long> g_art_misses{0};
+
+void note_art_probe(const std::string& class_name, int button, const std::string& key, bool found,
+                    const std::string& file, int width, int height) {
+    if (found) {
+        g_art_hits.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        g_art_misses.fetch_add(1, std::memory_order_relaxed);
+    }
+    std::lock_guard<std::mutex> lock(g_art_probe_mutex);
+    for (const ArtProbe& probe : g_art_probes) {
+        if (probe.class_name == class_name) {
+            return;
+        }
+    }
+    if (g_art_probes.size() >= 40) {
+        return;
+    }
+    ArtProbe probe;
+    probe.class_name = class_name;
+    probe.key = key;
+    probe.file = file;
+    probe.button = button;
+    probe.found = found;
+    probe.width = width;
+    probe.height = height;
+    g_art_probes.push_back(std::move(probe));
+}
+
 const TestImage* lookup_icon_art(const std::string& class_name) {
     static const char kSuffix[] = "Main_Button_";
     const std::size_t at = class_name.rfind(kSuffix);
@@ -504,10 +547,12 @@ const TestImage* lookup_icon_art(const std::string& class_name) {
     const int index = std::atoi(class_name.c_str() + digits);
     const int button = button_from_icon_index(index);
     if (button < 0) {
+        note_art_probe(class_name, -1, std::string(), false, std::string(), 0, 0);
         return nullptr;
     }
     std::string key;
     if (!ac_keymap::first_key_for_button(button, key) || key.empty()) {
+        note_art_probe(class_name, button, std::string(), false, std::string(), 0, 0);
         return nullptr;
     }
     std::lock_guard<std::mutex> lock(g_art_mutex);
@@ -517,33 +562,26 @@ const TestImage* lookup_icon_art(const std::string& class_name) {
     }
     TestImage image;
     bool loaded = false;
+    std::string used;
     static const wchar_t* kExts[] = {L".png", L".jpg", L".jpeg", L".bmp"};
     for (const wchar_t* ext : kExts) {
         const std::wstring leaf = L"icon\\" + wide_from_ascii(key) + ext;
-        if (gfx_load_image_file(data_path(leaf.c_str()), image)) {
+        const std::wstring path = data_path(leaf.c_str());
+        if (gfx_load_image_file(path, image)) {
             loaded = true;
+            used = utf8_from_wide(leaf);
             break;
         }
         image = TestImage{};
     }
     if (!loaded) {
         g_art_by_key.emplace(key, TestImage{});
-        if (g_art_logged < 64) {
-            ++g_art_logged;
-            log("按键图标: %s 绑的是 %s，但 %s 里没有这张图（这个按钮保持原版图标）",
-                ac_keymap::button_name(button).c_str(), key.c_str(),
-                utf8_from_wide(data_path(L"icon\\")).c_str());
-        }
+        note_art_probe(class_name, button, key, false, std::string(), 0, 0);
         return nullptr;
     }
     const auto inserted = g_art_by_key.emplace(key, std::move(image));
-    if (g_art_logged < 64) {
-        ++g_art_logged;
-        log("按键图标: %s（第 %d 号图标）-> 按钮 %s -> 键 %s -> %s %dx%d",
-            class_name.c_str(), index, ac_keymap::button_name(button).c_str(), key.c_str(),
-            inserted.first->second.source.c_str(), inserted.first->second.width,
-            inserted.first->second.height);
-    }
+    note_art_probe(class_name, button, key, true, used, inserted.first->second.width,
+                   inserted.first->second.height);
     return &inserted.first->second;
 }
 
@@ -551,6 +589,118 @@ void refresh_icon_art() {
     std::lock_guard<std::mutex> lock(g_art_mutex);
     g_art_by_key.clear();
     g_art_logged = 0;
+}
+
+// tick 线程：把游戏线程登记下来的图标映射打到日志里（每个图标类一条）。
+void flush_icon_probes() {
+    std::vector<ArtProbe> pending;
+    {
+        std::lock_guard<std::mutex> lock(g_art_probe_mutex);
+        while (g_art_probe_reported < static_cast<int>(g_art_probes.size())) {
+            pending.push_back(g_art_probes[g_art_probe_reported]);
+            ++g_art_probe_reported;
+        }
+    }
+    for (const ArtProbe& probe : pending) {
+        if (probe.button < 0) {
+            log("按键图标: %s 的编号超出了手柄按钮范围，这个图标保持原版", probe.class_name.c_str());
+            continue;
+        }
+        const std::string button = ac_keymap::button_name(probe.button);
+        if (probe.key.empty()) {
+            log("按键图标: %s -> 按钮 %s，但 keymap 里这个按钮没有绑定键（保持原版图标）",
+                probe.class_name.c_str(), button.c_str());
+            continue;
+        }
+        if (probe.found) {
+            log("按键图标: %s -> 按钮 %s -> 键 %s -> %s %dx%d", probe.class_name.c_str(),
+                button.c_str(), probe.key.c_str(), probe.file.c_str(), probe.width, probe.height);
+        } else {
+            log("按键图标: %s -> 按钮 %s -> 键 %s，但 %s 里没有 %s.png（保持原版图标）",
+                probe.class_name.c_str(), button.c_str(), probe.key.c_str(),
+                utf8_from_wide(icon_dir()).c_str(), probe.key.c_str());
+        }
+    }
+}
+
+std::string icon_diag_text() {
+    std::string out;
+    char line[512];
+    std::snprintf(line, sizeof(line),
+                  "  icon: hook=%d base=0x%llX slot=0x%llX orig=0x%llX launcher=%d bypass=%llu "
+                  "req=%llu other=%llu served=%llu art_hit=%llu art_miss=%llu\n",
+                  g_icon_active ? 1 : 0,
+                  static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(g_icon_base)),
+                  static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(g_icon_slot)),
+                  static_cast<unsigned long long>(
+                      reinterpret_cast<std::uintptr_t>(g_original_movie_address)),
+                  g_icon_launcher_detected ? 1 : 0,
+                  static_cast<unsigned long long>(
+                      g_icon_bypass_count.load(std::memory_order_relaxed)),
+                  static_cast<unsigned long long>(
+                      g_icon_request_count.load(std::memory_order_relaxed)),
+                  static_cast<unsigned long long>(
+                      g_other_movie_count.load(std::memory_order_relaxed)),
+                  static_cast<unsigned long long>(g_test_served.load(std::memory_order_relaxed)),
+                  static_cast<unsigned long long>(g_art_hits.load(std::memory_order_relaxed)),
+                  static_cast<unsigned long long>(g_art_misses.load(std::memory_order_relaxed)));
+    out += line;
+    // 每个手柄按钮取的是哪个键的图：缺的就照这张表往 icon 文件夹里放图。
+    out += "  icon_keys:";
+    static const wchar_t* kExts[] = {L".png", L".jpg", L".jpeg", L".bmp"};
+    for (int button = 0; button < ac_keymap::kButtonCount; ++button) {
+        const std::string name = ac_keymap::button_name(button);
+        std::string key;
+        if (!ac_keymap::first_key_for_button(button, key) || key.empty()) {
+            out += " ";
+            out += name;
+            out += "=(无绑定)";
+            continue;
+        }
+        bool have = false;
+        for (const wchar_t* ext : kExts) {
+            const std::wstring leaf = L"icon\\" + wide_from_ascii(key) + ext;
+            const std::wstring path = data_path(leaf.c_str());
+            if (!path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                have = true;
+                break;
+            }
+        }
+        out += " ";
+        out += name;
+        out += "=";
+        out += key;
+        out += have ? "(有)" : "(缺)";
+    }
+    out += "\n";
+    const std::string classes = gfx_class_names_seen();
+    if (!classes.empty()) {
+        out += "  icon_class: ";
+        out += classes;
+        out += "\n";
+    }
+    std::lock_guard<std::mutex> lock(g_art_probe_mutex);
+    for (const ArtProbe& probe : g_art_probes) {
+        if (probe.button < 0) {
+            std::snprintf(line, sizeof(line), "  icon_map: %s 编号超出范围，忽略\n",
+                          probe.class_name.c_str());
+        } else if (probe.key.empty()) {
+            std::snprintf(line, sizeof(line), "  icon_map: %s -> 按钮 %s（没有绑定键）\n",
+                          probe.class_name.c_str(),
+                          ac_keymap::button_name(probe.button).c_str());
+        } else if (probe.found) {
+            std::snprintf(line, sizeof(line), "  icon_map: %s -> 按钮 %s -> 键 %s -> %s %dx%d\n",
+                          probe.class_name.c_str(),
+                          ac_keymap::button_name(probe.button).c_str(), probe.key.c_str(),
+                          probe.file.c_str(), probe.width, probe.height);
+        } else {
+            std::snprintf(line, sizeof(line), "  icon_map: %s -> 按钮 %s -> 键 %s（icon 里没有这张图）\n",
+                          probe.class_name.c_str(),
+                          ac_keymap::button_name(probe.button).c_str(), probe.key.c_str());
+        }
+        out += line;
+    }
+    return out;
 }
 
 IconImageFor g_icon_image_source = [](const std::string& class_name) {

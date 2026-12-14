@@ -111,6 +111,15 @@ std::wstring data_path(const wchar_t* leaf) {
     }
     return path;
 }
+std::wstring icon_dir() {
+    const std::wstring dir = data_dir();
+    if (dir.empty()) {
+        return {};
+    }
+    const std::wstring path = dir + L"icon";
+    CreateDirectoryW(path.c_str(), nullptr);
+    return path + L"\\";
+}
 void resolve_ini_path() {
     g_ini_path.clear();
     if (g_self_module == nullptr) {

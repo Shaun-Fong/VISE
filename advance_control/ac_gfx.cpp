@@ -1373,6 +1373,55 @@ bool icon_art_find(const std::vector<GfxClass>& classes, const std::string& name
     return false;
 }
 
+// 诊断用：影片里出现过的符号类名。游戏线程写入，tick 线程读出来写诊断文件。
+std::mutex g_class_name_mutex;
+std::vector<std::string> g_class_names_seen;
+
+void note_gfx_class_name(const std::string& name) {
+    if (name.empty()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_class_name_mutex);
+    if (g_class_names_seen.size() >= 40) {
+        return;
+    }
+    for (const std::string& seen : g_class_names_seen) {
+        if (seen == name) {
+            return;
+        }
+    }
+    g_class_names_seen.push_back(name);
+}
+
+std::string gfx_class_names_seen() {
+    std::lock_guard<std::mutex> lock(g_class_name_mutex);
+    std::string out;
+    std::size_t icons = 0;
+    std::size_t others = 0;
+    const auto append = [&out](const std::string& name) {
+        if (!out.empty()) {
+            out += ", ";
+        }
+        out += name;
+    };
+    // 先列图标类（最多 16 个），再列几个其它类：能一眼看出前缀到底叫什么。
+    for (const std::string& name : g_class_names_seen) {
+        if (name.find("input_icons") == std::string::npos || icons >= 16) {
+            continue;
+        }
+        ++icons;
+        append(name);
+    }
+    for (const std::string& name : g_class_names_seen) {
+        if (name.find("input_icons") != std::string::npos || others >= 6) {
+            continue;
+        }
+        ++others;
+        append(name);
+    }
+    return out;
+}
+
 bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
                             const IconImageFor& image_for) {
     {
@@ -1422,6 +1471,9 @@ bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
     if (!gfx_symbol_classes(input, tags, class_index, classes)) {
         out.error = "找不到唯一的 SymbolClass 表";
         return false;
+    }
+    for (const GfxClass& entry : classes) {
+        note_gfx_class_name(entry.name);
     }
     const std::size_t prefix_len = sizeof(kIconClassPrefix) - 1;
     std::uint32_t max_id = 0;

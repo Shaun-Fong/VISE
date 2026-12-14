@@ -223,6 +223,8 @@ std::wstring plugin_path(const wchar_t* leaf);
 std::wstring data_dir();
 // 数据目录里的一个文件；leaf 可以带子目录（如 L"icon\\W.png"），子目录会自动创建。
 std::wstring data_path(const wchar_t* leaf);
+// 按键图标目录 <插件目录>\advance_control\icon\（需要时自动创建，带结尾反斜杠）。
+std::wstring icon_dir();
 
 void resolve_ini_path();
 void load_config();
@@ -428,6 +430,11 @@ void apply_icon_block(bool on, bool save);
 void on_icon_toggle(void* user, std::int32_t enabled);
 // 按键图标换图后清掉图片缓存（keymap 热重载时调用）。
 void refresh_icon_art();
+// 游戏线程只记录“图标类 -> 按钮 -> 键 -> 图片”，由 tick 线程打印：detour 里打日志会和
+// tick 线程抢日志。
+void flush_icon_probes();
+// 写进按键映射诊断文件的 icon: / icon_keys: / icon_map: 三组行（已带缩进和换行）。
+std::string icon_diag_text();
 bool gfx_self_test();
 void load_icon_art_file();
 void reset_trace_file();

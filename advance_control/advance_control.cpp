@@ -440,6 +440,10 @@ std::string process_image_name(DWORD pid) {
     return name;
 }
 
+// 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
+// 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
+constexpr char kDiagHeader[] = "# advance_control 0.17.1";
+
 void write_keymap_diag(const char* reason) {
     const std::wstring path = data_path(L"advance_control-keymap.txt");
     if (path.empty()) {
@@ -505,11 +509,13 @@ void write_keymap_diag(const char* reason) {
     } else {
         std::FILE* probe = nullptr;
         if (_wfopen_s(&probe, path.c_str(), L"rb") == 0 && probe != nullptr) {
-            unsigned char head[3] = {};
+            unsigned char head[64] = {};
             const std::size_t got = std::fread(head, 1, sizeof(head), probe);
             std::fclose(probe);
-            need_header = got < sizeof(head) || head[0] != 0xEF || head[1] != 0xBB ||
-                          head[2] != 0xBF;
+            const bool has_bom =
+                got >= 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF;
+            need_header = !has_bom || got < 3 + sizeof(kDiagHeader) ||
+                          std::memcmp(head + 3, kDiagHeader, sizeof(kDiagHeader) - 1) != 0;
         }
         if (need_header) {
             std::FILE* truncate = nullptr;
@@ -524,7 +530,8 @@ void write_keymap_diag(const char* reason) {
     }
     if (need_header) {
         std::fputs("\xEF\xBB\xBF", file);
-        std::fputs("# advance_control 0.17.0 按键映射诊断（UTF-8，记事本可直接打开）\n"
+        std::fputs(kDiagHeader, file);
+        std::fputs(" 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
                    "# ps: 角色状态一行；手机界面开着时出现“手机=1(状态9)”，此时按 [phone] 表映射\n"
                    "# gmenu: 游戏菜单检测（open=1 才切 [menu]）show=系统光标可见 inside=光标在游戏窗口内\n"
@@ -541,6 +548,11 @@ void write_keymap_diag(const char* reason) {
                    "#            若 read_m 不涨说明游戏根本没请求鼠标读数，要另找输入路径\n"
                    "# padchg: n=游戏看到的按钮位变化总次数 dt=最近几次变化的间隔（毫秒，旧→新）\n"
                    "#         按住一个键不松时 n 只该 +1；n 一直涨说明输出在抖，不是游戏的锅\n"
+                   "# icon: 按键图标接管状态 hook=1 才可能改写影片 art_hit/art_miss=有图/缺图次数\n"
+                   "#       bypass=高级控制关时原样放行的次数 served=已改写并交回的影片次数\n"
+                   "# icon_keys: 每个手柄按钮取的是哪个键的图标（有/缺）；缺的照这张表往\n"
+                   "#            advance_control\\icon\\ 里放 <键名>.png\n"
+                   "# icon_map: 游戏请求的图标类 -> 按钮 -> 键 -> 图片文件（一个图标类一行）\n"
                    "# 最新的一块在最下面；文件超过 1 MB 会自动清空重写\n",
                    file);
     }
@@ -730,6 +742,7 @@ void write_keymap_diag(const char* reason) {
                  g_msg_dropped.load(std::memory_order_relaxed),
                  GetModuleHandleW(L"GameInput.dll") != nullptr ? 1 : 0,
                  g_rt.block.load(std::memory_order_relaxed) ? 1 : 0);
+    std::fputs(icon_diag_text().c_str(), file);
     const std::string body = ac_keymap::describe();
     std::fprintf(file, "%s\n", body.c_str());
     std::fclose(file);
@@ -873,6 +886,8 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         }
         const std::uint64_t icons = g_icon_request_count.exchange(0, std::memory_order_relaxed);
         flush_movie_names();
+        // 游戏线程改写影片时登记的“图标类 -> 按钮 -> 键 -> 图片”，在这里统一打日志。
+        flush_icon_probes();
         const std::uint64_t others = g_other_movie_count.exchange(0, std::memory_order_relaxed);
         const std::uint64_t bypassed =
             g_icon_bypass_count.exchange(0, std::memory_order_relaxed);
@@ -944,7 +959,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.0", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.1", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
@@ -981,8 +996,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     g_test_enabled.store(false, std::memory_order_relaxed);
     install_icon_hook();  // 接管指针槽；是否真的替换由 g_icon_block 决定（= 高级控制）
     if (g_rt.icon_block.load(std::memory_order_relaxed)) {
-        log("图标: 高级控制已开启，启动即接管启动器图标；按键图标按 %s 里的图片替换",
-            utf8_from_wide(data_path(L"icon\\")).c_str());
+        log("图标: 高级控制已开启，启动即接管启动器图标；按键图标按 %s 里的图片替换"
+            "（文件名 = keymap 里该按钮的第一个键，如 E.png；没有图的按钮保持原版图标）",
+            utf8_from_wide(icon_dir()).c_str());
     }
     if (!g_test_ready.load(std::memory_order_relaxed)) {
         log("图标: 影片改写器自检失败，本次不替换按键图标（见上面的日志）");

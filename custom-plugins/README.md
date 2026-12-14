@@ -57,7 +57,7 @@ if (reader.poll(st)) {             // 只能在 tick 线程调用
 
 0.17.0 起插件生成的文件统一放进 `.asi` 同目录的 `advance_control\` 文件夹：`keymap.ini`（按键映射）、`icon\<键名>.png`（按键图标）、`advance_control-keymap.txt`（诊断）、`advance_control-original-icons.gfx` / `advance_control-input_icons*.gfx`（影片 dump）、`advance_control-trace.txt`（`debug=1` 的 trace）。
 
-图标影片是**在 UI 加载时读进内存**的，之后通常留在内存里给各界面复用；插件只改写“之后重新加载”的那一份。`vise.log` 里 `图标: 图标影片请求示例 kind=… name=…` 和 `图标: 本窗口影片请求 图标=N 其它=M` 能看出游戏有没有重新请求。每个按钮的映射结果会写成 `按键图标: platform_xbsx.input_icons.Main_Button_3（第 3 号图标）-> 按钮 X -> 键 R -> …\icon\R.png 32x32`，没图时是 `… 绑的是 R，但 …\icon 里没有这张图（这个按钮保持原版图标）`。要稳的 A/B：`enabled=0` 启动看启动器美术，`enabled=1` 重启看换成你的图。接管成功一定有 `图标: 检测到启动器图标钩子 …已接管指针槽`。
+图标影片是**在 UI 加载时读进内存**的，之后通常留在内存里给各界面复用；插件只改写“之后重新加载”的那一份。`vise.log` 里 `图标: 图标影片请求示例 kind=… name=…` 和 `图标: 本窗口影片请求 图标=N 其它=M` 能看出游戏有没有重新请求。每个按钮的映射结果会写成 `按键图标: platform_xbsx.input_icons.Main_Button_3 -> 按钮 X -> 键 R -> icon\R.png 32x32`，没图时是 `… -> 按钮 X -> 键 R，但 …\advance_control\icon\ 里没有 R.png（保持原版图标）`。诊断文件 `advance_control\advance_control-keymap.txt` 里还有四组行可以一眼定位：`icon: hook=…`（有没有接管指针槽）、`icon_keys: X=E(有) A=Space(缺) …`（每个按钮要的是哪个键的图、在不在）、`icon_class: …`（影片里真实的图标类名）、`icon_map: …`（游戏真的来要影片以后每个图标类的映射结果）。要稳的 A/B：`enabled=0` 启动看启动器美术，`enabled=1` 重启看换成你的图。接管成功一定有 `图标: 检测到启动器图标钩子 …已接管指针槽`。
 
 | 文件 | 说明 |
 |---|---|
@@ -93,7 +93,7 @@ cmake --build build-zhc/custom-plugins --config Release
   状态：步行 冲刺 瞄准
 ```
 
-- `开启高级控制`：开关；打开后所有非白名单调用方的键盘 / 鼠标 / 手柄读取都被屏蔽，关闭立即恢复；开关状态会记住（`advance_control.ini`）。**同时启用按键图标替换**：游戏加载 `platform_xbsx.input_icons.*` 时插件直接调用镜像里的原构建函数拿到原版影片，把每个手柄按钮的图标换成 `advance_control\icon\<键名>.png`（一个按钮只取第一条绑定，没图就保持原版 Xbox 图标）；关闭时影片请求原样交给启动器。日志 `图标: 已屏蔽启动器的按键图标…` / `图标: 已恢复启动器的按键图标`，以及每个图标的 `按键图标: … -> 按钮 X -> 键 R -> …`。找不到 `1.0.2.1` 的镜像或 prologue 不匹配时不影响输入屏蔽，图标部分自动跳过。
+- `开启高级控制`：开关；打开后所有非白名单调用方的键盘 / 鼠标 / 手柄读取都被屏蔽，关闭立即恢复；开关状态会记住（`advance_control.ini`）。**同时启用按键图标替换**：游戏加载 `platform_xbsx.input_icons.*` 时插件直接调用镜像里的原构建函数拿到原版影片，把每个手柄按钮的图标换成 `advance_control\icon\<键名>.png`（一个按钮只取第一条绑定，没图就保持原版 Xbox 图标）；关闭时影片请求原样交给启动器。日志 `图标: 已屏蔽启动器的按键图标…` / `图标: 已恢复启动器的按键图标`，以及每个图标的 `按键图标: … -> 按钮 X -> 键 R -> icon\R.png`（没放图时是 `… 里没有 R.png（保持原版图标）`）。找不到 `1.0.2.1` 的镜像或 prologue 不匹配时不影响输入屏蔽，图标部分自动跳过。
 - `关闭步行摄像机自动回正` / `关闭地面载具摄像机自动回正` / `关闭飞机摄像机自动回正` / `关闭船/潜艇摄像机自动回正`：开关，默认全开；步行、地面、飞机、船四类互不影响，按 ECS 判定的上下文各走各的。打开时无法装钩子（不是 1.0.2.1、prologue 不匹配）会在 `vise.log` 说明原因并自动弹回关闭。
 - `热重载按键绑定（keymap.ini）`：动作行，点一下立即重读 `advance_control\keymap.ini`（或 `.asi` 同目录的 `keymap.ini` / `advance_control-keymap.ini`）并打印 “按键映射: 已加载 keymap.ini，共 N 条绑定”；平时改完文件存盘，插件也会每秒检查一次文件时间自动重载，不用重启游戏。
 - 最后一行 `状态：…`：只读显示（点击无反应），直接复用 `player_state.hpp`，每 0.5 秒在 tick 线程采样一次（`状态：步行/载具·地面 冲刺 瞄准 潜行 …`，最多显示 6 个状态位 + 载具类别）。ext ABI 1.1 没有 `set_label`，文字变化时只能 `unregister_item` + `register_action` 重新注册；行数少的小页面 vise-menu 每帧重建，所以下一帧就能看到新文字，行顺序保持在最后。
