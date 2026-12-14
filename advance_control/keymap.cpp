@@ -109,6 +109,18 @@ std::atomic<std::uint32_t> g_pad_bits{0};
 std::atomic<std::uint64_t> g_pad_axes{0};
 std::atomic<bool> g_stick_active{false};
 
+// 最近一次采样的时间（steady_clock 纳秒）。frame() 发现缓存太旧就当场重采样：
+// 手柄状态是游戏每帧读的（实测 200+ 次/秒），而 tick 只有几十 Hz，光靠 tick
+// 采样会把两次 tick 之间的快速点按整段丢掉，表现就是“按很多次才响应一次”。
+std::atomic<long long> g_last_refresh_ns{0};
+
+// 每个按钮的上报统计：按下边缘次数 / 按下帧数（只在 g_mutex 里读写）。
+// 诊断里能看出按键到底有没有到我们这层：edge 数对上实际按了几次，就说明映射没问题，
+// edge 数偏少就是采样丢了，帧数远大于 edge 数是按键被粘住。
+unsigned g_button_edges[kButtonCount]{};
+unsigned g_button_frames[kButtonCount]{};
+bool g_button_last[kButtonCount]{};
+
 // 滚轮累计量（由 raw input 钩子线程写入，update() 每帧取走一次）。正=向上。
 std::atomic<long long> g_wheel_accum{0};
 
@@ -910,6 +922,25 @@ std::string describe() {
     out += std::to_string(pad.right_y);
     out += ")";
 
+    out += "\n  stat:";
+    bool any_stat = false;
+    for (int i = 0; i < kButtonCount; ++i) {
+        if (g_button_edges[i] == 0 && g_button_frames[i] == 0) {
+            continue;
+        }
+        out += ' ';
+        out += kButtonNames[i];
+        out += "=";
+        out += std::to_string(g_button_edges[i]);
+        out += "(";
+        out += std::to_string(g_button_frames[i]);
+        out += ")";
+        any_stat = true;
+    }
+    if (!any_stat) {
+        out += " (无)";
+    }
+
     out += "\n  bind:";
     for (int i = 0; i < kButtonCount; ++i) {
         const Binding* binding = &g_layout.tables[table_index].bindings[i];
@@ -958,6 +989,10 @@ std::string describe() {
 }
 
 void update() {
+    g_last_refresh_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch())
+                                .count(),
+                            std::memory_order_relaxed);
     PadFrame frame_data;
     int current = g_state.load();
     if (current < 0 || current >= kStateCount) {
@@ -1007,6 +1042,13 @@ void update() {
                         break;
                     }
                 }
+                if (pressed) {
+                    ++g_button_frames[button];
+                    if (!g_button_last[button]) {
+                        ++g_button_edges[button];
+                    }
+                }
+                g_button_last[button] = pressed;
                 if (!pressed) {
                     continue;
                 }
@@ -1119,6 +1161,18 @@ void update() {
 }
 
 PadFrame frame() {
+    // 手柄状态必须做到“读到的就是最新”：缓存超过 2ms 就当场重采样一次。
+    // 只靠 tick 采样时，两次 tick 之间的快速点按会整段丢掉，游戏那边就表现成
+    // “按好几次才响应一次”。摇杆是连续量，丢几帧看不出来，按键丢一帧就少一次。
+    if (g_loaded.load(std::memory_order_relaxed)) {
+        const long long now_ns =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                .count();
+        if (now_ns - g_last_refresh_ns.load(std::memory_order_relaxed) > 2000000LL) {
+            update();
+        }
+    }
     PadFrame result;
     const std::uint32_t bits = g_pad_bits.load(std::memory_order_relaxed);
     const std::uint64_t axes = g_pad_axes.load(std::memory_order_relaxed);
