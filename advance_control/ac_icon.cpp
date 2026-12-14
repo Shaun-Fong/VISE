@@ -43,6 +43,11 @@ std::atomic<std::uint64_t> g_icon_bypass_count{0};
 // 这样日志里的次数才能证明游戏到底有没有重新加载图标影片（决定了能否不重启动态切换）。
 std::atomic<std::uint64_t> g_icon_request_count{0};
 std::atomic<std::uint64_t> g_other_movie_count{0};
+// 累计值：上面几个窗口计数每次写日志都会被 exchange(0) 清零，菜单里要的是总数。
+std::atomic<unsigned long long> g_icon_request_total{0};
+std::atomic<unsigned long long> g_other_movie_total{0};
+// getDefinition 重定向是否已装（0.17.3 起重新启用）。
+bool g_get_definition_active = false;
 IconRequestSample g_icon_samples[kIconNameSamples]{};
 std::atomic<int> g_icon_name_sample_count{0};
 std::atomic<bool> g_icon_names_logged{false};
@@ -627,9 +632,12 @@ std::string icon_diag_text() {
     std::string out;
     char line[512];
     std::snprintf(line, sizeof(line),
-                  "  icon: hook=%d base=0x%llX slot=0x%llX orig=0x%llX launcher=%d bypass=%llu "
-                  "req=%llu other=%llu served=%llu art_hit=%llu art_miss=%llu\n",
+                  "  icon: hook=%d ready=%d redirect=%d base=0x%llX slot=0x%llX orig=0x%llX "
+                  "launcher=%d bypass=%llu req=%llu other=%llu served=%llu "
+                  "art_hit=%llu art_miss=%llu\n",
                   g_icon_active ? 1 : 0,
+                  g_test_ready.load(std::memory_order_relaxed) ? 1 : 0,
+                  g_get_definition_active ? 1 : 0,
                   static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(g_icon_base)),
                   static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(g_icon_slot)),
                   static_cast<unsigned long long>(
@@ -638,9 +646,9 @@ std::string icon_diag_text() {
                   static_cast<unsigned long long>(
                       g_icon_bypass_count.load(std::memory_order_relaxed)),
                   static_cast<unsigned long long>(
-                      g_icon_request_count.load(std::memory_order_relaxed)),
+                      g_icon_request_total.load(std::memory_order_relaxed)),
                   static_cast<unsigned long long>(
-                      g_other_movie_count.load(std::memory_order_relaxed)),
+                      g_other_movie_total.load(std::memory_order_relaxed)),
                   static_cast<unsigned long long>(g_test_served.load(std::memory_order_relaxed)),
                   static_cast<unsigned long long>(g_art_hits.load(std::memory_order_relaxed)),
                   static_cast<unsigned long long>(g_art_misses.load(std::memory_order_relaxed)));
@@ -1033,7 +1041,6 @@ void* allocate_relay_near(const void* target) {
     }
     return nullptr;
 }
-bool g_get_definition_active = false;
 
 bool value_is_class(void* out) {
     if (out == nullptr) {
@@ -1321,6 +1328,7 @@ void detour_movie_address(void* self, void* out, const void* location) {
     const bool is_icon = named && kind == 3 && std::strstr(name, "input_icons") != nullptr;
     if (is_icon) {
         g_icon_request_count.fetch_add(1, std::memory_order_relaxed);
+        g_icon_request_total.fetch_add(1, std::memory_order_relaxed);
         const int index = g_icon_name_sample_count.load(std::memory_order_relaxed);
         if (index < kIconNameSamples) {
             int expected = index;
@@ -1334,13 +1342,15 @@ void detour_movie_address(void* self, void* out, const void* location) {
         }
     } else {
         g_other_movie_count.fetch_add(1, std::memory_order_relaxed);
+        g_other_movie_total.fetch_add(1, std::memory_order_relaxed);
     }
 
     // 高级控制关着：一字不改，接力启动器自己的影片——界面从头到脚都是启动器美术。
-    // 高级控制开着：直接调用游戏原版构建函数，拿到游戏原版影片，再由下面把按键图标
-    // 换成 advance_control\icon 里的图片。
+    // 高级控制开着：也接力启动器自己的影片（启动器可能把真正的取影片函数藏在自己的
+    // 钩子后面，绕过它就等于绕过整条取片链路），拿到字节后由下面把按键图标换成
+    // advance_control\icon 里的图片。
     const bool bypass = !g_icon_block.load(std::memory_order_relaxed);
-    MovieAddressFn target = bypass ? g_prev_movie_address : g_original_movie_address;
+    MovieAddressFn target = g_prev_movie_address;
     if (target == nullptr) {
         target = g_original_movie_address;
     }
@@ -1451,7 +1461,12 @@ bool install_icon_hook() {
             "打开【屏蔽启动器按键图标】后直通游戏原影片",
             static_cast<unsigned long long>(slot_value));
     }
-    // 0.17.0 起只做原地替换，getDefinition 重定向这条链路保留但不再安装。
+    // 0.17.3 起把 getDefinition 重定向重新装回去：启动器很多图标实例是在影片建好之后
+    // 才创建的（包括启动菜单），原地替换改不到它们，而 0.16.x 能正常显示正是靠这条链路。
+    // 两条链路同时开着：类名重定向管新实例，原地替换管已经缓存住的实例。
+    if (g_icon_block.load(std::memory_order_relaxed)) {
+        install_get_definition_hook(base);
+    }
     return true;
 }
 
@@ -1471,6 +1486,27 @@ void refresh_icon_slot() {
     if (write_icon_slot(reinterpret_cast<void*>(&detour_movie_address))) {
         log("图标: 指针槽被重新写入 0x%llX（启动器后装的钩子？），已重新接管",
             static_cast<unsigned long long>(current));
+    }
+}
+
+// 类重定向的补装：首次安装时游戏镜像可能还没映射好，所以每秒重试一次。
+void refresh_icon_redirect() {
+    if (!g_icon_block.load(std::memory_order_relaxed) || g_icon_base == nullptr) {
+        return;
+    }
+    if (!g_get_definition_active) {
+        install_get_definition_hook(g_icon_base);
+    }
+}
+
+// 类重定向跟着【高级控制】开关走：打开就装，关掉就卸（否则界面里还显示我们换过的图）。
+void apply_icon_redirect(bool on) {
+    if (!on) {
+        uninstall_get_definition_hook();
+        return;
+    }
+    if (g_icon_base != nullptr && !g_get_definition_active) {
+        install_get_definition_hook(g_icon_base);
     }
 }
 
@@ -1511,6 +1547,15 @@ void apply_icon_block(bool on, bool save) {
     }
     g_rt.icon_block.store(on, std::memory_order_relaxed);
     g_icon_block.store(on, std::memory_order_relaxed);
+    if (g_icon_base != nullptr) {
+        if (on) {
+            // 类重定向跟着开关走：关掉时必须卸掉，否则界面里还会显示我们换过的图。
+            install_get_definition_hook(g_icon_base);
+        }
+    }
+    if (!on) {
+        uninstall_get_definition_hook();
+    }
     if (!on) {
         g_trace_enabled.store(g_rt.debug.load(std::memory_order_relaxed),
                               std::memory_order_relaxed);

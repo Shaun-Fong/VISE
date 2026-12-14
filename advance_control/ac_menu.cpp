@@ -163,6 +163,7 @@ void apply_blocking(bool on, bool save) {
     // 图标），关闭时恢复启动器的图标。变量保留，ini 里仍可写 icon_block。
     g_rt.icon_block.store(on, std::memory_order_relaxed);
     g_icon_block.store(on, std::memory_order_relaxed);
+    apply_icon_redirect(on);
     sync_toggle_state();
     if (save) {
         save_config();

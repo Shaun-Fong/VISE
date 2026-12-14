@@ -80,7 +80,7 @@
 - 高级控制关 → 原样接力接管前的那个函数，启动器美术照旧，插件一个字节都不动；
 - 高级控制开 → 直接调用镜像里的原构建函数（`+0x001A30040`，12 字节 prologue `41 57 41 56 56 57 53 48 83 EC 40 48`），拿到游戏原版影片，再按 2.4 就地替换图标。
 
-只在打开时改写，所以关着时启动器的 `getDefinition` 重定向完全不受影响；0.17.0 起插件也不再安装 `getDefinition` 钩子（`vise_test.*` / `vise_orig.*` 那套随之退役）。
+只在打开时改写，所以关着时启动器的 `getDefinition` 重定向完全不受影响。0.17.0 曾把 `getDefinition` 钩子（`vise_test.*` 重定向）停掉，只剩原地替换；**0.17.3 把它重新装回来**（跟着【高级控制】开关装卸），因为启动菜单等界面里的图标实例大多是影片建好之后才创建的，原地替换改不到它们，而 0.16.x 能显示正是靠这条链路。两条链路现在同时开着：重定向管新实例，原地替换管已经缓存住的实例。
 
 启动器后装钩子覆盖指针槽时，插件每秒检查一次并重新接管；卸载时把槽恢复成接管前的值。找不到 1.0.2.1 或 prologue 不匹配会跳过接管并在 `vise.log` 说明。
 
@@ -94,13 +94,14 @@
 1. 在 GFX 里定位第一个 `DefineShape3` / `DefineSprite`，新字符定义插在 `FileAttributes` / `Metadata` / 背景色之后（插到最前会把必须是第一个 tag 的 `FileAttributes` 挤掉，整片失效）；
 2. 遍历 `platform_xbsx.input_icons.Main_Button_<N>`：`N` 按 XInput 顺序取按钮（`1→A, 2→B, 3→X, 4→Y, 5→LB, 6→RB, 7→LT, 8→RT, 9→LS, 10→RS, 11→上, 12→下, 13→左, 14→右, 15→View, 16→Menu`），再问 keymap 这个按钮**第一条**绑定的是哪个键，去 `advance_control\icon\<键名>.png` 找图；没图就跳过，该按钮保持原版图标；
 3. 图片按 32×32 网格采样、每通道量化到 5 位、同色矩形贪心合并（色块超过 255 个就跳过这个图标），画成一张 `DefineShape3` + 只含一个子对象的 `DefineSprite`（多子对象精灵、`DefineBitsLossless2` 位图填充实测画不出来 / 会崩）；
-4. **只做原地替换**：把原图标 sprite 的定义换成我们的，类名、导出表、字符 id 全都不动——所以不需要 `getDefinition` 重定向，已经加载过的界面重开时也会跟着变。
+4. **原地替换 + 类重定向双保险**：原地替换把原图标 sprite 的定义换成我们的（类名、导出表、字符 id 都不动，已缓存实例也会变）；同时保留 `vise_test.*` 测试类并重定向 `getDefinition`，让影片建好之后才创建的实例也拿到我们的图。
+5. 日志里 `图标: 已挂钩 getDefinition（+0x58F2B90）` 或 `启动器已钩过 getDefinition，改为接力它的跳转` 说明重定向装上了；诊断行的 `redirect=1` 同理。
 
 日志里能看到每个图标的映射结果：`按键图标: platform_xbsx.input_icons.Main_Button_3 -> 按钮 X -> 键 R -> icon\R.png 32x32`；没图时是 `按键图标: platform_xbsx.input_icons.Main_Button_3 -> 按钮 X -> 键 R，但 …\advance_control\icon\ 里没有 R.png（保持原版图标）`。
 
 **为什么图标一点没变**：0.17.0 起“没有图 = 保持原版”，插进去的图才会被画（以前那张统一的测试图已经不做了）。所以换上新版 `.asi` 后，`advance_control\icon\` 里必须真的放图。诊断文件 `advance_control\advance_control-keymap.txt` 里专门留了三组行，一眼能看出卡在哪：
 
-- `icon: hook=1 …`：`hook=1` 才说明接管了影片地址槽（`=0` 就是钩子没装上，看 `vise.log` 里 `图标: …跳过图标接管` 的原因）；
+- `icon: hook=1 ready=1 redirect=1 …`：`hook=1` 才说明接管了影片地址槽（`=0` 就是钩子没装上，看 `vise.log` 里 `图标: …跳过图标接管` 的原因）；`ready=1` 是影片改写器自检通过；`redirect=1` 是 `getDefinition` 重定向已装上；
 - `icon_keys: X=E(有) A=Space(缺) …`：每个手柄按钮当前取的是**哪个键**的图、这个文件在不在——`(缺)` 的地方照名字往 `icon\` 里补 `<键名>.png` 就行（`= none` 或没绑定的按钮显示 `(无绑定)`）；
 - `icon_class: platform_xbsx.input_icons.Main_Button_1, …`：影片里**真实的**符号类名（不同版本 / 不同启动器前缀可能不一样，这里能直接看出来）；
 - `icon_map: …Main_Button_3 -> 按钮 X -> 键 R -> icon\R.png 32x32`：游戏真的来要影片以后，一个图标类一行地记着映射结果（没来的话这几行就不出现）。
@@ -286,5 +287,6 @@ build-zhc\tmp\keymap_test.exe
 | 0.16.0 | 新增**手机状态**：角色把手机拿出来（`MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE`）时切到 `[phone]`，优先级在 `menu` 之后、跳伞之前；手机界面里“收起手机”是手柄 B，模板默认 `B = Backspace`。`[phone]` 回退到 `[on_foot]`（没写的键照常用，写了的逐键覆盖，不写这一段也不会整片失灵）。诊断新增 `ps:` 行（角色状态一行，含 `手机=1(状态N)`），菜单状态调试行加 `手机=`；键名解析补上 `Back`（等同 `Backspace`）。 |
 | 0.16.1 | 修 `[phone]` 只生效一秒：`MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE` 只在举起手机那一瞬返回 1，界面还开着就回 0，于是手机打开后状态很快掉回 `on_foot`——按 Backspace 没反应、方向键也操作不了手机（那段时间 B 还是 `LCtrl`，所以反而能用 LCtrl 关掉）。改成 `phone_active || phone_state > 0`：`MOBILE::_GET_MOBILE_PHONE_STATE_FOR_PED` 在界面开着期间稳定为 9，收起后回 0 / -1。 |
 | 0.17.2 | 量化网格 16×16 → 32×32（两个字符以上的键名才看得清）；仓库里自带一套生成好的键帽图标 `custom-plugins\advance_control\icon\`（92 张，A–Z / 0–9 / F1–F24 / 方向键 / 鼠标 / 滚轮 / 各种功能键），生成器是 `advance_control\tools\gen_key_icons.py`（Pillow，可换字号、颜色、`--opaque`） |
+| 0.17.3 | 修启动菜单图标不替换：①`getDefinition` 重定向（`vise_test.*`）重新装回来并跟【高级控制】开关装卸；②影片地址槽改回接力启动器自己的构建函数（0.17.0 直接调游戏原函数会绕过启动器）；③诊断文件没变化也每 2 秒写一条（以前哈希不变就永远停写，看起来像插件死了）；④`icon:` 行加 `ready=` / `redirect=`。 |
 | 0.17.1 | 诊断文件里加 `icon:` / `icon_keys:` / `icon_class:` / `icon_map:` 四组行：接管状态、每个按钮取的是哪个键的图（有/缺）、影片里真实的图标类名、每个图标实际的映射结果；日志里的图标映射从游戏线程搬到 tick 线程（detour 里打日志会和 tick 抢）；诊断文件表头跟着版本走（版本变了就重开一份，不再永远停在装第一版时写的版本号上） |
 | 0.17.0 | 图标替换正式上线：去掉【图标替换测试】开关，高级控制一开就接管图标影片；按 `advance_control\icon\<键名>.png` 给每个手柄按钮画对应键盘键的图（一个按钮多绑定时只取第一条），没图的按钮保持原版；只做原地替换，不再生成 `vise_test.*`/`vise_orig.*` 类、也不再安装 `getDefinition` 重定向；截获原片只用于改写；插件生成的文件（keymap.ini、icon\、诊断日志、gfx dump、trace）统一进 `.asi` 同目录的 `advance_control\` 文件夹 |

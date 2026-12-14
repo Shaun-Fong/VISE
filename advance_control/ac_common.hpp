@@ -430,6 +430,9 @@ void apply_icon_block(bool on, bool save);
 void on_icon_toggle(void* user, std::int32_t enabled);
 // 按键图标换图后清掉图片缓存（keymap 热重载时调用）。
 void refresh_icon_art();
+// 类重定向（vise_test.* + getDefinition）的补装：跟开关和镜像就绪情况走，每秒重试。
+void refresh_icon_redirect();
+void apply_icon_redirect(bool on);
 // 游戏线程只记录“图标类 -> 按钮 -> 键 -> 图片”，由 tick 线程打印：detour 里打日志会和
 // tick 线程抢日志。
 void flush_icon_probes();

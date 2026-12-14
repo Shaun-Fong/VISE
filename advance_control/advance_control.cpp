@@ -442,7 +442,7 @@ std::string process_image_name(DWORD pid) {
 
 // 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
 // 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
-constexpr char kDiagHeader[] = "# advance_control 0.17.2";
+constexpr char kDiagHeader[] = "# advance_control 0.17.3";
 
 void write_keymap_diag(const char* reason) {
     const std::wstring path = data_path(L"advance_control-keymap.txt");
@@ -480,10 +480,16 @@ void write_keymap_diag(const char* reason) {
         moved(g_raw_seen.load(std::memory_order_relaxed));
         moved(g_raw_mouse_pass.load(std::memory_order_relaxed));
         if (!event) {
-            if (hash == g_diag_last_hash.load(std::memory_order_relaxed)) {
+            // 内容没变也每 2 秒写一条：菜单/界面上什么都不动的时候（比如刚启动还没读
+            // 到玩家），只看“有没有变化”会让文件停在加载那一块，事后完全看不出来
+            // 图标请求到底来过没有。调试时要的就是这条时间线。
+            const bool changed = hash != g_diag_last_hash.load(std::memory_order_relaxed);
+            const double idle =
+                g_rt.clock - g_diag_last_write.load(std::memory_order_relaxed);
+            if (!changed && idle < 2.0) {
                 return;
             }
-            if (g_rt.clock - g_diag_last_write.load(std::memory_order_relaxed) < 1.0) {
+            if (changed && idle < 1.0) {
                 return;
             }
         }
@@ -884,6 +890,7 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         } else {
             refresh_icon_slot();
         }
+        refresh_icon_redirect();
         const std::uint64_t icons = g_icon_request_count.exchange(0, std::memory_order_relaxed);
         flush_movie_names();
         // 游戏线程改写影片时登记的“图标类 -> 按钮 -> 键 -> 图片”，在这里统一打日志。
@@ -959,7 +966,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.2", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.3", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
@@ -993,7 +1000,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     g_test_ready.store(gfx_self_test(), std::memory_order_relaxed);
     // 0.17.0 起没有【图标替换测试】这个开关：高级控制一打开就按 keymap 里每个按钮的
     // 第一条绑定键去 advance_control\icon 找图；没有图的按钮保持游戏原版图标。
-    g_test_enabled.store(false, std::memory_order_relaxed);
+    // 0.17.3 起 g_test_enabled 表示“允许把图标类重定向到我们造的那一份”：菜单界面
+    // 里的实例大多是影片建好之后才创建的，只有原地替换改不到它们。
+    g_test_enabled.store(true, std::memory_order_relaxed);
     install_icon_hook();  // 接管指针槽；是否真的替换由 g_icon_block 决定（= 高级控制）
     if (g_rt.icon_block.load(std::memory_order_relaxed)) {
         log("图标: 高级控制已开启，启动即接管启动器图标；按键图标按 %s 里的图片替换"
