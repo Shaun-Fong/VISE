@@ -93,7 +93,7 @@
 
 1. 在 GFX 里定位第一个 `DefineShape3` / `DefineSprite`，新字符定义插在 `FileAttributes` / `Metadata` / 背景色之后（插到最前会把必须是第一个 tag 的 `FileAttributes` 挤掉，整片失效）；
 2. 遍历 `platform_xbsx.input_icons.Main_Button_<N>`：`N` 按 XInput 顺序取按钮（`1→A, 2→B, 3→X, 4→Y, 5→LB, 6→RB, 7→LT, 8→RT, 9→LS, 10→RS, 11→上, 12→下, 13→左, 14→右, 15→View, 16→Menu`），再问 keymap 这个按钮**第一条**绑定的是哪个键，去 `advance_control\icon\<键名>.png` 找图；没图就跳过，该按钮保持原版图标；
-3. 图片按 16×16 网格采样、每通道量化到 5 位、同色矩形贪心合并，画成一张 `DefineShape3` + 只含一个子对象的 `DefineSprite`（多子对象精灵、`DefineBitsLossless2` 位图填充实测画不出来 / 会崩）；
+3. 图片按 32×32 网格采样、每通道量化到 5 位、同色矩形贪心合并（色块超过 255 个就跳过这个图标），画成一张 `DefineShape3` + 只含一个子对象的 `DefineSprite`（多子对象精灵、`DefineBitsLossless2` 位图填充实测画不出来 / 会崩）；
 4. **只做原地替换**：把原图标 sprite 的定义换成我们的，类名、导出表、字符 id 全都不动——所以不需要 `getDefinition` 重定向，已经加载过的界面重开时也会跟着变。
 
 日志里能看到每个图标的映射结果：`按键图标: platform_xbsx.input_icons.Main_Button_3 -> 按钮 X -> 键 R -> icon\R.png 32x32`；没图时是 `按键图标: platform_xbsx.input_icons.Main_Button_3 -> 按钮 X -> 键 R，但 …\advance_control\icon\ 里没有 R.png（保持原版图标）`。
@@ -285,5 +285,6 @@ build-zhc\tmp\keymap_test.exe
 | 0.15.0 | 状态表改成**逐键覆盖**：本状态写了就用本状态，`= none` 显式不映射，留空沿回退链继承上一张表（原来“写了 `[melee]` 段就等于整张表替换”，没写的按钮整片失效——按 R 打出近战以后蹲下、手电、地图一起失灵，看起来像按键时好时坏）；同时补上模板里早就写着、但解析器不认的 `= none`（以前写它会当成未知按键，整份文件加载失败并保留旧表）；诊断 `bind:` 行对继承来的绑定标 `(继承)`，`[menu]` 仍不回退 |
 | 0.16.0 | 新增**手机状态**：角色把手机拿出来（`MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE`）时切到 `[phone]`，优先级在 `menu` 之后、跳伞之前；手机界面里“收起手机”是手柄 B，模板默认 `B = Backspace`。`[phone]` 回退到 `[on_foot]`（没写的键照常用，写了的逐键覆盖，不写这一段也不会整片失灵）。诊断新增 `ps:` 行（角色状态一行，含 `手机=1(状态N)`），菜单状态调试行加 `手机=`；键名解析补上 `Back`（等同 `Backspace`）。 |
 | 0.16.1 | 修 `[phone]` 只生效一秒：`MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE` 只在举起手机那一瞬返回 1，界面还开着就回 0，于是手机打开后状态很快掉回 `on_foot`——按 Backspace 没反应、方向键也操作不了手机（那段时间 B 还是 `LCtrl`，所以反而能用 LCtrl 关掉）。改成 `phone_active || phone_state > 0`：`MOBILE::_GET_MOBILE_PHONE_STATE_FOR_PED` 在界面开着期间稳定为 9，收起后回 0 / -1。 |
+| 0.17.2 | 量化网格 16×16 → 32×32（两个字符以上的键名才看得清）；仓库里自带一套生成好的键帽图标 `custom-plugins\advance_control\icon\`（92 张，A–Z / 0–9 / F1–F24 / 方向键 / 鼠标 / 滚轮 / 各种功能键），生成器是 `advance_control\tools\gen_key_icons.py`（Pillow，可换字号、颜色、`--opaque`） |
 | 0.17.1 | 诊断文件里加 `icon:` / `icon_keys:` / `icon_class:` / `icon_map:` 四组行：接管状态、每个按钮取的是哪个键的图（有/缺）、影片里真实的图标类名、每个图标实际的映射结果；日志里的图标映射从游戏线程搬到 tick 线程（detour 里打日志会和 tick 抢）；诊断文件表头跟着版本走（版本变了就重开一份，不再永远停在装第一版时写的版本号上） |
 | 0.17.0 | 图标替换正式上线：去掉【图标替换测试】开关，高级控制一开就接管图标影片；按 `advance_control\icon\<键名>.png` 给每个手柄按钮画对应键盘键的图（一个按钮多绑定时只取第一条），没图的按钮保持原版；只做原地替换，不再生成 `vise_test.*`/`vise_orig.*` 类、也不再安装 `getDefinition` 重定向；截获原片只用于改写；插件生成的文件（keymap.ini、icon\、诊断日志、gfx dump、trace）统一进 `.asi` 同目录的 `advance_control\` 文件夹 |

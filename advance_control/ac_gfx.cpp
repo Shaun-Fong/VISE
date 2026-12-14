@@ -617,7 +617,10 @@ bool gfx_mosaic_rects(int width, int height, const TestImage& image,
     int box_h = std::max(1, static_cast<int>(image.height * scale));
     const int offset_x = (width - box_w) / 2;
     const int offset_y = (height - box_h) / 2;
-    const int grid = 16;
+    // 32×32：16×16 的时候两个字符以上的字（`Ctrl`、`PgUp`）已经糊成一团了。
+    // 色块数上限是 255（填充表是一字节，`gfx_make_quads_shape` 直接拒收），键帽这种
+    // 纯色图最多一百来个；照片那种超过就跳过这个图标、保持原版美术。
+    const int grid = 32;
     std::vector<std::uint32_t> palette;
     std::vector<int> cells(static_cast<std::size_t>(grid) * static_cast<std::size_t>(grid), 0);
     const auto palette_index = [&palette](std::uint32_t color) {
