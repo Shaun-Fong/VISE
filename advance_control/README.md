@@ -307,3 +307,4 @@ build-zhc\tmp\keymap_test.exe
 | 0.13.5 | 崩溃修复：只在“用 `auto_centre` prologue 认出的游戏镜像模块”里找 `look_pull`；特征码必须唯一命中且前一字是对齐填充，否则不挂；`game:` 行给镜像基址与该处 4 字节 |
 | 0.13.6 | 整合包把 `look_pull` 改成 `E9 jmp` 时跟随跳转目标（`src=3`）；目标也对不上就改走备用通路：屏蔽中放行鼠标位移、只清按键（`raw_pass=` 计数），让游戏自己的视角计算吃这段位移，同样是 1:1 |
 | 0.13.7 | 鼠标左右键的最后两条来路：接管 `IDirectInput8::CreateDevice` 与设备 `GetDeviceState`（屏蔽中把偏移 12 起的按键字节清零），并过滤窗口消息里的 `WM_*BUTTON*`（只丢按键、移动和滚轮照过）；诊断加 `dinput_state`/`dinput_zero`/`msg`/`msg_drop` |
+| 0.13.8 | 修 0.13.7 的短路 bug：`any_key = … \|\| install_message_filter()` 让消息过滤器在键鼠钩子成功时根本不会被安装（诊断里 `msg=0` 就是这个原因）；改成先安装再汇总，窗口鼠标按键这轮才真正生效 |

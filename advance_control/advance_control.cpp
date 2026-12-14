@@ -1,4 +1,4 @@
-// advance_control.asi — 【高级控制】：屏蔽游戏 / 启动器的键鼠与手柄输入。
+﻿// advance_control.asi — 【高级控制】：屏蔽游戏 / 启动器的键鼠与手柄输入。
 //
 // 打开后在本进程内挂钩 user32 的键盘、鼠标读取和 XInput：
 //   - 启动器（larp、Victory 等）的键鼠映射、鼠标镜头读不到输入；
@@ -387,7 +387,7 @@ void write_keymap_diag(const char* reason) {
     }
     if (need_header) {
         std::fputs("\xEF\xBB\xBF", file);
-        std::fputs("# advance_control 0.13.7 按键映射诊断（UTF-8，记事本可直接打开）\n"
+        std::fputs("# advance_control 0.13.8 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
                    "# gameinput: read_m=游戏读鼠标次数 mouse=真正读鼠标状态次数 zeroed=被清掉按键的帧数\n"
                    "#            dinput_state=DirectInput 设备读状态次数 dinput_zero=被清掉按键次数\n"
@@ -770,7 +770,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.13.7", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.13.8", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
@@ -896,4 +896,5 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
     log("advance_control 已卸载");
     g_rt.host = nullptr;
 }
+
 

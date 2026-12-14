@@ -508,8 +508,9 @@ bool install_hooks() {
                     reinterpret_cast<void**>(&g_real_xinput_get_capabilities));
     }
 
+    const bool messages = install_message_filter();
     const bool any_key = keys_async || keys_state || keyboard || raw_data || raw_buffer ||
-                         install_message_filter();
+                         messages;
     const bool any_pad = pad_state || pad_state_ex || pad_keys || pad_old || pad_13;
     if (!any_key && !any_pad) {
         g_rt.hooks_failed = true;
