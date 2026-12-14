@@ -335,6 +335,13 @@ extern std::atomic<std::uint64_t> g_look_applied;
 // 菜单检测（启动器主菜单 / 游戏内暂停菜单：系统光标可见且在游戏窗口内）
 extern std::atomic<bool> g_menu_open;
 
+// 手机界面追踪（ac_phone.cpp）：监听 phone home 对象注册/注销，判断手机 UI 是否打开。
+bool install_phone_hooks();
+void uninstall_phone_hooks();
+bool phone_ui_open();
+bool phone_hooks_active();
+std::string phone_diag_text();
+
 std::uint8_t* find_game_image_base(std::size_t* image_size_out);
 HMODULE find_auto_centre_module(std::uint8_t** target_out);
 bool install_camera_hook();
@@ -422,6 +429,7 @@ extern std::atomic<int> g_vm_stat_count;
 extern std::mutex g_vm_stat_mutex;
 extern bool g_get_definition_active;
 
+std::uint8_t* resolve_game_base_for_icons();
 bool install_get_definition_hook(std::uint8_t* base);
 bool install_icon_hook();
 void uninstall_icon_hook();

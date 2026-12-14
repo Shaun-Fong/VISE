@@ -175,11 +175,18 @@ bool is_menu_toggle_key(int vk) {
     return vk == VK_F4 || vk == VK_INSERT;
 }
 
+// F1-F20 预留给其它操作（模组菜单/工具等），既不允许绑定到 keymap，
+// 也不能在屏蔽时被清掉：游戏和其它工具必须始终看得到它们。
+bool is_reserved_key(int vk) {
+    return vk >= VK_F1 && vk <= VK_F20;
+}
+
 SHORT WINAPI detour_get_async_key_state(int vk) {
     void* caller = _ReturnAddress();
     g_kb_calls.fetch_add(1, std::memory_order_relaxed);
     const bool block = block_input() || (block_mouse() && is_mouse_button_vk(vk));
-    if (block && !is_menu_toggle_key(vk) && !is_allowed_caller(caller)) {
+    if (block && !is_menu_toggle_key(vk) && !is_reserved_key(vk) &&
+        !is_allowed_caller(caller)) {
         g_kb_block_calls.fetch_add(1, std::memory_order_relaxed);
         note_blocked_key_caller(caller);
         return 0;
@@ -191,7 +198,8 @@ SHORT WINAPI detour_get_key_state(int vk) {
     void* caller = _ReturnAddress();
     g_kb_calls.fetch_add(1, std::memory_order_relaxed);
     const bool block = block_input() || (block_mouse() && is_mouse_button_vk(vk));
-    if (block && !is_menu_toggle_key(vk) && !is_allowed_caller(caller)) {
+    if (block && !is_menu_toggle_key(vk) && !is_reserved_key(vk) &&
+        !is_allowed_caller(caller)) {
         g_kb_block_calls.fetch_add(1, std::memory_order_relaxed);
         note_blocked_key_caller(caller);
         return 0;
@@ -210,10 +218,18 @@ BOOL WINAPI detour_get_keyboard_state(PBYTE keys) {
     if (block_input()) {
         g_kb_block_calls.fetch_add(1, std::memory_order_relaxed);
         note_blocked_key_caller(caller);
-        // 整块清掉，但把菜单热键的状态留下：overlay 有时用 GetKeyboardState 轮询。
+        // 整块清掉，但把菜单热键和 F1-F20 的状态留下：overlay/其它工具有时用
+        // GetKeyboardState 轮询，F1-F20 预留给它们，屏蔽不能碰。
+        BYTE reserved[VK_F20 - VK_F1 + 1]{};
+        for (int vk = VK_F1; vk <= VK_F20; ++vk) {
+            reserved[vk - VK_F1] = keys[vk];
+        }
         const BYTE toggle_f4 = keys[VK_F4];
         const BYTE toggle_insert = keys[VK_INSERT];
         std::memset(keys, 0, 256);
+        for (int vk = VK_F1; vk <= VK_F20; ++vk) {
+            keys[vk] = reserved[vk - VK_F1];
+        }
         keys[VK_F4] = toggle_f4;
         keys[VK_INSERT] = toggle_insert;
     } else if (block_mouse()) {
@@ -280,6 +296,9 @@ UINT WINAPI detour_get_raw_input_data(HRAWINPUT raw, UINT command, LPVOID data, 
                 if (!key_blocked) {
                     return result;
                 }
+                if (is_reserved_key(static_cast<const RAWINPUT*>(data)->data.keyboard.VKey)) {
+                    return result;  // F1-F20 原样放行给游戏和其它工具。
+                }
                 g_raw_kbd_calls.fetch_add(1, std::memory_order_relaxed);
             } else if (type == RIM_TYPEMOUSE) {
                 if (!mouse_blocked) {
@@ -326,21 +345,68 @@ UINT WINAPI detour_get_raw_input_buffer(PRAWINPUT data, PUINT size, UINT header)
         *size > 0 && *size <= 128) {
         feed_raw_inputs(data, *size);
     }
-    if ((key_blocked || mouse_blocked) && data != nullptr && size != nullptr && *size > 0 &&
-        *size <= 128) {
-        // 鼠标按键（和滚轮）永远清掉；键盘条目只在 key_blocked 时才整块丢掉。
-        auto* at = reinterpret_cast<unsigned char*>(data);
-        for (UINT i = 0; i < *size; ++i) {
-            auto* input = reinterpret_cast<RAWINPUT*>(at);
-            if (input->header.dwSize < sizeof(RAWINPUTHEADER)) {
+    if ((key_blocked || mouse_blocked) && data != nullptr && size != nullptr &&
+        result != static_cast<UINT>(-1) && *size >= sizeof(RAWINPUTHEADER)) {
+        // 键盘条目按 VKey 过滤：F1-F20 保留（预留给其它操作），其余键盘键被
+        // 屏蔽；鼠标按键/滚轮永远清掉；HID 条目在屏蔽时照旧丢弃。删掉的条目用
+        // memmove 压紧，最后把字节数和条目数一起改掉。
+        const bool native_aim_pass =
+            ac_keymap::native_aim() && !g_look_hooked.load(std::memory_order_acquire);
+        auto* base = reinterpret_cast<unsigned char*>(data);
+        const UINT total = *size;
+        UINT offset = 0;
+        UINT out = 0;
+        UINT out_count = 0;
+        UINT mouse_bytes = 0;
+        bool reserved_kept = false;
+        while (offset + sizeof(RAWINPUTHEADER) <= total) {
+            auto* input = reinterpret_cast<RAWINPUT*>(base + offset);
+            const UINT entry_size = input->header.dwSize;
+            if (entry_size < sizeof(RAWINPUTHEADER) || entry_size > total - offset) {
                 break;
             }
-            if (input->header.dwType == RIM_TYPEMOUSE && mouse_blocked) {
-                input->data.mouse.usButtonFlags = 0;
-                input->data.mouse.usButtonData = 0;
+            const DWORD type = input->header.dwType;
+            bool keep = true;
+            if (type == RIM_TYPEKEYBOARD) {
+                if (key_blocked) {
+                    if (is_reserved_key(input->data.keyboard.VKey)) {
+                        reserved_kept = true;
+                    } else {
+                        keep = false;
+                    }
+                }
+            } else if (type == RIM_TYPEMOUSE) {
+                if (mouse_blocked) {
+                    input->data.mouse.usButtonFlags = 0;
+                    input->data.mouse.usButtonData = 0;
+                }
+                if (key_blocked && !native_aim_pass) {
+                    keep = false;
+                }
+            } else if (key_blocked) {
+                keep = false;
             }
-            at += input->header.dwSize;
+            if (keep) {
+                if (out != offset) {
+                    std::memmove(base + out, base + offset, entry_size);
+                }
+                out += entry_size;
+                ++out_count;
+                if (type == RIM_TYPEMOUSE) {
+                    mouse_bytes += entry_size;
+                }
+            }
+            offset += entry_size;
         }
+        if (out_count == 0 || (key_blocked && !reserved_kept && !native_aim_pass)) {
+            *size = 0;
+            return 0;
+        }
+        *size = out;
+        if (key_blocked && native_aim_pass && mouse_bytes > 0) {
+            g_raw_mouse_pass.fetch_add(mouse_bytes, std::memory_order_relaxed);
+        }
+        return out_count;
     }
     if (key_blocked) {
         // 原生 1:1 备用通路：位移放行、只清按键，让游戏自己的视角计算吃这段位移。

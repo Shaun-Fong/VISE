@@ -382,8 +382,9 @@ bool register_menu() {
                              "改完 keymap.ini 存盘即可自动生效（插件每秒检查一次文件时间）；"
                              "点这一行也可以立即重载。映射只在【高级控制】打开时生效："
                              "屏蔽其它启动器的输入，游戏只收到这张表合成的按键。"
-                             "按键支持 A-Z、0-9、F1-F24、Space、Shift、"
-                             "Ctrl、Alt、鼠标 Mouse1-Mouse5、滚轮 WheelUp/WheelDown 等，多个键用逗号隔开。",
+                             "按键支持 A-Z、0-9、F21-F24、Space、Shift、"
+                             "Ctrl、Alt、鼠标 Mouse1-Mouse5、滚轮 WheelUp/WheelDown 等，多个键用逗号隔开；"
+                             "F1-F20 预留给其它操作，不能绑定。",
                              &on_keymap_reload_action, nullptr,
                              &g_rt.keymap_reload_item) != VISE_OK) {
         drop_registration(true);

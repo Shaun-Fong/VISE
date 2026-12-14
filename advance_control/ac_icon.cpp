@@ -542,9 +542,13 @@ void note_art_probe(const std::string& class_name, int state, int button,
     g_art_probes.push_back(std::move(probe));
 }
 
-// 图标取哪个状态的键：开局启动菜单阶段 on_tick 不一定在跑（g_rt.world_ready 还是 false），
-// 这时按 Menu 表取；一旦进入游戏（world_ready=true）就按当前 keymap 状态取。
+// 图标取哪个状态的键：手机 UI 开着时最优先（会盖过暂停菜单/相机停住的判断）；
+// 否则开局启动菜单阶段 on_tick 不一定在跑（g_rt.world_ready 还是 false），按 Menu 表取；
+// 一旦进入游戏（world_ready=true）就按当前 keymap 状态取。
 int icon_effective_state() {
+    if (phone_ui_open()) {
+        return static_cast<int>(ac_keymap::State::Phone);
+    }
     if (!g_rt.world_ready.load(std::memory_order_relaxed) ||
         g_menu_open.load(std::memory_order_relaxed)) {
         return static_cast<int>(ac_keymap::State::Menu);

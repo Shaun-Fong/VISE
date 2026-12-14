@@ -356,6 +356,16 @@ void poll_keymap_state() {
     }
     g_rt.ps_text = state_ok ? st.describe() : std::string("状态: 无效（没读到玩家）");
     g_menu_open.store(detect_menu_open(state_ok), std::memory_order_relaxed);
+    // 手机 UI 的注册对象比 PED 手机任务/道具状态可靠：手机界面开着时优先 [phone]，
+    // 即使暂停菜单检测（相机停住/启动器光标）或 ECS 暂时读不到玩家也先按手机走。
+    // 钩子没装上时才退回原来的两个原生信号。
+    const bool phone_open =
+        phone_ui_open() || (!phone_hooks_active() && state_ok && st.phone_in_use());
+    if (phone_open) {
+        g_menu_open.store(false, std::memory_order_relaxed);
+        ac_keymap::set_state(ac_keymap::State::Phone);
+        return;
+    }
     if (g_menu_open.load(std::memory_order_relaxed)) {
         ac_keymap::set_state(ac_keymap::State::Menu);
         return;
@@ -442,7 +452,7 @@ std::string process_image_name(DWORD pid) {
 
 // 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
 // 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
-constexpr char kDiagHeader[] = "# advance_control 0.17.6";
+constexpr char kDiagHeader[] = "# advance_control 0.17.7";
 
 void write_keymap_diag(const char* reason) {
     const std::wstring path = data_path(L"advance_control-keymap.txt");
@@ -462,6 +472,8 @@ void write_keymap_diag(const char* reason) {
         mix(blocking() ? 1ull : 0ull);
         mix(ac_keymap::loaded() ? 1ull : 0ull);
         mix(g_menu_open.load(std::memory_order_relaxed) ? 1ull : 0ull);
+        mix(phone_ui_open() ? 1ull : 0ull);
+        mix(phone_hooks_active() ? 1ull : 0ull);
         mix(g_gmenu_bits.load(std::memory_order_relaxed));
         for (const char c : ac_keymap::describe()) {
             mix(static_cast<unsigned char>(c));
@@ -539,7 +551,9 @@ void write_keymap_diag(const char* reason) {
         std::fputs(kDiagHeader, file);
         std::fputs(" 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
-                   "# ps: 角色状态一行；手机界面开着时出现“手机=1(状态9)”，此时按 [phone] 表映射\n"
+                   "# ps: 角色状态一行；手机=1(状态N) 是原生手机任务状态，仅作参考（可能间歇变化）\n"
+                   "# phone: 手机 home 对象追踪（0.17.7 起 [phone] 状态优先以此为准）hooks=1 已接管注册/注销\n"
+                   "#        ui=1 表示 phone home 已注册（手机界面打开）home=该对象 calls=register/unregister 次数\n"
                    "# gmenu: 游戏菜单检测（open=1 才切 [menu]）show=系统光标可见 inside=光标在游戏窗口内\n"
                    "#        fg_ours=前台窗口属于本进程 state_ok=ECS 玩家状态读到了\n"
                    "#        cam_stall=相机更新停了（暂停/菜单）cam_idle=距上次相机更新的毫秒数\n"
@@ -749,6 +763,7 @@ void write_keymap_diag(const char* reason) {
                  g_msg_dropped.load(std::memory_order_relaxed),
                  GetModuleHandleW(L"GameInput.dll") != nullptr ? 1 : 0,
                  g_rt.block.load(std::memory_order_relaxed) ? 1 : 0);
+    std::fputs(phone_diag_text().c_str(), file);
     std::fputs(icon_diag_text().c_str(), file);
     const std::string body = ac_keymap::describe();
     std::fprintf(file, "%s\n", body.c_str());
@@ -883,6 +898,7 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         // 还没接管时用 200 毫秒的节奏重试：插件可能在游戏镜像映射之前就加载了，
         // 而图标影片是启动后很快被加载的，1 秒一次可能来不及。
         g_rt.next_icon_check = g_rt.clock + (g_icon_active ? 1.0 : 0.2);
+        install_phone_hooks();
         if (!g_icon_active) {
             install_icon_hook();
             if (g_icon_active && g_rt.icon_block.load(std::memory_order_relaxed)) {
@@ -967,7 +983,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.6", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.7", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
@@ -1009,6 +1025,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     // 里的实例大多是影片建好之后才创建的，只有原地替换改不到它们。
     g_test_enabled.store(true, std::memory_order_relaxed);
     install_icon_hook();  // 接管指针槽；是否真的替换由 g_icon_block 决定（= 高级控制）
+    // 手机 UI 判定：钩住 phone home 的注册/注销入口。core 的钩子先于插件加载，
+    // 这里用 MinHook 套在 core 的 E9 上即可（游戏还没映射时由 tick 继续重试）。
+    install_phone_hooks();
     if (g_rt.icon_block.load(std::memory_order_relaxed)) {
         log("图标: 高级控制已开启，启动即接管启动器图标；按键图标按 %s 里的图片替换"
             "（文件名 = keymap 里该按钮的第一个键，如 E.png；没有图的按钮保持原版图标）",
@@ -1073,6 +1092,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
     uninstall_hooks();
     uninstall_camera_hook();
     uninstall_icon_hook();
+    uninstall_phone_hooks();
     if (g_minhook_owner) {
         MH_Uninitialize();
         g_minhook_owner = false;

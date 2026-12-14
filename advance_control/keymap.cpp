@@ -254,7 +254,8 @@ int key_from_name(const std::string& raw) {
     }
     if (name.size() >= 2 && name.size() <= 4 && name[0] == 'F') {
         const int number = parse_number(name.substr(1));
-        if (number >= 1 && number <= 24) {
+        // F1-F20 预留给其它操作，不允许绑定；F21-F24 仍可绑定。
+        if (number >= 21 && number <= 24) {
             return VK_F1 + number - 1;
         }
     }
@@ -395,6 +396,18 @@ std::string to_utf8(const std::wstring& text) {
 bool split_values(const std::string& text, int& vk) {
     vk = key_from_name(text);
     return vk != 0;
+}
+
+bool is_reserved_function_key(const std::string& raw) {
+    std::string name = upper(trim(raw));
+    if (name.size() > 1) {
+        name = compact(std::move(name));
+    }
+    if (name.size() < 2 || name.size() > 4 || name[0] != 'F') {
+        return false;
+    }
+    const int number = parse_number(name.substr(1));
+    return number >= 1 && number <= 20;
 }
 
 bool parse_text(const std::string& text, Layout& layout, size_t& count, std::string& warnings) {
@@ -551,7 +564,13 @@ bool parse_text(const std::string& text, Layout& layout, size_t& count, std::str
             }
             int vk = 0;
             if (!split_values(token, vk)) {
-                warnings += "第 " + std::to_string(line_number) + " 行：未知按键 " + token + "；";
+                if (is_reserved_function_key(token)) {
+                    warnings += "第 " + std::to_string(line_number) + " 行：按键 " + token +
+                                " 是保留键（F1-F20 不能绑定）；";
+                } else {
+                    warnings += "第 " + std::to_string(line_number) + " 行：未知按键 " + token +
+                                "；";
+                }
                 ok = false;
                 continue;
             }
