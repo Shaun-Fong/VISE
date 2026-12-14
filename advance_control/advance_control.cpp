@@ -251,62 +251,94 @@ ac_keymap::State keymap_state_for(const vise_ps::PlayerState& st) {
     return ac_keymap::State::OnFoot;
 }
 
-// 菜单检测：启动器主菜单和游戏内暂停菜单都会把系统光标显示出来，并把光标裁剪
-// 区放开；游戏里正常游玩时光标是隐藏的。判据 = 光标可见 + 前台窗口属于本进程 +
-// 光标落在该窗口矩形内，避免窗口化时把光标移到桌面也算成菜单。
-// 每个条件都记下来，诊断文件里能直接看出是哪一条不满足。
+// 游戏菜单检测（不是 F4 那个 VISE 菜单）：启动器主菜单和游戏内暂停菜单都会把系统
+// 光标显示出来并放开裁剪区；正常游玩时游戏把光标藏起来并锁在窗口里。
+// 判据 = 光标可见 + 落在一个属于本进程的可见窗口里；VISE 菜单开着时不算游戏菜单。
+// 每个条件都记进诊断文件，哪条不满足能直接看出来。
 std::atomic<bool> g_menu_open{false};
+std::atomic<unsigned> g_gmenu_bits{0};
 
 struct MenuProbe {
-    bool got_cursor = false;
     bool shown = false;
+    bool inside = false;
     bool fg_ours = false;
-    bool inside = true;
-    DWORD fg_pid = 0;
-    POINT pos{};
-    RECT rect{};
+    bool win_visible = false;
+    bool state_ok = false;
     bool open = false;
 };
 
-MenuProbe probe_menu() {
+// 前台窗口不是本进程时（比如玩家切出去看网页），退回到本进程第一个可见窗口。
+HWND our_visible_window() {
+    struct Context {
+        DWORD pid;
+        HWND found;
+    } context{GetCurrentProcessId(), nullptr};
+    EnumWindows(
+        [](HWND hwnd, LPARAM param) -> BOOL {
+            auto* ctx = reinterpret_cast<Context*>(param);
+            DWORD pid = 0;
+            GetWindowThreadProcessId(hwnd, &pid);
+            if (pid == ctx->pid && IsWindowVisible(hwnd) != 0) {
+                ctx->found = hwnd;
+                return FALSE;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&context));
+    return context.found;
+}
+
+MenuProbe probe_menu(bool state_ok) {
     MenuProbe probe;
+    probe.state_ok = state_ok;
     CURSORINFO cursor{};
     cursor.cbSize = sizeof(cursor);
-    probe.got_cursor = GetCursorInfo(&cursor) != 0;
-    if (probe.got_cursor) {
+    POINT pos{};
+    const bool got_cursor = GetCursorInfo(&cursor) != 0;
+    if (got_cursor) {
         probe.shown = (cursor.flags & CURSOR_SHOWING) != 0;
-        probe.pos = cursor.ptScreenPos;
+        pos = cursor.ptScreenPos;
     }
-    const HWND foreground = GetForegroundWindow();
-    if (foreground != nullptr) {
-        GetWindowThreadProcessId(foreground, &probe.fg_pid);
-        probe.fg_ours = probe.fg_pid == GetCurrentProcessId();
-        if (GetWindowRect(foreground, &probe.rect) != 0 && probe.got_cursor) {
-            probe.inside = PtInRect(&probe.rect, probe.pos) != 0;
-        }
+    HWND window = GetForegroundWindow();
+    if (window != nullptr) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(window, &pid);
+        probe.fg_ours = pid == GetCurrentProcessId();
     }
-    probe.open = probe.shown && probe.fg_ours && probe.inside;
+    if (!probe.fg_ours) {
+        window = our_visible_window();
+    }
+    RECT rect{};
+    if (window != nullptr && GetWindowRect(window, &rect) != 0) {
+        probe.win_visible = IsWindowVisible(window) != 0;
+        probe.inside = got_cursor && PtInRect(&rect, pos) != 0;
+    }
+    // F4 菜单开着时不切到游戏菜单状态：两个菜单归两套逻辑。
+    probe.open = probe.shown && probe.inside && probe.win_visible &&
+                 !g_rt.menu_visible.load(std::memory_order_relaxed);
+    unsigned bits = 0;
+    bits |= probe.shown ? 1u : 0u;
+    bits |= probe.inside ? 2u : 0u;
+    bits |= probe.fg_ours ? 4u : 0u;
+    bits |= probe.open ? 8u : 0u;
+    bits |= state_ok ? 16u : 0u;
+    g_gmenu_bits.store(bits, std::memory_order_relaxed);
     return probe;
 }
 
-bool detect_menu_open() {
-    return probe_menu().open;
+bool detect_menu_open(bool state_ok) {
+    return probe_menu(state_ok).open;
 }
 
 void poll_keymap_state() {
-    // 菜单自己说它开着，这个信号最可靠，优先级最高。
-    if (g_rt.menu_visible.load(std::memory_order_relaxed)) {
-        g_menu_open.store(true, std::memory_order_relaxed);
-        ac_keymap::set_state(ac_keymap::State::Menu);
-        return;
-    }
-    g_menu_open.store(detect_menu_open(), std::memory_order_relaxed);
+    vise_ps::PlayerState st;
+    const bool state_ok = g_rt.state_reader.poll(st);
+    g_menu_open.store(detect_menu_open(state_ok), std::memory_order_relaxed);
     if (g_menu_open.load(std::memory_order_relaxed)) {
         ac_keymap::set_state(ac_keymap::State::Menu);
         return;
     }
-    vise_ps::PlayerState st;
-    if (!g_rt.state_reader.poll(st)) {
+    if (!state_ok) {
         ac_keymap::set_state(ac_keymap::State::OnFoot);
         return;
     }
@@ -395,7 +427,6 @@ void write_keymap_diag(const char* reason) {
     // 压成一个哈希，和上次写过的一样就直接返回。事件型写入（block/load/state）
     // 不受限，保证关键节点一定留一条。
     const bool event = std::strcmp(reason, "tick") != 0;
-    const MenuProbe menu_probe = probe_menu();
     {
         unsigned long long hash = 1469598103934665603ull;
         auto mix = [&hash](unsigned long long value) {
@@ -404,10 +435,8 @@ void write_keymap_diag(const char* reason) {
         };
         mix(blocking() ? 1ull : 0ull);
         mix(ac_keymap::loaded() ? 1ull : 0ull);
-        mix(menu_probe.open ? 1ull : 0ull);
-        mix(menu_probe.shown ? 1ull : 0ull);
-        mix(menu_probe.fg_ours ? 1ull : 0ull);
-        mix(menu_probe.fg_pid);
+        mix(g_menu_open.load(std::memory_order_relaxed) ? 1ull : 0ull);
+        mix(g_gmenu_bits.load(std::memory_order_relaxed));
         for (const char c : ac_keymap::describe()) {
             mix(static_cast<unsigned char>(c));
         }
@@ -473,10 +502,10 @@ void write_keymap_diag(const char* reason) {
     }
     if (need_header) {
         std::fputs("\xEF\xBB\xBF", file);
-        std::fputs("# advance_control 0.14.3 按键映射诊断（UTF-8，记事本可直接打开）\n"
+        std::fputs("# advance_control 0.14.4 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
-                   "# menu: 菜单检测的每个条件（open=1 才切 [menu]）show=系统光标可见 fg_ours=前台窗口属于本进程 inside=光标在窗口内\n"
-                   "#       fg_exe=前台窗口所在进程的 exe（不是本进程名，说明菜单在另一个进程里）\n"
+                   "# gmenu: 游戏菜单检测（open=1 才切 [menu]）show=系统光标可见 inside=光标在游戏窗口内\n"
+                   "#        fg_ours=前台窗口属于本进程 state_ok=ECS 玩家状态读到了；F4 的 VISE 菜单不算\n"
                    "# hooks: ok=输入钩子装上 failed=装失败 msgs=窗口消息过滤器装上 menu_mod=认出菜单模块\n"
                    "#        menu_vis=菜单自己说它开着（开着时所有输入都放行，HUD 与菜单都能正常操作）\n"
                    "# input: kb=键盘 API 调用总次数 kb_block=其中被挡掉的次数（都 0 = 游戏根本没读键盘）\n"
@@ -598,17 +627,14 @@ void write_keymap_diag(const char* reason) {
                  g_raw_buffer_calls.load(std::memory_order_relaxed),
                  g_raw_seen.load(std::memory_order_relaxed));
     std::fprintf(file, "  mods: %s\n", input_module_list().c_str());
-    // 菜单检测的每个条件分开写：open=1 才会切到 [menu] 表。show 是系统光标是否显示，
-    // fg_ours 是前台窗口是否属于本进程，inside 是光标是否在窗口矩形内，fg_exe 是
-    // 前台窗口所属进程的 exe（不是本进程名就说明菜单根本不在这个进程里）。
-    std::fprintf(file,
-                 "  menu: open=%d show=%d fg_ours=%d inside=%d pos=%ld,%ld fg_pid=%lu fg_exe=%s "
-                 "wnd=(%ld,%ld)-(%ld,%ld)\n",
-                 menu_probe.open ? 1 : 0, menu_probe.shown ? 1 : 0, menu_probe.fg_ours ? 1 : 0,
-                 menu_probe.inside ? 1 : 0, menu_probe.pos.x, menu_probe.pos.y,
-                 static_cast<unsigned long>(menu_probe.fg_pid),
-                 process_image_name(menu_probe.fg_pid).c_str(), menu_probe.rect.left,
-                 menu_probe.rect.top, menu_probe.rect.right, menu_probe.rect.bottom);
+    // 游戏菜单检测的每个条件分开写：open=1 才会切到 [menu] 表。show 是系统光标是否
+    // 显示，inside 是光标是否在游戏窗口里，fg_ours 是前台窗口是否属于本进程，
+    // state_ok 是 ECS 玩家状态是否读到了。F4 的 VISE 菜单不算游戏菜单。
+    const unsigned gmenu = g_gmenu_bits.load(std::memory_order_relaxed);
+    std::fprintf(file, "  gmenu: open=%d show=%d inside=%d fg_ours=%d state_ok=%d\n",
+                 (gmenu & 8u) != 0 ? 1 : 0, (gmenu & 1u) != 0 ? 1 : 0,
+                 (gmenu & 2u) != 0 ? 1 : 0, (gmenu & 4u) != 0 ? 1 : 0,
+                 (gmenu & 16u) != 0 ? 1 : 0);
     // menu_mod=1 表示认出了菜单模块（菜单自己的 GetAsyncKeyState 才不会被挡）；
     // 另外 F4 / Insert 属于菜单热键，任何情况下都放行。
     std::fprintf(file, "  hooks: ok=%d failed=%d msgs=%d menu_mod=%d menu_vis=%d\n",
@@ -902,7 +928,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.14.3", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.14.4", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
