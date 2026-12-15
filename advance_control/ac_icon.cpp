@@ -334,7 +334,8 @@ void capture_icon_answer(void* out) {
 
 // 把影片字节写到插件旁边，方便离线比对（只在【图标替换测试】打开、第一次改写时写）。
 void dump_movie_file(const wchar_t* file_name, const void* data, std::size_t size) {
-    if (g_self_module == nullptr || data == nullptr || size == 0) {
+    if (!g_rt.debug.load(std::memory_order_relaxed) || g_self_module == nullptr ||
+        data == nullptr || size == 0) {
         return;
     }
     // 0.17.0 起所有生成的文件都落在 <插件目录>\advance_control\ 里。
@@ -378,6 +379,9 @@ void trace_stage(const char* stage) {
 // 带格式的 trace：getDefinition 的查询名要靠它落到 trace 文件里，
 // 宿主日志被缓冲丢掉时也能看到游戏到底查了哪些类名。
 void trace_fmt(const char* format, ...) {
+    if (!g_trace_enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
     char buffer[320]{};
     va_list args;
     va_start(args, format);
@@ -389,6 +393,9 @@ void trace_fmt(const char* format, ...) {
 // 把 getDefinition 返回的 Value 前 32 字节打成 4 个 qword，用于比较
 // “命中/未命中”时结构体到底长什么样（不同 Scaleform 版本字段偏移可能不同）。
 void trace_value(const char* tag, int index, const void* out) {
+    if (!g_trace_enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
     std::uint64_t words[4]{};
     if (!read_guarded(out, words, sizeof(words))) {
         trace_fmt("getdef[%d] %s <unreadable>", index, tag);
@@ -403,7 +410,7 @@ void trace_value(const char* tag, int index, const void* out) {
 
 // 每次加载都从空文件开始，免得上一轮的行混进来。
 void reset_trace_file() {
-    if (g_self_module == nullptr) {
+    if (!g_trace_enabled.load(std::memory_order_relaxed) || g_self_module == nullptr) {
         return;
     }
     wchar_t buffer[MAX_PATH]{};

@@ -99,7 +99,8 @@ struct Runtime {
     vise_handle_t tick_handle{};
 
     std::atomic<bool> block{false};
-    std::atomic<bool> debug{true};
+    // 0（默认）= 不输出任何日志/诊断/trace/dump；只有 ini 里 debug=1 才全开。
+    std::atomic<bool> debug{false};
     std::atomic<int> pending{0};  // 1 = 请求开启，-1 = 请求关闭（菜单回调在渲染线程）
     // 图标屏蔽（菜单开关已移除）：跟随 enabled —— 高级控制一开就生效。变量保留给图标代码用。
     std::atomic<bool> icon_block{false};

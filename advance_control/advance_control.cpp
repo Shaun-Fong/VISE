@@ -452,9 +452,12 @@ std::string process_image_name(DWORD pid) {
 
 // 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
 // 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
-constexpr char kDiagHeader[] = "# advance_control 0.17.8";
+constexpr char kDiagHeader[] = "# advance_control 0.17.9";
 
 void write_keymap_diag(const char* reason) {
+    if (!g_rt.debug.load(std::memory_order_relaxed)) {
+        return;
+    }
     const std::wstring path = data_path(L"advance_control-keymap.txt");
     if (path.empty()) {
         return;
@@ -983,7 +986,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.8", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.9", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
@@ -998,11 +1001,12 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        reinterpret_cast<LPCWSTR>(&on_tick), &g_self_module);
     resolve_ini_path();
+    // 先读配置：后面的日志、诊断、trace/dump 是否输出都要看 debug。
+    load_config();
     // 上一轮存下来的游戏原版图标影片（有的话）：启动器影片里没有原版美术，靠它还原。
     load_icon_art_file();
     reset_trace_file();
     refresh_module_cache();
-    load_config();
     // 图标屏蔽没有独立开关了：高级控制一开就必须立刻生效，ini 里的 icon_block 只作兼容保留。
     g_rt.icon_block.store(g_rt.block.load(std::memory_order_relaxed), std::memory_order_relaxed);
     g_icon_block.store(g_rt.icon_block.load(std::memory_order_relaxed), std::memory_order_relaxed);

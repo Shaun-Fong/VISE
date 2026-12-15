@@ -46,6 +46,9 @@ const char* kind_name(int kind) {    switch (kind) {
 }
 
 void log(const char* fmt, ...) {
+    if (!g_rt.debug.load(std::memory_order_relaxed)) {
+        return;
+    }
     char buf[512]{};
     va_list args;
     va_start(args, fmt);
@@ -165,9 +168,10 @@ void load_config() {
         if (key == "enabled") {
             g_rt.block.store(value == "1", std::memory_order_relaxed);
         } else if (key == "debug") {
-            g_rt.debug.store(value != "0", std::memory_order_relaxed);
-            g_trace_enabled.store(g_rt.debug.load(std::memory_order_relaxed),
-                                  std::memory_order_relaxed);
+            // 只有明确的 debug=1 才开；0、空值或其它写法都算关。
+            const bool on = value == "1";
+            g_rt.debug.store(on, std::memory_order_relaxed);
+            g_trace_enabled.store(on, std::memory_order_relaxed);
         } else if (key == "icon_block") {
             // 独立的图标开关（和【高级控制】无关），1 = 启动即为开。
             g_rt.icon_block.store(value == "1", std::memory_order_relaxed);
