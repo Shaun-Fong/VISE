@@ -71,6 +71,7 @@ add_library(advance_control_asi SHARED
     ../advance_control/ac_state.cpp
     ../advance_control/ac_icon.cpp
     ../advance_control/ac_phone.cpp
+    ../advance_control/ac_gameui.cpp
     ../advance_control/ac_gfx.cpp
     ../advance_control/ac_menu.cpp
     ../advance_control/keymap.cpp
@@ -82,6 +83,7 @@ add_library(advance_control_asi SHARED
 
 target_include_directories(advance_control_asi PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../core/include"
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../advance_control"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/minhook/include"

@@ -1,4 +1,4 @@
-// 菜单注册与各开关的落地（屏蔽、图标、相机），以及状态行的文字。
+// 菜单注册与各开关的落地（屏蔽、图标、相机）。
 
 #include "ac_common.hpp"
 
@@ -120,9 +120,6 @@ void drop_registration(bool unregister_items) {
                 ext->unregister_item(g_rt.camera_toggle[kind]);
             }
         }
-        if (g_rt.state_row != 0u) {
-            ext->unregister_item(g_rt.state_row);
-        }
         if (g_rt.keymap_reload_item != 0u) {
             ext->unregister_item(g_rt.keymap_reload_item);
         }
@@ -139,9 +136,7 @@ void drop_registration(bool unregister_items) {
     g_rt.submenu = 0u;
     g_rt.toggle_item = 0u;
     g_rt.icon_toggle = 0u;
-    g_rt.state_row = 0u;
     g_rt.keymap_reload_item = 0u;
-    g_rt.state_label.clear();
     for (int kind = 0; kind < kKindCount; ++kind) {
         g_rt.camera_toggle[kind] = 0u;
     }
@@ -207,115 +202,8 @@ void apply_camera_toggle(int kind, bool on, bool save) {
     log("advance_control: %s%s摄像机自动回正", on ? "已关闭" : "已恢复", kind_name(kind));
 }
 
-void VISE_CALL on_state_action(void*) {
-    // 状态行只用于显示，按下不做任何事。
-}
-
 void VISE_CALL on_keymap_reload_action(void*) {
     ac_keymap::force_reload();
-}
-
-std::string compact_state(const vise_ps::PlayerState& st) {
-    std::string out;
-    if (st.in_vehicle()) {
-        out = "载具·";
-        out += vise_ps::vehicle_kind_name(st.vehicle_kind);
-    } else {
-        out = "步行";
-    }
-
-    static const struct {
-        vise_ps::PFlag flag;
-        const char* name;
-    } kNames[] = {
-        {vise_ps::kSprint, "冲刺"},       {vise_ps::kJump, "跳跃"},
-        {vise_ps::kFall, "下落"},         {vise_ps::kClimb, "攀爬"},
-        {vise_ps::kSwim, "游泳"},         {vise_ps::kDive, "下潜"},
-        {vise_ps::kUnderwater, "水下"},   {vise_ps::kParachute, "跳伞"},
-        {vise_ps::kRagdoll, "布娃娃"},    {vise_ps::kDead, "死亡"},
-        {vise_ps::kIncapacitated, "失能"}, {vise_ps::kArmed, "持枪"},
-        {vise_ps::kAiming, "瞄准"},       {vise_ps::kTargeting, "锁定"},
-        {vise_ps::kCombat, "战斗"},       {vise_ps::kMelee, "近战"},
-        {vise_ps::kActionMode, "潜行"},   {vise_ps::kEnteringCover, "进掩体"},
-        {vise_ps::kAimingFromCover, "掩体瞄准"}, {vise_ps::kCarrying, "搬运"},
-        {vise_ps::kJumpingOutOfVehicle, "跳车"}, {vise_ps::kSittingInVehicle, "坐姿"},
-    };
-
-    int used = 0;
-    for (const auto& entry : kNames) {
-        if (st.has(entry.flag) && used < 6) {
-            out += ' ';
-            out += entry.name;
-            ++used;
-        }
-    }
-    return out;
-}
-
-// ext ABI 没有 set_label：换文字只能重新注册这一行。菜单页面行数少（<= 阈值），
-// vise-menu 每帧都会重建，所以重新注册后下一帧就能看到新文字。
-void refresh_state_row() {
-    if (g_rt.ext == nullptr || !g_rt.menu_ready) {
-        return;
-    }
-    vise_ps::PlayerState st;
-    std::string label = "状态：未读到玩家";
-    if (g_rt.state_reader.poll(st)) {
-        label = "状态：";
-        label += compact_state(st);
-        if (g_state_debug.load(std::memory_order_relaxed) && g_rt.host != nullptr &&
-            st.ped.valid()) {
-            const auto raw_int = [&st](std::uint64_t hash) -> int {
-                vise::NativeCall call;
-                call.push_u64(st.ped.lo);
-                call.push_u64(st.ped.hi);
-                if (vise::Host(g_rt.host).invoke_native(hash, call) != VISE_OK) {
-                    return -1;
-                }
-                return call.return_i32(0);
-            };
-            const int stealth_raw = raw_int(0x2F7A08BAFF18CB97ull);
-            const int stealth_want = raw_int(0x518ED3FC144DF729ull);
-            const int ped_mode = raw_int(0xC70D608404473FE8ull);
-            const int combat_mov = raw_int(0x03514C0A2156DBEDull);
-            const int combat_stance = raw_int(0xE986E78B94B9F40Full);
-            char debug_text[256] = {};
-            std::snprintf(debug_text, sizeof debug_text,
-                          "潜行原生=%d 想潜=%d 模式=%d 战斗=%d 姿态=%d 载具类=%d "
-                          "模型=0x%X 自行车=%d 摩托=%d 伞=%d 手机=%d(%d) flags=0x%X 菜单=%d",
-                          stealth_raw, stealth_want, ped_mode, combat_mov, combat_stance,
-                          st.vehicle_class, static_cast<unsigned>(st.vehicle_model),
-                          st.is_bicycle ? 1 : 0, st.is_motorcycle ? 1 : 0,
-                          st.parachute_state, st.phone_active ? 1 : 0, st.phone_state,
-                          static_cast<unsigned>(st.flags),
-                          g_menu_open.load(std::memory_order_relaxed) ? 1 : 0);
-            label += " [";
-            label += debug_text;
-            label += "]";
-
-            // 每 1 秒把同一组值写进日志，用户不用盯着菜单里的小字抄。
-            static double last_debug_log = 0.0;
-            if (g_rt.clock - last_debug_log >= 1.0) {
-                last_debug_log = g_rt.clock;
-                log("状态调试: %s", debug_text);
-            }
-        }
-    }
-    if (label == g_rt.state_label) {
-        return;
-    }
-
-    if (g_rt.state_row != 0u) {
-        g_rt.ext->unregister_item(g_rt.state_row);
-        g_rt.state_row = 0u;
-    }
-    if (g_rt.ext->register_action(kPageId, label.c_str(),
-                                  "每 0.5 秒刷新一次（只读，来自 player_state.hpp）",
-                                  &on_state_action, nullptr, &g_rt.state_row) != VISE_OK) {
-        g_rt.state_row = 0u;
-        return;
-    }
-    g_rt.state_label = label;
 }
 
 bool register_menu() {
@@ -371,13 +259,6 @@ bool register_menu() {
 
     g_rt.ext = ext;
     g_rt.menu_ready = true;
-    if (ext->register_action(kPageId, "状态：读取中…",
-                             "每 0.5 秒刷新一次（只读，来自 player_state.hpp）",
-                             &on_state_action, nullptr, &g_rt.state_row) != VISE_OK) {
-        drop_registration(true);
-        return false;
-    }
-    g_rt.state_label = "状态：读取中…";
     if (ext->register_action(kPageId, "热重载按键绑定（keymap.ini）",
                              "改完 keymap.ini 存盘即可自动生效（插件每秒检查一次文件时间）；"
                              "点这一行也可以立即重载。映射只在【高级控制】打开时生效："

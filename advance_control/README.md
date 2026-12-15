@@ -10,6 +10,7 @@
 | `ac_menu.cpp` | 菜单注册/注销、开关回调 |
 | `ac_icon.cpp` | 图标影片接管、按 `icon\<键名>` 替换图标、原片缓存 |
 | `ac_phone.cpp` | 手机 UI 状态追踪（phone home 注册/注销钩子） |
+| `ac_gameui.cpp` | VISE GameUI 桥定位、玩家状态变化 toast |
 | `ac_gfx.cpp` | GFX 字节层：tag 解析、克隆原版字符、TEST/色块拼图、PNG 解码 |
 | `ac_camera.cpp` | 相机自动回正、原生 1:1 鼠标瞄准（`look_pull`） |
 | `ac_state.cpp` | 玩家/载具 ECS 状态 |
@@ -27,7 +28,7 @@
 
 ## 1. 功能
 
-菜单在 **F4 → 扩展与自定义菜单 → 高级控制**：5 个开关 + 1 个热重载动作 + 1 行只读状态。
+菜单在 **F4 → 扩展与自定义菜单 → 高级控制**：5 个开关 + 1 个热重载动作。玩家状态变化改用 GameUI toast 提示（0.17.10）。
 
 | 菜单项 | ini 键 | 默认 | 作用 |
 |---|---|---|---|
@@ -37,7 +38,6 @@
 | 关闭飞机摄像机自动回正 | `camera_air_disable` | 开 | 见下 |
 | 关闭船/潜艇摄像机自动回正 | `camera_boat_disable` | 开 | 见下 |
 | 热重载按键绑定（keymap.ini） | — | — | 立即重读 `keymap.ini`（平时也每秒自动检查） |
-| 状态：…（只读） | — | — | 每 0.5 秒刷新玩家状态 |
 
 紧急关闭：**Ctrl+Alt+Shift+F12**。开关状态写回 `.asi` 同目录的 `advance_control.ini`。
 
@@ -128,7 +128,7 @@
 - 每帧在 tick 线程跑 `ac_keymap::update()`：按当前状态表把按键状态打包成按钮位 / 扳机 / 摇杆（`std::atomic`），XInput detour 直接用这一帧**替换**返回给游戏的手柄状态；屏蔽打开时 0 号槽报“已连接的标准手柄”（`XInputGetCapabilities` 也一起伪造），其它槽报未连接，真实手柄读不到。白名单调用方（菜单 / 启动器 / 本插件）始终读真实状态。
 - 摇杆 Y 方向以**本作实测**为准：**正值 = 上（前进 / 抬头）**、负值 = 下（后退 / 低头）。0.12.2 曾按部分 XInput 文档改成“负=上”，结果 W 变成往回走；0.12.4 改回正值向上。左右方向不变（X 正 = 右）。
 - 状态每 0.15 秒从 `player_state.hpp` 采一次：`phone（手机 UI 打开，0.17.7 起最高） > menu（光标可见） > parachute(伞 1..2) > swimming > bicycle > vehicle_air > vehicle_land > aiming > melee > on_foot`；坐载具时瞄准 / 近战不单独算状态。
-- **菜单状态**（0.14.0）：主菜单 / 暂停菜单和游戏内是两张不同的表。检测判据是“系统光标可见 + 前台窗口属于本进程 + 光标落在该窗口矩形内”（`CURSORINFO` + `GetForegroundWindow` + `GetWindowRect`/`PtInRect`），命中就切到 `[menu]`（0.17.7 起 `[phone]` 优先于它）。这样启动器把鼠标左键当成手柄 A 的行为在【高级控制】打开时被挡掉，用户可以在 `[menu]` 里把 A 绑到回车（`A = Enter`）用键盘确认菜单。`[menu]` 没有状态回退：不写这一段，菜单里的按钮都不映射；摇杆方向留空仍用全局 `[sticks]` 兜底，写 `none` 关闭。状态调试后缀会显示 `菜单=1`；0.14.4 起只认游戏自己的菜单（主菜单 / 暂停菜单），F4 的 VISE 菜单不算——诊断 `gmenu:` 行给出 `open/show/inside/fg_ours/state_ok` 与 `cam_stall/cam_idle`。
+- **菜单状态**（0.14.0）：主菜单 / 暂停菜单和游戏内是两张不同的表。检测判据是“系统光标可见 + 前台窗口属于本进程 + 光标落在该窗口矩形内”（`CURSORINFO` + `GetForegroundWindow` + `GetWindowRect`/`PtInRect`），命中就切到 `[menu]`（0.17.7 起 `[phone]` 优先于它）。这样启动器把鼠标左键当成手柄 A 的行为在【高级控制】打开时被挡掉，用户可以在 `[menu]` 里把 A 绑到回车（`A = Enter`）用键盘确认菜单。`[menu]` 没有状态回退：不写这一段，菜单里的按钮都不映射；摇杆方向留空仍用全局 `[sticks]` 兜底，写 `none` 关闭。0.14.4 起只认游戏自己的菜单（主菜单 / 暂停菜单），F4 的 VISE 菜单不算——诊断 `gmenu:` 行给出 `open/show/inside/fg_ours/state_ok` 与 `cam_stall/cam_idle`。
 - **手机状态**（0.16.0 新增，0.17.7 重做）：手机 UI 打开时切到 `[phone]`，且优先级高于菜单检测和 `!state_ok` 回退。0.17.7 起改用可靠的 UI 信号：直接监听游戏把 phone home 对象注册/注销的 `_REGISTER_OBJECT`（RVA `0x044CCEE0`）/`_DATABINDING_UNREGISTER_OBJECT`（RVA `0x044CE460`），name `0x5AF9E133` 且 class type `0x910D6A0F` 时置“手机打开”，注销同一对象时清掉；插件用 MinHook 套在 core 已有的 E9 钩子外面，两边自然串联，卸载不会破坏 core 的 GameUI 功能。钩子装不上时才退回 `phone_active || phone_state > 0` 原生判断（0.16.1 的旧逻辑，会随手机任务相位时好时坏）。诊断 `phone:` 行给出 `hooks/mh/ui/home/calls`；`ps:` 行的 `手机=1(状态N)` 仍保留原生原始值。手机界面的“返回 / 收起手机”是手柄 B，模板里默认 `B = Backspace`；`[phone]` 里没写的键沿用 `[on_foot]`，写了的逐键覆盖，要禁用就写 `none`。
 - 文件名：优先 `advance_control\keymap.ini`（0.17.0 起的统一数据目录），其次 `.asi` 同目录的 `keymap.ini` / `advance_control-keymap.ini`。启动时一个都没找到的话，tick 每秒重试一次（不会刷日志），后放进去的文件不用重启游戏就能生效。
 - 格式是 `[sticks]` + 十个状态段 + `按钮 = 键1, 键2`（状态段里还能写 `LSUp` / `LSDown` / `LSLeft` / `LSRight` / `RSUp` / `RSDown` / `RSLeft` / `RSRight`）；解析器容忍 BOM、注释（`;` / `#` / `//`）、大小写、段名下划线；未知按钮 / 键名会让整份文件**加载失败并保留上一份**（避免手滑清空绑定），未知段只告警。
@@ -142,7 +142,8 @@
 - 键名支持 A-Z、0-9、F21-F24（**F1-F20 预留给其它操作，不让绑定，也不被输入屏蔽拦截**）、Space/Enter/Tab/Esc/方向键、`Shift`/`Ctrl`/`Alt`（不分左右）、`LShift`/`RShift`/`LCtrl`/`RCtrl`/`LAlt`/`RAlt`（左右分开，也认 `Left Shift`/`Right Control` 这种带空格的写法）、`Mouse1`-`Mouse5`、`WheelUp`/`WheelDown`（滚轮由 raw input 钩子累计后每帧取走）。
 - 热重载：tick 每秒比较文件时间（`GetFileAttributesExW` 的 `ftLastWriteTime`），变化就重读；菜单【热重载按键绑定】调 `force_reload()`；成功后日志 `按键映射: 已加载 keymap.ini，共 N 条绑定`。
 - 状态切换日志 `按键映射: 状态表 → …`，同一状态 2 秒内不重复；解析告警随加载日志一起打。
-- 诊断文件（仅当 `advance_control.ini` 里 `debug=1` 时写）：`advance_control\advance_control-keymap.txt`（UTF-8 带 BOM，记事本能直接打开；**有变化才写**，不刷屏——开关、状态切换、按键按下/松开、计数第一次变化各留一块），每块以 `[时:分:秒.毫秒] 原因 block=… loaded=… calls=… applied=…` 开头，包含 `block=`（屏蔽是否打开）、`loaded=`、`calls=`（游戏在屏蔽中读手柄的次数）、`applied=`（真正叠上映射的次数），以及当前状态 / 生效的表 / 合成出的按钮与摇杆 / 每条绑定按键的 `(1)`、`(0)`。0.12.2 起另有 `xinput:`（`state`/`state_ex`/`caps` 各自被调用多少次）、`caller:`（屏蔽中是谁在读手柄，按模块名归类）与 `modules:`（`GameInput`/`dinput8`/`xinput1_3` 等是否加载）；0.12.3 再加 `input:`（游戏侧读键盘 `kb`、原始输入 `raw_kbd/raw_mouse/raw_hid/raw_buf` 各多少次——全 0 说明它根本不走这些 API）和 `mods:`（进程里名字带 input/hid/sdl/steam/x360 的模块清单）——用来判断游戏到底走哪条输入路径；0.13.3 起 `gameinput:` 行给出 `hooked=`（是否接管）、`read_m/read_p/read_k`（游戏请求鼠标/手柄/键盘读数的次数）、`mouse=`（真正读鼠标状态次数）、`zeroed=`（被清掉按键的帧数）、`key=`/`trimmed=`（键盘读数与被剔掉鼠标键的次数）、`raw=`（游戏自己解析 HID 报文的次数）、`dinput=`（`DirectInput8Create` 调用次数）——`read_m`/`mouse` 都不涨、`raw` 涨，说明游戏绕过了 `GetMouseState`，要另找路径。0.13.4 起还有 `exe:` 行（主模块路径、基址、`pe=` 是否 PE 映像、`look=preset/mismatch` 与 RVA `0x00E4E3D0` 处的 8 字节），`native:` 行加 `src=`（1=RVA 直挂、2=特征码兜底、3=跟随 E9 跳转）与 `mh=`（最近一次 `MH_CreateHook` 返回值，非 0 即失败原因）；0.13.6 起 `game:` 行尾加 `jump=`（E9 跳转目标，0=没有），`input:` 行加 `raw_pass=`（备用通路放行的鼠标位移次数）。0.13.7 起 `gameinput:` 行再加 `dinput_state=`/`dinput_zero=`（DirectInput 设备读状态次数 / 被清掉按键的次数）与 `msg=`/`msg_drop=`（`PeekMessage` 调用次数 / 被丢掉的鼠标按键消息条数）——这两组数就是判断左右键到底从哪条路径进来的依据。文件超过 1 MB 会自动清空重写。 0.14.8 起每次合成结果后还有一行 `stat:`，记每个按钮“按下边缘次数(按下帧数)”（例如 `X=5(37)`），按几次就应该是几次；边缘数明显偏少说明采样丢了。0.16.0 起首行后面多一行 `ps:`：角色状态一行，手机拿在手上时里面会出现 `手机=1(状态N)`，用来确认原生手机任务检测。0.17.7 起另有 `phone:` 行（`hooks/mh/ui/home/calls`）确认 phone home UI 钩子；输入屏蔽会保留 F1–F20 的键盘/原始输入，键位解析也不再允许绑定 F1–F20。
+- **状态 toast（0.17.10）**：玩家状态文字（`状态：步行 冲刺 …`，与原先菜单只读状态行同源的 `compact_player_state`）在 tick 采样中发生变化时，调用 VISE GameUI 的 toast（`vise_gameui_api_v1.notice_show`，kind = TOAST）。插件不依赖 Luau，也不修改 core：启动时在当前 `vise_core.dll` 的可读数据节里定位已初始化的 `vise_gameui_api_v1` 表并校验（`size`/`version`/`available`/`ctx` 以及 `status`/`notice_show`/`notice_cancel`/`hud_show`/`hud_poll` 都在 core 可执行节内）；找不到时不弹 toast，只在 `debug=1` 时记一条日志。第一次有效采样只建立基线，不弹提示；文字变化才发送，文本按 UTF-8 截到 255 字节。诊断 `gameui:` 行给出 `api/available/toasts/fails`。
+- 诊断文件（仅当 `advance_control.ini` 里 `debug=1` 时写）：`advance_control\advance_control-keymap.txt`（UTF-8 带 BOM，记事本能直接打开；**有变化才写**，不刷屏——开关、状态切换、按键按下/松开、计数第一次变化各留一块），每块以 `[时:分:秒.毫秒] 原因 block=… loaded=… calls=… applied=…` 开头，包含 `block=`（屏蔽是否打开）、`loaded=`、`calls=`（游戏在屏蔽中读手柄的次数）、`applied=`（真正叠上映射的次数），以及当前状态 / 生效的表 / 合成出的按钮与摇杆 / 每条绑定按键的 `(1)`、`(0)`。0.12.2 起另有 `xinput:`（`state`/`state_ex`/`caps` 各自被调用多少次）、`caller:`（屏蔽中是谁在读手柄，按模块名归类）与 `modules:`（`GameInput`/`dinput8`/`xinput1_3` 等是否加载）；0.12.3 再加 `input:`（游戏侧读键盘 `kb`、原始输入 `raw_kbd/raw_mouse/raw_hid/raw_buf` 各多少次——全 0 说明它根本不走这些 API）和 `mods:`（进程里名字带 input/hid/sdl/steam/x360 的模块清单）——用来判断游戏到底走哪条输入路径；0.13.3 起 `gameinput:` 行给出 `hooked=`（是否接管）、`read_m/read_p/read_k`（游戏请求鼠标/手柄/键盘读数的次数）、`mouse=`（真正读鼠标状态次数）、`zeroed=`（被清掉按键的帧数）、`key=`/`trimmed=`（键盘读数与被剔掉鼠标键的次数）、`raw=`（游戏自己解析 HID 报文的次数）、`dinput=`（`DirectInput8Create` 调用次数）——`read_m`/`mouse` 都不涨、`raw` 涨，说明游戏绕过了 `GetMouseState`，要另找路径。0.13.4 起还有 `exe:` 行（主模块路径、基址、`pe=` 是否 PE 映像、`look=preset/mismatch` 与 RVA `0x00E4E3D0` 处的 8 字节），`native:` 行加 `src=`（1=RVA 直挂、2=特征码兜底、3=跟随 E9 跳转）与 `mh=`（最近一次 `MH_CreateHook` 返回值，非 0 即失败原因）；0.13.6 起 `game:` 行尾加 `jump=`（E9 跳转目标，0=没有），`input:` 行加 `raw_pass=`（备用通路放行的鼠标位移次数）。0.13.7 起 `gameinput:` 行再加 `dinput_state=`/`dinput_zero=`（DirectInput 设备读状态次数 / 被清掉按键的次数）与 `msg=`/`msg_drop=`（`PeekMessage` 调用次数 / 被丢掉的鼠标按键消息条数）——这两组数就是判断左右键到底从哪条路径进来的依据。文件超过 1 MB 会自动清空重写。 0.14.8 起每次合成结果后还有一行 `stat:`，记每个按钮“按下边缘次数(按下帧数)”（例如 `X=5(37)`），按几次就应该是几次；边缘数明显偏少说明采样丢了。0.16.0 起首行后面多一行 `ps:`：角色状态一行，手机拿在手上时里面会出现 `手机=1(状态N)`，用来确认原生手机任务检测。0.17.7 起另有 `phone:` 行（`hooks/mh/ui/home/calls`）确认 phone home UI 钩子；0.17.10 起另有 `gameui:` 行（`api/available/toasts/fails`），确认状态 toast 的 GameUI 桥定位和发送计数。输入屏蔽会保留 F1–F20 的键盘/原始输入，键位解析也不再允许绑定 F1–F20。
 
 ---
 
@@ -153,7 +154,6 @@ enabled=1              ; 输入屏蔽 + 按键图标替换
 debug=0                ; 1=输出全部日志/诊断/trace/gfx dump；0（默认，没写也算0）=不输出
 icon_block=1           ; 兼容键：启动时被 enabled 覆盖
 virtual_pad=1          ; 1=映射表加载后手柄常驻（可中途开关高级控制）；0=启动前必须打开
-state_debug=1          ; 1=菜单状态行显示原生调试值（只影响菜单显示；日志仍由 debug 总控）
 camera_walk_disable=1
 camera_ground_disable=1
 camera_air_disable=1
@@ -187,7 +187,8 @@ camera_boat_disable=1
 - 请求：`图标: 图标影片请求示例 kind=… name=…`，每窗口汇总 `图标: 本窗口影片请求 图标=N 其它=M（屏蔽=…，直通原版图标=K）`；
 - 替换：`图标: 改写器自检通过（…）`、`图标: 已改写图标影片 … -> … 字节…`、`按键图标: …Main_Button_3 -> 按钮 X -> 键 R -> icon\R.png 32x32`；
 - 没图：`按键图标: …Main_Button_3 -> 按钮 X -> 键 R，但 …\icon\ 里没有 R.png（保持原版图标）`；
-- 美术：`aug:art captured/saved/using …`。
+- 美术：`aug:art captured/saved/using …`；
+- 游戏UI：`游戏UI: 已定位 VISE GameUI 桥…` / `游戏UI: 找不到 VISE GameUI 桥…` / `游戏UI: toast 发送失败…`（后两者各只记一次）。
 
 `advance_control-trace.txt`（仅 `debug=1` 时写）里的关键序列：
 
@@ -304,3 +305,4 @@ build-zhc\tmp\keymap_test.exe
 | 0.17.7 | 修 `[phone]` 时好时坏：手机 UI 打开改用 phone home 对象注册/注销信号（`_REGISTER_OBJECT` RVA `0x044CCEE0` / `_DATABINDING_UNREGISTER_OBJECT` RVA `0x044CE460`，name `0x5AF9E133`、class type `0x910D6A0F`），MinHook 套在 core 已有的 E9 钩子外面；手机打开时无条件优先 `[phone]`（压过菜单检测和原生电话任务状态），图标有效状态同源；钩子装不上才退回 `phone_active || phone_state > 0`。F1–F20 改为保留键：不被键盘/原始输入屏蔽拦截，keymap 解析拒绝绑定（F21–F24 仍可绑定）；诊断新增 `phone:` 行 |
 | 0.17.8 | 摇杆支持按状态覆盖：十个状态段都能写 `LSUp/LSDown/LSLeft/LSRight/RSUp/RSDown/RSLeft/RSRight`，留空沿状态回退链继承，链走完用全局 `[sticks]` 兜底，`= none` 可关闭全局兜底；解决全局 WASD 左摇杆与载具 W/S 油门/倒车冲突。模板每个状态段都列出 8 个摇杆方向；诊断 `sticks:` 按当前状态解析并标注继承/全局来源 |
 | 0.17.9 | 所有日志输出统一由 `advance_control.ini` 的 `debug` 控制：默认 0（没写也是 0），只有明确写 `debug=1` 才向宿主输出日志，并生成诊断文件、trace 和输入影片 dump；`debug=0` 时这些文件不再写入（旧文件不删）。配置加载提前到插件入口最前面，`advance_control-original-icons.gfx` 作为功能缓存始终保留 |
+| 0.17.10 | 移除菜单里的只读玩家状态行（`状态：…`），改为玩家状态文字变化时通过 VISE GameUI 发 toast（`vise_gameui_api_v1.notice_show`，kind = TOAST）：插件在当前 `vise_core.dll` 的可读数据节里定位并校验已初始化的 GameUI 表，不依赖 Luau、不修改 core；首次采样只作基线，找不到桥时仅在 `debug=1` 下记一条日志；新增 `gameui:` 诊断行，移除 `state_debug` 配置 |

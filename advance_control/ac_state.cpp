@@ -248,3 +248,40 @@ std::uint8_t* find_mapped_game_image(bool* exact_out, PeIdentity* identity_out) 
     }
     return fallback;
 }
+
+std::string compact_player_state(const vise_ps::PlayerState& st) {
+    std::string out;
+    if (st.in_vehicle()) {
+        out = "载具·";
+        out += vise_ps::vehicle_kind_name(st.vehicle_kind);
+    } else {
+        out = "步行";
+    }
+
+    static const struct {
+        vise_ps::PFlag flag;
+        const char* name;
+    } kNames[] = {
+        {vise_ps::kSprint, "冲刺"},       {vise_ps::kJump, "跳跃"},
+        {vise_ps::kFall, "下落"},         {vise_ps::kClimb, "攀爬"},
+        {vise_ps::kSwim, "游泳"},         {vise_ps::kDive, "下潜"},
+        {vise_ps::kUnderwater, "水下"},   {vise_ps::kParachute, "跳伞"},
+        {vise_ps::kRagdoll, "布娃娃"},    {vise_ps::kDead, "死亡"},
+        {vise_ps::kIncapacitated, "失能"}, {vise_ps::kArmed, "持枪"},
+        {vise_ps::kAiming, "瞄准"},       {vise_ps::kTargeting, "锁定"},
+        {vise_ps::kCombat, "战斗"},       {vise_ps::kMelee, "近战"},
+        {vise_ps::kActionMode, "潜行"},   {vise_ps::kEnteringCover, "进掩体"},
+        {vise_ps::kAimingFromCover, "掩体瞄准"}, {vise_ps::kCarrying, "搬运"},
+        {vise_ps::kJumpingOutOfVehicle, "跳车"}, {vise_ps::kSittingInVehicle, "坐姿"},
+    };
+
+    int used = 0;
+    for (const auto& entry : kNames) {
+        if (st.has(entry.flag) && used < 6) {
+            out += ' ';
+            out += entry.name;
+            ++used;
+        }
+    }
+    return out;
+}

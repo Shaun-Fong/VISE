@@ -7,9 +7,8 @@ Runtime g_rt;
 HMODULE g_self_module = nullptr;
 std::wstring g_ini_path;
 
-// 图标 / 状态开关（ini、菜单、图标代码共享）。
+// 图标 / trace 开关（ini、菜单、图标代码共享）。
 std::atomic<bool> g_trace_enabled{false};
-std::atomic<bool> g_state_debug{true};
 
 bool read_guarded(const void* source, void* destination, std::size_t size) noexcept {
     __try {
@@ -179,9 +178,6 @@ void load_config() {
             // 1（默认）= 映射表加载后 0 号槽永远报“已连接”，高级控制可以中途开关；
             // 0 = 只在高级控制打开时伪装已连接（必须启动游戏前就打开高级控制）。
             g_rt.virtual_pad.store(value != "0", std::memory_order_relaxed);
-        } else if (key == "state_debug") {
-            // 1 = 状态行显示潜行原生的原始返回值（默认开，排查完关掉）。
-            g_state_debug.store(value != "0", std::memory_order_relaxed);
         } else if (key == "camera_walk_disable") {
             g_rt.camera_walk_disable.store(value == "1", std::memory_order_relaxed);
         } else if (key == "camera_ground_disable") {
@@ -219,7 +215,6 @@ void save_config() {
     out << "debug=" << (g_rt.debug.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
     out << "icon_block=" << (g_rt.icon_block.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
     out << "virtual_pad=" << (g_rt.virtual_pad.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
-    out << "state_debug=" << (g_state_debug.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
     out << "camera_walk_disable="
         << (g_rt.camera_walk_disable.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
     out << "camera_ground_disable="

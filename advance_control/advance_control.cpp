@@ -355,6 +355,10 @@ void poll_keymap_state() {
         g_rt.world_ready.store(true, std::memory_order_relaxed);
     }
     g_rt.ps_text = state_ok ? st.describe() : std::string("状态: 无效（没读到玩家）");
+    if (state_ok) {
+        // 菜单里的状态行已经移除；每次状态文字变化就在游戏里弹一条 GameUI toast。
+        gameui_note_state_text(compact_player_state(st));
+    }
     g_menu_open.store(detect_menu_open(state_ok), std::memory_order_relaxed);
     // 手机 UI 的注册对象比 PED 手机任务/道具状态可靠：手机界面开着时优先 [phone]，
     // 即使暂停菜单检测（相机停住/启动器光标）或 ECS 暂时读不到玩家也先按手机走。
@@ -452,7 +456,7 @@ std::string process_image_name(DWORD pid) {
 
 // 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
 // 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
-constexpr char kDiagHeader[] = "# advance_control 0.17.9";
+constexpr char kDiagHeader[] = "# advance_control 0.17.10";
 
 void write_keymap_diag(const char* reason) {
     if (!g_rt.debug.load(std::memory_order_relaxed)) {
@@ -554,9 +558,12 @@ void write_keymap_diag(const char* reason) {
         std::fputs(kDiagHeader, file);
         std::fputs(" 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
-                   "# ps: 角色状态一行；手机=1(状态N) 是原生手机任务状态，仅作参考（可能间歇变化）\n"
+                   "# ps: 角色状态一行；手机=1(状态N) 是原生手机任务状态，仅作参考（可能间歇变化）；\n"
+                   "#     状态文字变化会发 GameUI toast（Toast 显示的正是这段文字）\n"
                    "# phone: 手机 home 对象追踪（0.17.7 起 [phone] 状态优先以此为准）hooks=1 已接管注册/注销\n"
                    "#        ui=1 表示 phone home 已注册（手机界面打开）home=该对象 calls=register/unregister 次数\n"
+                   "# gameui: 状态变化 toast 所用的 VISE GameUI 桥 api=已定位的表地址 available=1 可用\n"
+                   "#         toasts=成功发送次数 fails=发送失败次数\n"
                    "# gmenu: 游戏菜单检测（open=1 才切 [menu]）show=系统光标可见 inside=光标在游戏窗口内\n"
                    "#        fg_ours=前台窗口属于本进程 state_ok=ECS 玩家状态读到了\n"
                    "#        cam_stall=相机更新停了（暂停/菜单）cam_idle=距上次相机更新的毫秒数\n"
@@ -767,6 +774,7 @@ void write_keymap_diag(const char* reason) {
                  GetModuleHandleW(L"GameInput.dll") != nullptr ? 1 : 0,
                  g_rt.block.load(std::memory_order_relaxed) ? 1 : 0);
     std::fputs(phone_diag_text().c_str(), file);
+    std::fputs(gameui_diag_text().c_str(), file);
     std::fputs(icon_diag_text().c_str(), file);
     const std::string body = ac_keymap::describe();
     std::fprintf(file, "%s\n", body.c_str());
@@ -865,11 +873,6 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         update_vehicle_kind();
     }
 
-    if (g_rt.clock >= g_rt.next_state_poll) {
-        g_rt.next_state_poll = g_rt.clock + 0.5;
-        refresh_state_row();
-    }
-
     if (g_rt.clock >= g_rt.next_menu_check) {
         g_rt.next_menu_check = g_rt.clock + 1.0;
         refresh_module_cache();
@@ -882,9 +885,7 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
             g_rt.submenu = 0u;
             g_rt.toggle_item = 0u;
             g_rt.icon_toggle = 0u;
-            g_rt.state_row = 0u;
             g_rt.keymap_reload_item = 0u;
-            g_rt.state_label.clear();
             for (int kind = 0; kind < kKindCount; ++kind) {
                 g_rt.camera_toggle[kind] = 0u;
             }
@@ -986,7 +987,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.9", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.10", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
@@ -1032,6 +1033,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     // 手机 UI 判定：钩住 phone home 的注册/注销入口。core 的钩子先于插件加载，
     // 这里用 MinHook 套在 core 的 E9 上即可（游戏还没映射时由 tick 继续重试）。
     install_phone_hooks();
+    // 状态 toast：VISE core 在加载插件前已经初始化 GameUI 桥，这里直接定位它的表。
+    install_gameui_bridge();
     if (g_rt.icon_block.load(std::memory_order_relaxed)) {
         log("图标: 高级控制已开启，启动即接管启动器图标；按键图标按 %s 里的图片替换"
             "（文件名 = keymap 里该按钮的第一个键，如 E.png；没有图的按钮保持原版图标）",
@@ -1077,7 +1080,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
 
     register_menu();
     if (api.register_tick(&on_tick, nullptr, &g_rt.tick_handle) != VISE_OK) {
-        log("advance_control: 注册 tick 失败，菜单状态不会刷新");
+        log("advance_control: 注册 tick 失败，按键状态与状态 toast 不会刷新");
     }
     return VISE_OK;
 }
@@ -1097,6 +1100,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
     uninstall_camera_hook();
     uninstall_icon_hook();
     uninstall_phone_hooks();
+    uninstall_gameui_bridge();
     if (g_minhook_owner) {
         MH_Uninitialize();
         g_minhook_owner = false;

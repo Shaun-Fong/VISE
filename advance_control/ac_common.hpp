@@ -148,13 +148,10 @@ struct Runtime {
     ext_handle toggle_item = 0;
     ext_handle icon_toggle = 0;
     ext_handle camera_toggle[kKindCount]{};
-    ext_handle state_row = 0;
     ext_handle keymap_reload_item = 0;
-    std::string state_label;
     // 最近一次玩家状态的一行描述（含手机），只写进诊断文件，方便确认手机检测。
     std::string ps_text;
     vise_ps::Reader state_reader;
-    double next_state_poll = 0.0;
 
     // 按键映射：当前生效的状态表、采样节奏、热重载与日志节流。
     ac_keymap::State keymap_state = ac_keymap::State::OnFoot;
@@ -179,9 +176,8 @@ extern Runtime g_rt;
 extern HMODULE g_self_module;
 extern std::wstring g_ini_path;
 
-// 图标 / 状态相关的开关（定义在 ac_util.cpp，ini 与菜单、图标代码共用）。
+// 图标 / trace 开关（定义在 ac_util.cpp，ini 与图标代码共用）。
 extern std::atomic<bool> g_trace_enabled;
-extern std::atomic<bool> g_state_debug;
 
 // ---------------------------------------------------------------------------
 // 跨文件函数
@@ -368,6 +364,16 @@ struct EcsDiag {
 
 int ecs_vehicle_kind(const std::uint8_t* base, bool* known, EcsDiag* diag);
 
+// 一行状态文字（例如“步行 冲刺 瞄准”），用于状态变化 toast。
+std::string compact_player_state(const vise_ps::PlayerState& st);
+
+// GameUI 原生桥（ac_gameui.cpp）：从现有 vise_core.dll 定位已初始化的
+// vise_gameui_api_v1 表，在 script tick 线程用 notice_show(toast) 播报状态变化。
+bool install_gameui_bridge();
+void uninstall_gameui_bridge();
+void gameui_note_state_text(const std::string& compact_state);
+std::string gameui_diag_text();
+
 // ---------------------------------------------------------------------------
 // 图标影片（ac_icon.cpp）：改写 / 缓存 / getDefinition 重定向与菜单开关
 // ---------------------------------------------------------------------------
@@ -463,7 +469,6 @@ void apply_blocking(bool on, bool save);
 void apply_camera_toggle(int kind, bool on, bool save);
 void on_toggle(void* user, std::int32_t enabled);
 void on_camera_toggle(void* user, std::int32_t enabled);
-void refresh_state_row();
 void refresh_module_cache();
 void refresh_menu_visibility();
 void load_keymap_file();

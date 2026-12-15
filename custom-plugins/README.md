@@ -53,11 +53,11 @@ if (reader.poll(st)) {             // 只能在 tick 线程调用
 
 另外带四个相机开关【关闭步行摄像机自动回正】【关闭地面载具摄像机自动回正】【关闭飞机摄像机自动回正】【关闭船/潜艇摄像机自动回正】，**默认全开**（也就是默认关掉回正）：在 `0x00B69900`（文档里的 `auto_centre_update`）返回后，把朝向 / 俯仰按回调用前的值、输出向量写成 `{朝向, 俯仰, 0, 0}`，并把四个回正弹簧整体复位（`+0x48`/`+0x64` 置 0，`+0x80` 置朝向、`+0x9C` 置俯仰；每个 0x1C 字节弹簧的 `+0x00` 当前值、`+0x04` 速度、`+0x10` 目标值、`+0x18` 比例分别写 `value / 0 / value / 1.0`），最后 `+0x178` 置 0。**只清速度是不够的**：载具跟随相机每帧都会按弹簧的“目标值”重新积分，所以必须连目标值一起写成当前角度（larp / vodka `hold_auto_center` 的做法）。四个开关共用一个钩子，detour 每帧按上下文选对应开关；上下文由 tick 线程每 0.25 秒从 ECS 内存读一次：`LOCAL_PLAYER` → 本地 `CPed*` → `+0x9C` 实体句柄 → 0x47 号组件 `flags & 0x20` / `+0x898` 载具指针（兜底 0x46 号组件 `+0xDB2` bit0 / `+0xDA0`），再读 `CVehicle+0x20 → CVehicleModelInfo*` 的 `+0x1DC` 模型类型位掩码：`0x62` 判为飞机/直升机，`0x0E00` 判为船/潜艇，其余是地面载具（和 vodka `classify_driver_seat` 一致）。ECS 读不到时才退回 `PLAYER_PED_ID` + `IS_PED_IN_ANY_VEHICLE`（这台机器上的原生即使坐在车里也返回步行，所以只作兜底；兜底路径分不出飞机/船，一律按地面载具）。detour 只读原子变量（调用点持相机自旋锁，不能调原生）。第一次判定成功会打 `相机: 步行/载具判定改用 ECS 内存（LOCAL_PLAYER + 模型类型）` 和 `相机: ECS 诊断 player=… handle=… comp47=… flags=… veh=… model_type=0x… -> 飞机`，上下文切换时打 `相机: 上下文 = 飞机（换开关后立即生效）`，`debug=1` 时每 2 秒打 `相机: 最近 2 秒按住 步行 N / 地面载具 N / 飞机 N / 船 N（开关 …，上下文=…）`。注意 `+0xE8` 是“输出向量”的**指针**（原函数入口 `mov rax,[rsi+0xE8]; vmovaps [rax],xmm0`），回写必须写指针目标，`+0xF0` 才是内联的 4 个 float 副本——把 `+0xE8` 当内联数组写会把指针覆盖成两个 float 的位模式，下一帧直接 0xC0000005。
 
-紧急关闭：**Ctrl+Alt+Shift+F12**，或重新打开菜单把开关关掉。开关状态写入 `.asi` 同目录的 `advance_control.ini`（`enabled` / `debug` / `icon_block` / `camera_walk_disable` / `camera_ground_disable` / `camera_air_disable` / `camera_boat_disable`）。`icon_block` 是兼容键、**跟随** `enabled`，单独改它不生效；`icon_test` / `icon_test_inplace` / `icon_test_keep_original` / `icon_test_image` / `icon_test_cell` 这五个键 0.17.0 起不再读取（留着也不会生效）。`debug` 默认 0（没写也是 0），只有明确写 `debug=1` 才输出日志并写诊断 txt / trace / 输入影片 dump；`state_debug` 只控制菜单状态行里的原生调试值，不是日志总开关。
+紧急关闭：**Ctrl+Alt+Shift+F12**，或重新打开菜单把开关关掉。开关状态写入 `.asi` 同目录的 `advance_control.ini`（`enabled` / `debug` / `icon_block` / `camera_walk_disable` / `camera_ground_disable` / `camera_air_disable` / `camera_boat_disable`）。`icon_block` 是兼容键、**跟随** `enabled`，单独改它不生效；`icon_test` / `icon_test_inplace` / `icon_test_keep_original` / `icon_test_image` / `icon_test_cell` 这五个键 0.17.0 起不再读取（留着也不会生效）。`debug` 默认 0（没写也是 0），只有明确写 `debug=1` 才输出日志并写诊断 txt / trace / 输入影片 dump。
 
 0.17.0 起插件生成的文件统一放进 `.asi` 同目录的 `advance_control\` 文件夹：`keymap.ini`（按键映射）、`icon\<键名>.png`（按键图标）、`advance_control-keymap.txt`（仅 `debug=1` 的诊断）、`advance_control-original-icons.gfx`（原版图标功能缓存，始终保留）、`advance_control-input_icons*.gfx`（仅 `debug=1` 的影片 dump）、`advance_control-trace.txt`（仅 `debug=1` 的 trace）。
 
-图标影片是**在 UI 加载时读进内存**的，之后通常留在内存里给各界面复用；插件只改写“之后重新加载”的那一份。`vise.log` 里 `图标: 图标影片请求示例 kind=… name=…` 和 `图标: 本窗口影片请求 图标=N 其它=M` 能看出游戏有没有重新请求。每个按钮的映射结果会写成 `按键图标: platform_xbsx.input_icons.Main_Button_3 (on_foot) -> 按钮 X -> 键 R -> icon\R.png 32x32`，没图时是 `… (on_foot) -> 按钮 X -> 键 R，但 …\advance_control\icon\ 里没有 R.png（保持原版图标）`。`debug=1` 时诊断文件 `advance_control\advance_control-keymap.txt` 里还有四组行可以一眼定位：`icon: hook=…`（有没有接管指针槽）、`icon_keys[menu]: X=E(有) A=Space(缺) …`（方括号是当前有效状态，每个按钮要的是哪个键的图、在不在）、`icon_class: …`（影片里真实的图标类名）、`icon_map: …`（游戏真的来要影片以后每个图标类的映射结果，带状态）。要稳的 A/B：`enabled=0` 启动看启动器美术，`enabled=1` 重启看换成你的图。接管成功一定有 `图标: 检测到启动器图标钩子 …已接管指针槽`。
+图标影片是**在 UI 加载时读进内存**的，之后通常留在内存里给各界面复用；插件只改写“之后重新加载”的那一份。`vise.log` 里 `图标: 图标影片请求示例 kind=… name=…` 和 `图标: 本窗口影片请求 图标=N 其它=M` 能看出游戏有没有重新请求。每个按钮的映射结果会写成 `按键图标: platform_xbsx.input_icons.Main_Button_3 (on_foot) -> 按钮 X -> 键 R -> icon\R.png 32x32`，没图时是 `… (on_foot) -> 按钮 X -> 键 R，但 …\advance_control\icon\ 里没有 R.png（保持原版图标）`。`debug=1` 时诊断文件 `advance_control\advance_control-keymap.txt` 里还有四组行可以一眼定位：`icon: hook=…`（有没有接管指针槽）、`icon_keys[menu]: X=E(有) A=Space(缺) …`（方括号是当前有效状态，每个按钮要的是哪个键的图、在不在）、`icon_class: …`（影片里真实的图标类名）、`icon_map: …`（游戏真的来要影片以后每个图标类的映射结果，带状态）。要稳的 A/B：`enabled=0` 启动看启动器美术，`enabled=1` 重启看换成你的图。接管成功一定有 `图标: 检测到启动器图标钩子 …已接管指针槽`。0.17.10 起诊断文件还新增 `gameui:` 行（状态 toast 的 GameUI 桥定位/发送计数）。
 
 | 文件 | 说明 |
 |---|---|
@@ -90,13 +90,12 @@ cmake --build build-zhc/custom-plugins --config Release
   关闭飞机摄像机自动回正
   关闭船/潜艇摄像机自动回正
   热重载按键绑定（keymap.ini）
-  状态：步行 冲刺 瞄准
 ```
 
 - `开启高级控制`：开关；打开后所有非白名单调用方的键盘 / 鼠标 / 手柄读取都被屏蔽，关闭立即恢复；开关状态会记住（`advance_control.ini`）。**同时启用按键图标替换**：游戏加载 `platform_xbsx.input_icons.*` 时插件接力启动器拿到影片字节，按当前有效状态（手机 UI 打开 → `[phone]`，启动主菜单/菜单打开 → `[menu]`，游戏内按 keymap 状态）取按钮绑定的键，把图标换成 `advance_control\icon\<键名>.png`（一个按钮在该状态只取第一条绑定，没图或没绑定就保持原版 Xbox 图标）；关闭时影片请求原样交给启动器。日志 `图标: 已屏蔽启动器的按键图标…` / `图标: 已恢复启动器的按键图标`，以及每个图标的 `按键图标: … (<状态>) -> 按钮 X -> 键 R -> icon\R.png`（没放图时是 `… 里没有 R.png（保持原版图标）`）。找不到 `1.0.2.1` 的镜像或 prologue 不匹配时不影响输入屏蔽，图标部分自动跳过。
 - `关闭步行摄像机自动回正` / `关闭地面载具摄像机自动回正` / `关闭飞机摄像机自动回正` / `关闭船/潜艇摄像机自动回正`：开关，默认全开；步行、地面、飞机、船四类互不影响，按 ECS 判定的上下文各走各的。打开时无法装钩子（不是 1.0.2.1、prologue 不匹配）会在 `vise.log` 说明原因并自动弹回关闭。
 - `热重载按键绑定（keymap.ini）`：动作行，点一下立即重读 `advance_control\keymap.ini`（或 `.asi` 同目录的 `keymap.ini` / `advance_control-keymap.ini`）并打印 “按键映射: 已加载 keymap.ini，共 N 条绑定”；平时改完文件存盘，插件也会每秒检查一次文件时间自动重载，不用重启游戏。
-- 最后一行 `状态：…`：只读显示（点击无反应），直接复用 `player_state.hpp`，每 0.5 秒在 tick 线程采样一次（`状态：步行/载具·地面 冲刺 瞄准 潜行 …`，最多显示 6 个状态位 + 载具类别）。ext ABI 1.1 没有 `set_label`，文字变化时只能 `unregister_item` + `register_action` 重新注册；行数少的小页面 vise-menu 每帧重建，所以下一帧就能看到新文字，行顺序保持在最后。
+- 状态提示（0.17.10）：菜单里的只读状态行已移除。插件在 tick 线程每 0.15 秒采样玩家状态，把与原状态行相同的文字（`状态：步行/载具·地面 冲刺 瞄准 潜行 …`，最多 6 个状态位 + 载具类别）和上一次比较，发生变化时用 VISE GameUI 的 toast 提示（与 `GameUI.notice("toast", ...)` 同一个 `vise_gameui_api_v1.notice_show`，kind = TOAST）；第一次采样只作基线。插件直接在当前进程的 `vise_core.dll` 数据节里定位并校验已初始化的 GameUI 表，不依赖 Luau、不改 core；找不到时不弹 toast，只在 `debug=1` 时记一条日志；`gameui:` 诊断行给出 `api/available/toasts/fails`。
 - 菜单里不再放「重新安装钩子」「紧急关闭」两行：钩子安装失败时打开开关会自动重试；紧急恢复用热键 **Ctrl+Alt+Shift+F12**（仍然有效）。
 
 ### 按键映射（0.12.0，keymap.ini）
@@ -110,7 +109,7 @@ cmake --build build-zhc/custom-plugins --config Release
 - 键名不区分大小写：`A-Z 0-9`、`F21-F24`（**F1-F20 预留给其它操作，不能绑定，也不被输入屏蔽拦截**）、`Space Enter Tab Esc Backspace Delete Insert Home End PageUp PageDown Up Down Left Right Shift Ctrl Alt CapsLock`、左右分开的 `LShift RShift LCtrl RCtrl LAlt RAlt`（也认 `Left Shift` 这种带空格的写法）、`Mouse1-Mouse5`（左/右/中/4/5）、`WheelUp`/`WheelDown`（滚轮，raw input 钩子累计）。`;` 或 `//` 之后是注释。
 - **热重载**：改完存盘自动生效（插件每秒比较文件时间）；菜单里的【热重载按键绑定】可以立刻重读。启动时一个候选文件都没找到的话，插件每秒重试一次（不刷日志），后放进去的 `keymap.ini` 不用重启游戏。文件有拼写错误时**保留上一份映射**，并写 `按键映射: keymap.ini 有错，保留上一份；第 N 行：未知按键 XXX；`。
 - 日志：启动时 `按键映射: 已加载 keymap.ini，共 N 条绑定`；状态切换 `按键映射: 状态表 → 地面载具`（2 秒内不重复刷）；找不到文件写 `按键映射: 读不到 …`（插件目录里没有 `keymap.ini` 时映射保持关闭，其余功能不受影响）。
-- 诊断文件（仅 `debug=1` 时写）：`advance_control\advance_control-keymap.txt`（UTF-8 带 BOM，记事本能直接打开；有变化才写一块——开关、状态切换、按键按下/松开、计数第一次变化，不按固定间隔刷屏；`block=1` 表示屏蔽打开、`calls=` 是游戏读手柄次数、`applied=` 是真正叠上映射的次数，后面是 `state=`、`table=`、`ps:`（玩家状态）、`pad:` 合成结果和每条绑定按键的 `(1)/(0)`；还有 `xinput:` / `caller:` / `modules:` / `input:` / `mods:` / `gameinput:` / `gmenu:` / `stat:` / `padchg:` / `菜单=` 等诊断行）；超过 1 MB 自动清空。
+- 诊断文件（仅 `debug=1` 时写）：`advance_control\advance_control-keymap.txt`（UTF-8 带 BOM，记事本能直接打开；有变化才写一块——开关、状态切换、按键按下/松开、计数第一次变化，不按固定间隔刷屏；`block=1` 表示屏蔽打开、`calls=` 是游戏读手柄次数、`applied=` 是真正叠上映射的次数，后面是 `state=`、`table=`、`ps:`（玩家状态）、`pad:` 合成结果和每条绑定按键的 `(1)/(0)`；还有 `xinput:` / `caller:` / `modules:` / `input:` / `mods:` / `gameinput:` / `gmenu:` / `stat:` / `padchg:` / `gameui:` / `菜单=` 等诊断行）；超过 1 MB 自动清空。
 - 注入方式：高级控制（屏蔽）打开时，`XInputGetState` / `XInputGetStateEx` / `XInputGetCapabilities` 直接返回按 keymap 合成的状态——0 号槽报“已连接的标准手柄”，其它槽报未连接，真实手柄与其它启动器的输入都读不到；高级控制关闭时完全透传，不做任何叠加。白名单调用方（`vise-menu.asi` / `vise_core.dll` / 本插件）始终读真实状态。
 
 ### 实现要点
@@ -134,7 +133,8 @@ cmake --build build-zhc/custom-plugins --config Release
 - 图标替换只对 `1.0.2.1` 的 `0x0062F3388` / `0x001A30040` 有效；已经加载进内存的图标影片不会自己变，要看游戏有没有重新请求（日志里的 `图标=N`）——不请求就只能重启游戏；
 - 图标替换与【开启高级控制】绑定，没有单独开关；只改写名字里带 `input_icons` 的影片和 `platform_xbsx.input_icons.Main_Button_*` 类，其它影片 / 类原样返回；图标编号按游戏本位 `A=30 … View=39`（0.17.5 修正，之前误按 XInput 顺序 `1→A`，导致图标全部保持原版）；图标图只认 `advance_control\icon\<键名>.png` / `.jpg` / `.jpeg` / `.bmp`（最长边超过 256 会缩小）；色块取色是近似的；一个按钮多条绑定时只取第一条；0.17.6 起图标按键按当前有效状态解析（启动主菜单 `[menu]`、游戏内按 keymap 状态），一个按钮的不同状态各生成一个变体类，菜单里没绑定的按钮保持原版；kind 3 的答案不是 GFX 影片（`RBF0` 布局、zlib 缓冲等）时直接跳过并透传原答案，不会崩；同一份影片按状态按需缓存改写副本；
 - 图标屏蔽只针对“抢同一个指针槽”的启动器（vodka / larp / Victory 的 Scaleform 路线）；如果某个启动器改成直接改流式资源字节（例如 Victory 的 dstorage 重画），指针槽是空的，本插件不会去还原那些字节；
-- 如果游戏 / 启动器自己再挂一层输入钩子并且顺序在我们之后，可能绕过本插件（一般不会）。
+- 如果游戏 / 启动器自己再挂一层输入钩子并且顺序在我们之后，可能绕过本插件（一般不会）；
+- 状态 toast 依赖 `vise_core.dll` 中已初始化的 `vise_gameui_api_v1` 表布局；插件会按 `size`/`version`/函数指针校验后才使用，core 后续若改表结构需同步本插件。找不到桥时不显示 toast，仅 `debug=1` 下的一条日志和 `gameui:` 诊断行。
 
 ### 校验
 
@@ -143,7 +143,7 @@ cmake --build build-zhc/custom-plugins --config Release
 .\build-zhc\hosts\offline-demo\Release\vise-sdk-host.exe (Resolve-Path custom-plugins\advance_control.asi).Path
 ```
 
-本地探针（`build-zhc/ac-e2e/ac_probe.cpp`）用 mock host 加载插件并对比：屏蔽时非白名单调用方拿到 `XInputGetState -> ERROR_SUCCESS` 且包序号递增、`GetRawInputData -> size=0`；关闭时恢复为真实结果。同一探针还驱动 fake vise-menu 校验菜单注册与状态行：初始标签 `状态：读取中…`，pump 一次 0.6 秒 tick 后变成 `状态：步行 潜行`（mock 只实现 `PLAYER_PED_ID`）。
+本地探针（`build-zhc/ac-e2e/ac_probe.cpp`）用 mock host 加载插件并对比：屏蔽时非白名单调用方拿到 `XInputGetState -> ERROR_SUCCESS` 且包序号递增、`GetRawInputData -> size=0`；关闭时恢复为真实结果。同一探针还驱动 fake vise-menu 校验菜单注册与开关（0.17.10 起不再有只读状态行）。
 
 相机 / 图标接管另有合成测试（`build-zhc/ac-e2e/camtest.cpp`，`camtest.exe`）：默认在宿主模块 `+0x00B69900` 写一段带相同 prologue 的假 `auto_centre_update`；`--mapped` 时改用 `VirtualAlloc` 手工造一个不在模块列表里的 PE 镜像（`SizeOfImage`/时间戳与 `1.0.2.1` 一致），并在里面提交 `+0x001A30040`（带 12 字节 prologue 的假原构建函数）和 `+0x0062F3388`（槽里先放“启动器”的函数）。两种模式都验证：五个开关（输入 + 四类相机）注册齐全、输入与四类相机各自关闭 / 恢复、heading/pitch 还原、`+0xE8` 不被写坏、弹簧清零、第二帧不崩；插件接管指针槽、开关关闭时转发启动器、开关打开时调用游戏原函数、卸载时槽恢复。`--chain` 在假镜像的 `0x0058F2B90` 写一条启动器式 `E9 rel32`，断言插件**不去碰它**（0.17.0 不再安装 `getDefinition` 钩子）。`--movie <真实影片.gfx>` 用真实字节验证 kind 0 只截获不改答案、kind 3 交回 `memory:$…` 或（没有 keymap 时）原样透传。
 
