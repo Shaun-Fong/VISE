@@ -226,18 +226,14 @@ void update_vehicle_kind() {
 // 按键映射：把玩家状态折算成 10 张键位表里的一张。
 // 优先级：手机 > 跳伞 > 游泳 > 自行车 > 载具（空中 / 地面）> 瞄准 > 近战 > 步行。
 // 瞄准 / 近战只在步行时生效：坐在载具里按 LT 仍然是载具那一套。
-// 手机排最前：手机 UI 打开时输入全归手机（在车里、跳伞前掏手机都一样）；0.17.14 起
-// 拿出手机并锁定目标（AI爽窥 / 车辆解锁）也复用 [phone] 表，不增加新的映射状态。
-// 0.17.15 起手机锁定时 phone_in_use() 可能为 0，用 步行 + 锁定 + 搬运 兜底。
-// 0.17.16 起手机拿在手里（包括取消锁定、关闭手机界面后）由手机任务原生持续识别为
-// phone_in_use()，不再掉回 on_foot；phone_lock_mode() 仅作为原生暂时读不到时的兜底。
-// 0.17.17 起 phone_in_use() 还包含手机相机原生（_IS_CELL_CAM_ACTIVE_FOR_PED），
-// AI爽窥/相机任务激活时即使手机任务读不到也保持 [phone]。
+// 手机排最前：手机 UI 打开时输入全归手机（在车里、跳伞前掏手机都一样），
+// 手机拿在手上的判断全部由 PlayerState 负责（手机任务 / 手机相机 / 旧原生 / 手机道具）。
+// 0.17.18 起不再用泛化的“锁定 + 搬运”推测手机：普通搬运 + 瞄准会被误判成手机，而且
+// 切到 [phone] 后 LT 不再是瞄准键，锁定消失又会切回 on_foot，造成 150ms 级的往复震荡。
 // ---------------------------------------------------------------------------
 ac_keymap::State keymap_state_for(const vise_ps::PlayerState& st) {
     const auto has = [&st](vise_ps::PFlag flag) { return st.has(flag); };
-    // phone_in_use() 已含手机任务原生与手机相机原生；phone_lock_mode() 只是兜底。
-    if (st.phone_in_use() || st.phone_lock_mode()) {
+    if (st.phone_table_active()) {
         return ac_keymap::State::Phone;
     }
     if (has(vise_ps::kParachute) || st.parachute_state == 1 || st.parachute_state == 2) {
@@ -370,18 +366,19 @@ void poll_keymap_state() {
     g_rt.ps_text = state_ok ? st.describe() : std::string("状态: 无效（没读到玩家）");
     const bool menu_open = detect_menu_open(state_ok);
     g_menu_open.store(menu_open, std::memory_order_relaxed);
-    // 手机 UI 的注册对象是“界面打开”的信号；手机任务原生（0.17.16 起并入 phone_in_use()）
-    // 才是“手机拿在手上”的信号。手机优先于菜单检测和 !state_ok：
+    // 手机 UI 的注册对象是“界面打开”的信号；手机拿在手上的判断由 PlayerState 提供。
+    // 手机优先于菜单检测和 !state_ok：
     // - 0.17.7：phone home 钩子，UI 打开时优先 [phone]；
     // - 0.17.14：拿出手机并锁定目标（AI爽窥 / 车辆解锁）也按手机，复用 [phone] 表；
     // - 0.17.15：实机锁定中 phone_in_use() 也可能为 0，加 phone_lock_mode() 兜底；
     // - 0.17.16：实机取消锁定后手机还在手里，但 UI 钩子已清零、锁定标志消失，只剩
     //   步行 + 搬运；phone_in_use() 改含 IS_PED_RUNNING_MOBILE_PHONE_TASK，拿着手机就
     //   压过菜单，否则会掉回 on_foot（退出键被按成步行表的 LCtrl）；
-    // - 0.17.17：怀疑“手机任务读不到但手机相机（AI爽窥）仍开着”时会出现 phone/on_foot
-    //   来回跳；为防这种漏判，phone_in_use() 再加入 _IS_CELL_CAM_ACTIVE_FOR_PED。
-    const bool phone_held =
-        state_ok && (st.phone_in_use() || st.phone_lock_mode());
+    // - 0.17.17：手机相机（AI爽窥）也并入 phone_in_use()；
+    // - 0.17.18：实机旧兜底把“搬运 + 锁定”误当成手机，而且切到 [phone] 后 Mouse2(LT)
+    //   不再映射到瞄准，锁定标志消失又切回 on_foot，形成 150ms 级震荡。移除该兜底，
+    //   改用“当前手持/搬运实体的模型 == 手机模型”的持久手机道具信号。
+    const bool phone_held = state_ok && st.phone_table_active();
     const bool phone_open = phone_ui_open() || phone_held;
     ac_keymap::State next = ac_keymap::State::OnFoot;
     if (phone_open) {
@@ -475,7 +472,7 @@ std::string process_image_name(DWORD pid) {
 
 // 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
 // 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
-constexpr char kDiagHeader[] = "# advance_control 0.17.17";
+constexpr char kDiagHeader[] = "# advance_control 0.17.18";
 
 void write_keymap_diag(const char* reason) {
     if (!g_rt.debug.load(std::memory_order_relaxed)) {
@@ -577,15 +574,18 @@ void write_keymap_diag(const char* reason) {
         std::fputs(kDiagHeader, file);
         std::fputs(" 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
-                   "# ps: 角色状态一行；手机相关字段有任一信号时显示：手机任务=PED::IS_PED_RUNNING_\n"
+                   "# ps: 角色状态一行；手机相关字段在任一手机信号或 搬运 时显示：手机任务=PED::IS_PED_RUNNING_\n"
                    "#     MOBILE_PHONE_TASK（第二参数 FALSE，手机拿在手里，锁定/未锁定都为 1）；\n"
                    "#     手机相机=MOBILE::_IS_CELL_CAM_ACTIVE_FOR_PED（0.17.17，AI爽窥/手机相机）；\n"
                    "#     手机=1(状态N) 是旧的两个手机原生（举起瞬间 / 界面相位）；手机模式=MOBILE::\n"
-                   "#     _GET_PLAYER_MOBILE_PHONE_MODE（0.17.17 诊断）；手机任务/相机/旧原生任一为真都走 [phone]。\n"
+                   "#     _GET_PLAYER_MOBILE_PHONE_MODE（0.17.17 诊断）；手机道具=1 表示当前手持/搬运\n"
+                   "#     实体的模型等于手机模型（0.17.18）；手机模型/手持模型/搬运模型是原始 64 位模型哈希。\n"
+                   "#     手机任务/相机/道具/旧原生任一为真都走 [phone]。\n"
                    "#     同一手机任务传 TRUE 的宽松诊断只在和 FALSE 不同时显示为“任务宽松=1”。\n"
                    "#     状态文字变化会发 GameUI toast（Toast 显示的正是这段文字）\n"
                    "# phone: 手机 home 对象追踪（0.17.7 起判断手机 UI 是否打开；0.17.16 起 [phone]\n"
-                   "#        还包含手机任务拿在手上；0.17.17 起加入手机相机）hooks=1 已接管注册/注销\n"
+                   "#        还包含手机任务拿在手上；0.17.17 加入手机相机；0.17.18 加入手机道具模型匹配）\n"
+                   "#        hooks=1 已接管注册/注销\n"
                    "#        ui=1 表示 phone home 已注册（手机界面打开）home=该对象 calls=register/unregister 次数\n"
                    "# gameui: 状态变化 toast 所用的 VISE GameUI 桥 api=已定位的表地址 available=1 可用\n"
                    "#         toasts=成功发送次数 fails=发送失败次数\n"
@@ -1019,7 +1019,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.17", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.18", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

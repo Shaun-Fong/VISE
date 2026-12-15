@@ -97,6 +97,10 @@ struct PlayerState {
     bool phone_task_loose = false;      // 同一原生第二参数 TRUE，仅作诊断（检查更宽松）
     bool phone_cam_active = false;      // MOBILE::_IS_CELL_CAM_ACTIVE_FOR_PED（0.17.17：手机相机激活）
     int phone_mode = -1;                // MOBILE::_GET_PLAYER_MOBILE_PHONE_MODE（0.17.17，仅作诊断）
+    std::uint64_t phone_model = 0u;     // MOBILE::_GET_MOBILE_PHONE_MODEL_FOR_PED
+    std::uint64_t held_model = 0u;      // GET_ENTITY_MODEL(_GET_CURRENTLY_HELD_ENTITY)
+    std::uint64_t carried_model = 0u;   // GET_ENTITY_MODEL(_GET_FIRST_ENTITY_PED_IS_CARRYING)
+    bool phone_prop_held = false;       // 手持/搬运实体模型 == 手机模型（0.17.18：真正的手机道具）
     VehicleKind vehicle_kind = VehicleKind::None;
     std::uint32_t flags = 0u;           // PFlag 位掩码
     Entity interaction;                 // 当前可交互 / 拾取目标（invalid = 没有）
@@ -114,14 +118,17 @@ struct PlayerState {
     // 取消锁定、关闭手机界面后仍为 1（实机这时 ps 可能只剩 步行 + 搬运）。
     // 0.17.17 起把 _IS_CELL_CAM_ACTIVE_FOR_PED 也算进来：手机相机 / AI爽窥激活时即使
     // 手机任务暂时读不到，仍按手机处理；手机模式只用于诊断，暂不参与判定。
+    // 0.17.18 起再加入真正的手机道具：当前手持/搬运实体的模型 == 手机模型。
+    // 这是独立于瞄准输入的持久信号；不再用泛化的 锁定 + 搬运 推测手机。
     bool phone_in_use() const noexcept {
-        return phone_task_running || phone_cam_active || phone_active || phone_state > 0;
+        return phone_task_running || phone_cam_active || phone_prop_held || phone_active ||
+               phone_state > 0;
     }
 
-    // 拿出手机并锁定目标（AI爽窥 / 车辆解锁）：手机任务与 cell cam 都读不到时的兜底。
-    // 该场景实机同时出现 步行 + 锁定 + 搬运；用这三个标志识别，键盘/图标复用 [phone] 表。
-    bool phone_lock_mode() const noexcept {
-        return on_foot() && has(kTargeting) && has(kCarrying);
+    // 玩家状态是否要求 [phone] 键位表。手机 UI 打开由 ac_phone 的 phone_ui_open() 另行处理。
+    // advance_control 的两处手机判断和单元测试都只调用这一个入口。
+    bool phone_table_active() const noexcept {
+        return phone_in_use();
     }
 
     // 中文一行描述，例如：
@@ -214,6 +221,13 @@ inline constexpr std::uint64_t kNIsPedRunningMobilePhoneTask = 0x7D0DA88AD501AD0
 // _GET_PLAYER_MOBILE_PHONE_MODE：手机组件 +0x90 的模式，脚本使用 0..2；只做诊断。
 inline constexpr std::uint64_t kNIsCellCamActiveForPed = 0xE2EB7E2EB1B8BA6Cull;
 inline constexpr std::uint64_t kNGetPlayerMobilePhoneMode = 0xEE08AEB317290C94ull;
+// 0.17.18：区分“手里拿着手机”和“手里拿着别的东西 + 瞄准锁定”。
+// _GET_MOBILE_PHONE_MODEL_FOR_PED 返回手机模型哈希（qword）；
+// _GET_CURRENTLY_HELD_ENTITY / _GET_FIRST_ENTITY_PED_IS_CARRYING 返回 16 字节实体。
+// 两者都拿 GET_ENTITY_MODEL 后与手机模型比较；模型不匹配不算手机。
+inline constexpr std::uint64_t kNGetMobilePhoneModelForPed = 0xC9C4698B309482AEull;
+inline constexpr std::uint64_t kNGetCurrentlyHeldEntity = 0x4B9A8E71926063E3ull;
+inline constexpr std::uint64_t kNGetFirstEntityPedIsCarrying = 0xB0D3D66927F932D5ull;
 // 1.0.2.1 的模型谓词（u64 模型哈希 -> BOOL）；名称以 profiles/natives.1.0.2.1.json
 // 和 scripts/sync-vi-natives.py 的二进制校验修正为准，不要用旧截图里的错名。
 inline constexpr std::uint64_t kNIsThisModelAPlane = 0x535078529427C5E3ull;
@@ -228,6 +242,11 @@ inline constexpr int kVehicleClassPlane = 16;
 // GET_VEHICLE_CLASS 给的是 eVehicleClass（站点/资产分类，0..29），不是车型大类。
 // 战斗机等会落在 MILITARY / 新类里，所以 0.17.15 起用完整模型哈希走飞机谓词补充判断；
 // 模型谓词调用失败时仍退回 eVehicleClass 的旧映射。
+inline bool phone_model_matches(std::uint64_t entity_model,
+                                std::uint64_t phone_model) noexcept {
+    return entity_model != 0u && phone_model != 0u && entity_model == phone_model;
+}
+
 inline VehicleKind classify_vehicle_kind(int vehicle_class, bool model_is_plane,
                                          bool model_is_heli) noexcept {
     if (model_is_plane || model_is_heli) {
@@ -281,12 +300,17 @@ inline std::string PlayerState::describe() const {
     }
 
     if (phone_task_running || phone_task_loose || phone_cam_active || phone_active ||
-        phone_state > 0 || phone_mode > 0) {
-        char buf[160]{};
+        phone_state > 0 || phone_mode > 0 || phone_prop_held || has(kCarrying)) {
+        char buf[384]{};
         std::snprintf(buf, sizeof(buf),
-                      " | 手机任务=%d 手机相机=%d 手机=%d(状态%d) 手机模式=%d",
+                      " | 手机任务=%d 手机相机=%d 手机=%d(状态%d) 手机模式=%d 手机道具=%d"
+                      " 手机模型=0x%016llX 手持模型=0x%016llX 搬运模型=0x%016llX",
                       phone_task_running ? 1 : 0, phone_cam_active ? 1 : 0,
-                      phone_active ? 1 : 0, phone_state, phone_mode);
+                      phone_active ? 1 : 0, phone_state, phone_mode,
+                      phone_prop_held ? 1 : 0,
+                      static_cast<unsigned long long>(phone_model),
+                      static_cast<unsigned long long>(held_model),
+                      static_cast<unsigned long long>(carried_model));
         out += buf;
         if (phone_task_loose != phone_task_running) {
             std::snprintf(buf, sizeof(buf), " 任务宽松=%d", phone_task_loose ? 1 : 0);
@@ -492,6 +516,40 @@ inline bool Reader::poll(PlayerState& out) noexcept {
             out.phone_mode = phone_mode_call.return_i32(0);
         }
     }
+    // 0.17.18：只有当前手持/搬运的实体模型确实是手机模型，才把“拿着手机”当成独立信号。
+    // 这样普通物品 + 瞄准锁定不会再被当成 AI爽窥/车辆解锁。
+    {
+        vise::NativeCall phone_model_call;
+        push_entity(phone_model_call, out.ped);
+        if (api.invoke_native(detail::kNGetMobilePhoneModelForPed, phone_model_call) == VISE_OK) {
+            out.phone_model = phone_model_call.return_u64(0);
+        }
+    }
+    auto entity_model_of_ped_item = [&api, &push_entity, &out](std::uint64_t entity_native)
+        -> std::uint64_t {
+        vise::NativeCall entity_call;
+        push_entity(entity_call, out.ped);
+        if (api.invoke_native(entity_native, entity_call) != VISE_OK) {
+            return 0u;
+        }
+        Entity item;
+        item.lo = entity_call.return_u64(0);
+        item.hi = entity_call.return_u64(1);
+        if (!item.valid()) {
+            return 0u;
+        }
+        vise::NativeCall model_call;
+        push_entity(model_call, item);
+        if (api.invoke_native(detail::kNGetEntityModel, model_call) != VISE_OK) {
+            return 0u;
+        }
+        return model_call.return_u64(0);
+    };
+    out.held_model = entity_model_of_ped_item(detail::kNGetCurrentlyHeldEntity);
+    out.carried_model = entity_model_of_ped_item(detail::kNGetFirstEntityPedIsCarrying);
+    out.phone_prop_held =
+        detail::phone_model_matches(out.held_model, out.phone_model) ||
+        detail::phone_model_matches(out.carried_model, out.phone_model);
 
     // 搬运 / 交互目标。
     if (bool_native(detail::kNGetIsCarryingSomething, 0) == 1) {
