@@ -46,11 +46,12 @@ struct Binding {
     bool empty() const { return keys.empty(); }
 };
 
+constexpr int kStickCount = 8;
+
 struct Table {
     Binding bindings[kButtonCount];
+    Binding sticks[kStickCount];
 };
-
-constexpr int kStickCount = 8;
 
 // [mouse]：鼠标移动 → 右摇杆（视角）。游戏把摇杆当“转向速度”，
 // 每帧按鼠标位移给一个偏转量，累计转角就和鼠标总位移成正比。
@@ -533,16 +534,21 @@ bool parse_text(const std::string& text, Layout& layout, size_t& count, std::str
             }
             binding = &layout.sticks[index];
         } else {
-            const int index = button_from_name(left);
-            if (index < 0) {
-                warnings += "第 " + std::to_string(line_number) + " 行：未知按钮 " + left + "；";
-                ok = false;
-                continue;
+            const int stick = stick_from_name(left);
+            if (stick >= 0) {
+                binding = &layout.tables[section].sticks[stick];
+            } else {
+                const int index = button_from_name(left);
+                if (index < 0) {
+                    warnings += "第 " + std::to_string(line_number) + " 行：未知按钮 " + left + "；";
+                    ok = false;
+                    continue;
+                }
+                binding = &layout.tables[section].bindings[index];
             }
-            binding = &layout.tables[section].bindings[index];
         }
         if (right.empty()) {
-            continue;  // 留空 = 沿用回退表里的映射（见 resolve_binding）
+            continue;  // 留空 = 沿用回退表/全局 [sticks] 里的映射
         }
         {
             const std::string flag = compact(upper(right));
@@ -621,6 +627,9 @@ std::size_t count_layout(const Layout& layout) {
     size_t count = 0;
     for (const Table& table : layout.tables) {
         for (const Binding& binding : table.bindings) {
+            count += binding.keys.size();
+        }
+        for (const Binding& binding : table.sticks) {
             count += binding.keys.size();
         }
     }
@@ -849,7 +858,7 @@ std::string key_label(int key) {
 // 按 R 打出近战（X=近战）以后，蹲下、手电、地图全跟着失灵，看起来就是按键时好时坏。
 struct ResolvedBinding {
     const Binding* binding = nullptr;
-    int source = -1;  // 真正提供这条映射的状态表；-1 表示没有
+    int source = -1;  // 真正提供这条映射的状态表；-1=没有，-2=全局 [sticks]
 };
 
 ResolvedBinding resolve_binding(int table_index, int button) {
@@ -872,6 +881,36 @@ ResolvedBinding resolve_binding(int table_index, int button) {
         walk = next;
     }
     return {};
+}
+
+constexpr int kGlobalStickSource = -2;
+
+// 按当前状态解析一个摇杆方向：先沿状态回退链找（none 立即关闭），
+// 全链都没写才用全局 [sticks] 兜底（全局写 none 也关闭）。
+ResolvedBinding resolve_stick(int table_index, int direction) {
+    if (table_index < 0 || table_index >= kStateCount || direction < 0 || direction >= kStickCount) {
+        return {};
+    }
+    int walk = table_index;
+    for (int guard = 0; guard < kStateCount; ++guard) {
+        const Binding& candidate = g_layout.tables[walk].sticks[direction];
+        if (candidate.disabled) {
+            return {};
+        }
+        if (!candidate.empty()) {
+            return {&candidate, walk};
+        }
+        const int next = kFallback[walk];
+        if (next == walk) {
+            break;
+        }
+        walk = next;
+    }
+    const Binding& fallback = g_layout.sticks[direction];
+    if (fallback.disabled || fallback.empty()) {
+        return {};
+    }
+    return {&fallback, kGlobalStickSource};
 }
 
 std::string describe() {
@@ -1009,18 +1048,25 @@ std::string describe() {
                                                "RSUp", "RSDown", "RSLeft", "RSRight"};
     out += "\n  sticks:";
     for (int i = 0; i < 8; ++i) {
-        if (g_layout.sticks[i].empty()) {
+        const ResolvedBinding resolved = resolve_stick(current, i);
+        const Binding* binding = resolved.binding;
+        if (binding == nullptr || binding->empty()) {
             continue;
         }
         out += "\n    ";
         out += kStickNames[i];
         out += " <- ";
         bool first = true;
-        for (const int vk : g_layout.sticks[i].keys) {
+        for (const int vk : binding->keys) {
             if (!first) out += ", ";
             first = false;
             out += key_label(vk);
             out += down(vk) ? "(1)" : "(0)";
+        }
+        if (resolved.source == kGlobalStickSource) {
+            out += " (全局 [sticks])";
+        } else if (resolved.source != current) {
+            out += " (继承)";
         }
     }
     return out;
@@ -1099,14 +1145,27 @@ void update() {
             bool rs_right = false;
             bool rs_up = false;
             bool rs_down = false;
-            for (const int vk : g_layout.sticks[0].keys) ls_up = ls_up || down(vk);
-            for (const int vk : g_layout.sticks[1].keys) ls_down = ls_down || down(vk);
-            for (const int vk : g_layout.sticks[2].keys) ls_left = ls_left || down(vk);
-            for (const int vk : g_layout.sticks[3].keys) ls_right = ls_right || down(vk);
-            for (const int vk : g_layout.sticks[4].keys) rs_up = rs_up || down(vk);
-            for (const int vk : g_layout.sticks[5].keys) rs_down = rs_down || down(vk);
-            for (const int vk : g_layout.sticks[6].keys) rs_left = rs_left || down(vk);
-            for (const int vk : g_layout.sticks[7].keys) rs_right = rs_right || down(vk);
+            const auto stick_down = [&down, current](int direction) {
+                const ResolvedBinding resolved = resolve_stick(current, direction);
+                const Binding* binding = resolved.binding;
+                if (binding == nullptr || binding->empty()) {
+                    return false;
+                }
+                for (const int vk : binding->keys) {
+                    if (down(vk)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            ls_up = stick_down(0);
+            ls_down = stick_down(1);
+            ls_left = stick_down(2);
+            ls_right = stick_down(3);
+            rs_up = stick_down(4);
+            rs_down = stick_down(5);
+            rs_left = stick_down(6);
+            rs_right = stick_down(7);
             // 本作实测的摇杆 Y 方向：**正值 = 上（前进）**、负值 = 下（后退）。
             // 0.12.2 曾按部分 XInput 文档改成“负=上”，结果 W 变成往后走；以实测为准。
             if (ls_left) frame_data.left_x = -32767;

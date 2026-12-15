@@ -384,6 +384,7 @@ bool register_menu() {
                              "屏蔽其它启动器的输入，游戏只收到这张表合成的按键。"
                              "按键支持 A-Z、0-9、F21-F24、Space、Shift、"
                              "Ctrl、Alt、鼠标 Mouse1-Mouse5、滚轮 WheelUp/WheelDown 等，多个键用逗号隔开；"
+                             "每个状态段还可写 LSUp/LSDown/... 覆盖摇杆，留空用 [sticks] 兜底；"
                              "F1-F20 预留给其它操作，不能绑定。",
                              &on_keymap_reload_action, nullptr,
                              &g_rt.keymap_reload_item) != VISE_OK) {
