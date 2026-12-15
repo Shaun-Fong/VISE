@@ -1,10 +1,12 @@
 // 手机界面（phone home）追踪：直接监听游戏注册 / 注销 phone home 对象的两个入口。
 //
-// 为什么要钩这里：PED 上的手机任务状态（_IS_PED_MOBILE_PHONE_ACTIVE、
-// _GET_MOBILE_PHONE_STATE_FOR_PED）只反映“角色在做手机动作”，手机界面开着时它们
-// 也可能已经回到 0，用它们判断 [phone] 状态会时好时坏。真正表示“手机 UI 打开”的
-// 是游戏脚本把 phone home 对象注册进 DATABINDING 的那一刻（core 的 GameUI 也是这么
-// 追踪的）：name = 0x5AF9E133、class type = 0x910D6A0F；注销该对象就是关闭。
+// 为什么要钩这里：PED 上的手机相位原生（_IS_PED_MOBILE_PHONE_ACTIVE、
+// _GET_MOBILE_PHONE_STATE_FOR_PED）手机界面开着时也可能回到 0，不能单独用来判断
+// [phone]。本文件只负责“手机 UI 是否打开”：游戏脚本把 phone home 对象注册进
+// DATABINDING 的那一刻打开（core 的 GameUI 也是这么追踪的）：
+// name = 0x5AF9E133、class type = 0x910D6A0F；注销该对象就是关闭。
+// 0.17.16 起“手机拿在手上”（含关闭界面/取消锁定）由 PlayerState 里的
+// PED::IS_PED_RUNNING_MOBILE_PHONE_TASK 单独判断，不再依赖本文件的 ui 标志。
 //
 // 与 core 的关系：core 在插件加载之前就已经用 InlineHook 把这两个入口改写成 E9。
 // 我们再用 MinHook 套一层：MinHook 会重定位入口处的 E9，于是我们的 trampoline 会

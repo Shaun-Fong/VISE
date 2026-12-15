@@ -93,6 +93,7 @@ struct PlayerState {
     int parachute_state = -1;           // GET_PED_PARACHUTE_STATE 原始值
     bool phone_active = false;          // MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE（举起手机的瞬间为 1）
     int phone_state = -1;               // MOBILE::_GET_MOBILE_PHONE_STATE_FOR_PED 原始值（手机界面开着时实测为 9）
+    bool phone_task_running = false;    // PED::IS_PED_RUNNING_MOBILE_PHONE_TASK（手机拿在手里，锁定/未锁定都为 1）
     VehicleKind vehicle_kind = VehicleKind::None;
     std::uint32_t flags = 0u;           // PFlag 位掩码
     Entity interaction;                 // 当前可交互 / 拾取目标（invalid = 没有）
@@ -103,14 +104,17 @@ struct PlayerState {
     bool on_foot() const noexcept { return has(kOnFoot); }
     bool in_vehicle() const noexcept { return has(kInVehicle); }
 
-    // 正在用手机：手机界面打开时游戏自己吃输入，键位表要换成 [phone]。
-    // _IS_PED_MOBILE_PHONE_ACTIVE 只在举起手机那一瞬为 1，界面还开着就回 0 了；
-    // _GET_MOBILE_PHONE_STATE_FOR_PED 在界面开着期间稳定为 9（收起后回 0/-1），
-    // 所以两个一起看，否则 [phone] 只会亮一秒。
-    bool phone_in_use() const noexcept { return phone_active || phone_state > 0; }
+    // 正在用手机：手机拿在手里时游戏自己吃输入，键位表要换成 [phone]。
+    // _IS_PED_MOBILE_PHONE_ACTIVE 只在举起手机那一瞬为 1；
+    // _GET_MOBILE_PHONE_STATE_FOR_PED 只在手机界面打开时为 9（收起后回 0/-1）；
+    // 0.17.16 起主判据是 PED::IS_PED_RUNNING_MOBILE_PHONE_TASK：从拿出手机到收起持续为 1，
+    // 取消锁定、关闭手机界面后仍为 1（实机这时 ps 可能只剩 步行 + 搬运）。
+    bool phone_in_use() const noexcept {
+        return phone_task_running || phone_active || phone_state > 0;
+    }
 
-    // 拿出手机并锁定目标（AI爽窥 / 车辆解锁）：手机的两个原生相位在锁定时可能都为 0，
-    // 实机同时出现 步行 + 锁定 + 搬运。用这三个标志识别这一场景，键盘/图标复用 [phone] 表。
+    // 拿出手机并锁定目标（AI爽窥 / 车辆解锁）：手机任务原生暂时读不到时的兜底。
+    // 该场景实机同时出现 步行 + 锁定 + 搬运；用这三个标志识别，键盘/图标复用 [phone] 表。
     bool phone_lock_mode() const noexcept {
         return on_foot() && has(kTargeting) && has(kCarrying);
     }
@@ -193,10 +197,13 @@ inline constexpr std::uint64_t kNIsPedAimingFromCover = 0x95CCFF1AC6674ED8ull;
 inline constexpr std::uint64_t kNIsPedJumpingOutOfVehicle = 0xDFBB49C9BCC22001ull;
 inline constexpr std::uint64_t kNGetIsCarryingSomething = 0xC422CF44DBFC497Full;
 inline constexpr std::uint64_t kNGetEntityPedIsInteractingWith = 0x060CE1CFB5EC3AE0ull;
-// 手机：_IS_PED_MOBILE_PHONE_ACTIVE 在角色把手机拿出来（UI 打开）时为真，
-// _GET_MOBILE_PHONE_STATE_FOR_PED 给出更细的相位（数值含义没见过文档，先原样记日志）。
+// 手机：_IS_PED_MOBILE_PHONE_ACTIVE 只在举起手机那一瞬为真，
+// _GET_MOBILE_PHONE_STATE_FOR_PED 在手机界面开着时为 9（收起后回 0 / -1）。
+// 0.17.16：IS_PED_RUNNING_MOBILE_PHONE_TASK 才表示手机拿在手上（取消锁定 / 关闭界面仍为真），
+// 1.0.2.1 签名 h,b->b；第二参数名未公开，同版本 Kerosene 传 FALSE。
 inline constexpr std::uint64_t kNIsPedMobilePhoneActive = 0x7030AF245D52AA90ull;
 inline constexpr std::uint64_t kNGetMobilePhoneStateForPed = 0xA0567FFC02A30D36ull;
+inline constexpr std::uint64_t kNIsPedRunningMobilePhoneTask = 0x7D0DA88AD501AD08ull;
 // 1.0.2.1 的模型谓词（u64 模型哈希 -> BOOL）；名称以 profiles/natives.1.0.2.1.json
 // 和 scripts/sync-vi-natives.py 的二进制校验修正为准，不要用旧截图里的错名。
 inline constexpr std::uint64_t kNIsThisModelAPlane = 0x535078529427C5E3ull;
@@ -263,9 +270,10 @@ inline std::string PlayerState::describe() const {
         }
     }
 
-    if (phone_active || phone_state > 0) {
-        char buf[48]{};
-        std::snprintf(buf, sizeof(buf), " | 手机=%d(状态%d)", phone_active ? 1 : 0, phone_state);
+    if (phone_task_running || phone_active || phone_state > 0) {
+        char buf[64]{};
+        std::snprintf(buf, sizeof(buf), " | 手机任务=%d 手机=%d(状态%d)",
+                      phone_task_running ? 1 : 0, phone_active ? 1 : 0, phone_state);
         out += buf;
     }
     if (vehicle.valid()) {
@@ -448,6 +456,10 @@ inline bool Reader::poll(PlayerState& out) noexcept {
             out.phone_state = phone_call.return_i32(0);
         }
     }
+    // 0.17.16：手机拿在手里的可靠信号（取消锁定 / 手机界面关闭后仍为 1）。
+    // bool_native 的 extra=1 会在实体后推入 BOOL FALSE，对应 1.0.2.1 的第二参数。
+    out.phone_task_running =
+        bool_native(detail::kNIsPedRunningMobilePhoneTask, 1) == 1;
 
     // 搬运 / 交互目标。
     if (bool_native(detail::kNGetIsCarryingSomething, 0) == 1) {

@@ -229,9 +229,12 @@ void update_vehicle_kind() {
 // 手机排最前：手机 UI 打开时输入全归手机（在车里、跳伞前掏手机都一样）；0.17.14 起
 // 拿出手机并锁定目标（AI爽窥 / 车辆解锁）也复用 [phone] 表，不增加新的映射状态。
 // 0.17.15 起手机锁定时 phone_in_use() 可能为 0，用 步行 + 锁定 + 搬运 兜底。
+// 0.17.16 起手机拿在手里（包括取消锁定、关闭手机界面后）由手机任务原生持续识别为
+// phone_in_use()，不再掉回 on_foot；phone_lock_mode() 仅作为原生暂时读不到时的兜底。
 // ---------------------------------------------------------------------------
 ac_keymap::State keymap_state_for(const vise_ps::PlayerState& st) {
     const auto has = [&st](vise_ps::PFlag flag) { return st.has(flag); };
+    // phone_in_use() 已含手机任务原生（拿着手机即真）；phone_lock_mode() 只是兜底。
     if (st.phone_in_use() || st.phone_lock_mode()) {
         return ac_keymap::State::Phone;
     }
@@ -365,21 +368,17 @@ void poll_keymap_state() {
     g_rt.ps_text = state_ok ? st.describe() : std::string("状态: 无效（没读到玩家）");
     const bool menu_open = detect_menu_open(state_ok);
     g_menu_open.store(menu_open, std::memory_order_relaxed);
-    // 手机 UI 的注册对象比 PED 手机任务/道具状态可靠：手机界面开着时优先 [phone]，
-    // 即使暂停菜单检测（相机停住/启动器光标）或 ECS 暂时读不到玩家也先按手机走。
-    // 钩子没装上时才退回原来的两个原生信号。
-    // 0.17.14：拿出手机并锁定目标（AI爽窥 / 车辆解锁，常见同时显示步行/锁定/搬运）
-    // 也按手机状态处理，直接复用 [phone] 表，不新增映射状态。这时 phone home 钩子的
-    // ui 标志可能没亮，只认 phone_ui_open() 会掉回步行表：退出键界面提示 Backspace，
-    // 实际却按步行表的 LCtrl 收起手机。
-    // 0.17.15：实机中手机锁定时 phone_in_use() 也可能为 0（ps 行只有 步行/锁定/搬运），
-    // 此时用 PlayerState::phone_lock_mode() 兜底，否则会掉进 aiming 状态。
-    const bool phone_lock =
-        state_ok && (st.phone_lock_mode() ||
-                     (st.phone_in_use() && st.has(vise_ps::kTargeting)));
-    const bool phone_open =
-        phone_ui_open() || phone_lock ||
-        (!phone_hooks_active() && state_ok && st.phone_in_use());
+    // 手机 UI 的注册对象是“界面打开”的信号；手机任务原生（0.17.16 起并入 phone_in_use()）
+    // 才是“手机拿在手上”的信号。手机优先于菜单检测和 !state_ok：
+    // - 0.17.7：phone home 钩子，UI 打开时优先 [phone]；
+    // - 0.17.14：拿出手机并锁定目标（AI爽窥 / 车辆解锁）也按手机，复用 [phone] 表；
+    // - 0.17.15：实机锁定中 phone_in_use() 也可能为 0，加 phone_lock_mode() 兜底；
+    // - 0.17.16：实机取消锁定后手机还在手里，但 UI 钩子已清零、锁定标志消失，只剩
+    //   步行 + 搬运；phone_in_use() 改含 IS_PED_RUNNING_MOBILE_PHONE_TASK，拿着手机就
+    //   压过菜单，否则会掉回 on_foot（退出键被按成步行表的 LCtrl）。
+    const bool phone_held =
+        state_ok && (st.phone_in_use() || st.phone_lock_mode());
+    const bool phone_open = phone_ui_open() || phone_held;
     ac_keymap::State next = ac_keymap::State::OnFoot;
     if (phone_open) {
         g_menu_open.store(false, std::memory_order_relaxed);
@@ -472,7 +471,7 @@ std::string process_image_name(DWORD pid) {
 
 // 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
 // 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
-constexpr char kDiagHeader[] = "# advance_control 0.17.15";
+constexpr char kDiagHeader[] = "# advance_control 0.17.16";
 
 void write_keymap_diag(const char* reason) {
     if (!g_rt.debug.load(std::memory_order_relaxed)) {
@@ -574,9 +573,11 @@ void write_keymap_diag(const char* reason) {
         std::fputs(kDiagHeader, file);
         std::fputs(" 按键映射诊断（UTF-8，记事本可直接打开）\n"
                    "# block=1 表示【高级控制】开着（输入屏蔽生效）；loaded=1 表示 keymap 已加载\n"
-                   "# ps: 角色状态一行；手机=1(状态N) 是原生手机任务状态，仅作参考（可能间歇变化）；\n"
-                   "#     状态文字变化会发 GameUI toast（Toast 显示的正是这段文字）\n"
-                   "# phone: 手机 home 对象追踪（0.17.7 起 [phone] 状态优先以此为准）hooks=1 已接管注册/注销\n"
+                   "# ps: 角色状态一行；手机任务=1 表示 IS_PED_RUNNING_MOBILE_PHONE_TASK（手机拿在手上，\n"
+                   "#     锁定/未锁定都为 1）；手机=1(状态N) 是旧的两个手机原生（举起瞬间 / 界面相位），\n"
+                   "#     三者有信号时才显示；状态文字变化会发 GameUI toast（Toast 显示的正是这段文字）\n"
+                   "# phone: 手机 home 对象追踪（0.17.7 起判断手机 UI 是否打开；0.17.16 起 [phone]\n"
+                   "#        还包含手机任务拿在手上）hooks=1 已接管注册/注销\n"
                    "#        ui=1 表示 phone home 已注册（手机界面打开）home=该对象 calls=register/unregister 次数\n"
                    "# gameui: 状态变化 toast 所用的 VISE GameUI 桥 api=已定位的表地址 available=1 可用\n"
                    "#         toasts=成功发送次数 fails=发送失败次数\n"
@@ -1006,7 +1007,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.15", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.16", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
