@@ -115,7 +115,7 @@
 启动器接管后画面上用的是启动器美术，想还原游戏原版只能靠游戏自己加载的那份影片。插件在 `kind 0` 的答案上做一次尝试：
 
 - 尾串不含 `darner`（那是启动器自己的副本），长度 4 KB–512 KB，能按 GFX 解析且至少有一个图标类；
-- 存成 `.asi` 同目录的 `advance_control-original-icons.gfx`（已存在就不覆盖；启动时读回来，失败打日志）；
+- 存成 `advance_control\advance_control-original-icons.gfx`（0.17.13 起；旧版曾误写到 `.asi` 同目录，旧位置的文件不再读取、可手动删除；已存在就不覆盖；启动时读回来，失败打日志）；
 - 建 `vise_orig.*` 时先在它里面按类名找定义克隆，找不到（或没有文件）才退回从当前影片克隆该图标自己的定义。
 
 所以第一次以高级控制启动后，`advance_control\` 目录里会出现 `advance_control-original-icons.gfx`；它是改写变体的源片，启动时读回来复用（不再生成 `vise_orig.*` 类）。
@@ -309,3 +309,4 @@ build-zhc\tmp\keymap_test.exe
 | 0.17.10 | 移除菜单里的只读玩家状态行（`状态：…`），改为玩家状态文字变化时通过 VISE GameUI 发 toast（`vise_gameui_api_v1.notice_show`，kind = TOAST）：插件在当前 `vise_core.dll` 的可读数据节里定位并校验已初始化的 GameUI 表，不依赖 Luau、不修改 core；首次采样只作基线，找不到桥时仅在 `debug=1` 下记一条日志；新增 `gameui:` 诊断行，移除 `state_debug` 配置 |
 | 0.17.11 | 修改装车等游戏内界面 `[menu]` 状态时有时无：在原有光标/相机/ECS 判据之外，直接读取 GTA VI 1.0.2.1 HUD Screen Table 的 ShopMenu/PauseMenu 可见性，复刻游戏自己的 vtable/状态/可见位判断并作为显式菜单条件；全部 `read_guarded` 只读、不调用游戏函数，读失败静默回退。诊断 `gmenu:` 加 `hud_shop/hud_pause` |
 | 0.17.12 | 修 `[menu]` 等界面里 LB/RB 图标显示成别的键（如 Tab/Q）：游戏 `input_icons.gfx` 的 38 个基础 `Main_Button_N` 类部分只登记在 `ExportAssets`（tag 56），旧改写器只遍历 `SymbolClass`，这些按钮既没有变体也没有原地替换。现在合并读取 `ExportAssets`，图标发现按名称去重并取有 shape/sprite 定义的 id；原版美术捕获链路同步合并；合成自检新增一个仅登记在 `ExportAssets` 的 `Main_Button_34` 并校验其变体被生成 |
+| 0.17.13 | 修复原版图标美术缓存路径：此前 `icon_art_path()` 仍把 `advance_control-original-icons.gfx` 写到 `.asi` 同目录，与 0.17.0 统一数据目录的约定不符；现在写入 `advance_control\`，旧位置的缓存不再读取（可手动删除） |

@@ -1353,8 +1353,9 @@ bool icon_art_is_movie(const std::vector<std::uint8_t>& bytes, std::size_t& icon
     return true;
 }
 
+// 0.17.13 起统一放进数据目录；旧版 `.asi` 同目录的旧缓存不再读取。
 std::wstring icon_art_path() {
-    return plugin_path(L"advance_control-original-icons.gfx");
+    return data_path(L"advance_control-original-icons.gfx");
 }
 
 void save_icon_art_file(const std::vector<std::uint8_t>& bytes) {
