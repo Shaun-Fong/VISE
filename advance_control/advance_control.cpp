@@ -228,10 +228,11 @@ void update_vehicle_kind() {
 // 瞄准 / 近战只在步行时生效：坐在载具里按 LT 仍然是载具那一套。
 // 手机排最前：手机 UI 打开时输入全归手机（在车里、跳伞前掏手机都一样）；0.17.14 起
 // 拿出手机并锁定目标（AI爽窥 / 车辆解锁）也复用 [phone] 表，不增加新的映射状态。
+// 0.17.15 起手机锁定时 phone_in_use() 可能为 0，用 步行 + 锁定 + 搬运 兜底。
 // ---------------------------------------------------------------------------
 ac_keymap::State keymap_state_for(const vise_ps::PlayerState& st) {
     const auto has = [&st](vise_ps::PFlag flag) { return st.has(flag); };
-    if (st.phone_in_use()) {
+    if (st.phone_in_use() || st.phone_lock_mode()) {
         return ac_keymap::State::Phone;
     }
     if (has(vise_ps::kParachute) || st.parachute_state == 1 || st.parachute_state == 2) {
@@ -371,8 +372,11 @@ void poll_keymap_state() {
     // 也按手机状态处理，直接复用 [phone] 表，不新增映射状态。这时 phone home 钩子的
     // ui 标志可能没亮，只认 phone_ui_open() 会掉回步行表：退出键界面提示 Backspace，
     // 实际却按步行表的 LCtrl 收起手机。
+    // 0.17.15：实机中手机锁定时 phone_in_use() 也可能为 0（ps 行只有 步行/锁定/搬运），
+    // 此时用 PlayerState::phone_lock_mode() 兜底，否则会掉进 aiming 状态。
     const bool phone_lock =
-        state_ok && st.phone_in_use() && st.has(vise_ps::kTargeting);
+        state_ok && (st.phone_lock_mode() ||
+                     (st.phone_in_use() && st.has(vise_ps::kTargeting)));
     const bool phone_open =
         phone_ui_open() || phone_lock ||
         (!phone_hooks_active() && state_ok && st.phone_in_use());
@@ -468,7 +472,7 @@ std::string process_image_name(DWORD pid) {
 
 // 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
 // 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
-constexpr char kDiagHeader[] = "# advance_control 0.17.14";
+constexpr char kDiagHeader[] = "# advance_control 0.17.15";
 
 void write_keymap_diag(const char* reason) {
     if (!g_rt.debug.load(std::memory_order_relaxed)) {
@@ -1002,7 +1006,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.14", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.15", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

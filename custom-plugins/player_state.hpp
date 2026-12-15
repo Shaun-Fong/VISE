@@ -86,8 +86,8 @@ struct PlayerState {
     bool valid = false;                 // 本轮读到玩家
     Entity ped;                         // PLAYER_PED_ID（128 位实体 id）
     Entity vehicle;                     // 当前使用的载具（invalid = 没有）
-    int vehicle_class = -1;             // GET_VEHICLE_CLASS 原始值
-    std::uint32_t vehicle_model = 0u;   // GET_ENTITY_MODEL(载具) 原始哈希
+    int vehicle_class = -1;             // GET_VEHICLE_CLASS 原始值（eVehicleClass）
+    std::uint64_t vehicle_model = 0u;   // GET_ENTITY_MODEL(载具) 原始 64 位模型哈希
     bool is_bicycle = false;            // VEHICLE::IS_THIS_MODEL_A_BICYCLE
     bool is_motorcycle = false;         // VEHICLE::IS_THIS_MODEL_A_BIKE
     int parachute_state = -1;           // GET_PED_PARACHUTE_STATE 原始值
@@ -108,6 +108,12 @@ struct PlayerState {
     // _GET_MOBILE_PHONE_STATE_FOR_PED 在界面开着期间稳定为 9（收起后回 0/-1），
     // 所以两个一起看，否则 [phone] 只会亮一秒。
     bool phone_in_use() const noexcept { return phone_active || phone_state > 0; }
+
+    // 拿出手机并锁定目标（AI爽窥 / 车辆解锁）：手机的两个原生相位在锁定时可能都为 0，
+    // 实机同时出现 步行 + 锁定 + 搬运。用这三个标志识别这一场景，键盘/图标复用 [phone] 表。
+    bool phone_lock_mode() const noexcept {
+        return on_foot() && has(kTargeting) && has(kCarrying);
+    }
 
     // 中文一行描述，例如：
     // "步行 | 冲刺 瞄准 | 交互=0x1234"
@@ -191,12 +197,39 @@ inline constexpr std::uint64_t kNGetEntityPedIsInteractingWith = 0x060CE1CFB5EC3
 // _GET_MOBILE_PHONE_STATE_FOR_PED 给出更细的相位（数值含义没见过文档，先原样记日志）。
 inline constexpr std::uint64_t kNIsPedMobilePhoneActive = 0x7030AF245D52AA90ull;
 inline constexpr std::uint64_t kNGetMobilePhoneStateForPed = 0xA0567FFC02A30D36ull;
+// 1.0.2.1 的模型谓词（u64 模型哈希 -> BOOL）；名称以 profiles/natives.1.0.2.1.json
+// 和 scripts/sync-vi-natives.py 的二进制校验修正为准，不要用旧截图里的错名。
+inline constexpr std::uint64_t kNIsThisModelAPlane = 0x535078529427C5E3ull;
+inline constexpr std::uint64_t kNIsThisModelAHeli = 0x6241EB3F464A92E9ull;
 
 inline constexpr int kVehicleClassMotorcycle = 8; // GTA 类号：摩托
 inline constexpr int kVehicleClassBicycle = 13;    // GTA 类号：脚踏自行车
 inline constexpr int kVehicleClassBoat = 14;
 inline constexpr int kVehicleClassHelicopter = 15;
 inline constexpr int kVehicleClassPlane = 16;
+
+// GET_VEHICLE_CLASS 给的是 eVehicleClass（站点/资产分类，0..29），不是车型大类。
+// 战斗机等会落在 MILITARY / 新类里，所以 0.17.15 起用完整模型哈希走飞机谓词补充判断；
+// 模型谓词调用失败时仍退回 eVehicleClass 的旧映射。
+inline VehicleKind classify_vehicle_kind(int vehicle_class, bool model_is_plane,
+                                         bool model_is_heli) noexcept {
+    if (model_is_plane || model_is_heli) {
+        return VehicleKind::Aircraft;
+    }
+    if (vehicle_class == kVehicleClassHelicopter || vehicle_class == kVehicleClassPlane) {
+        return VehicleKind::Aircraft;
+    }
+    if (vehicle_class == kVehicleClassBoat) {
+        return VehicleKind::Boat;
+    }
+    if (vehicle_class == kVehicleClassBicycle) {
+        return VehicleKind::Bicycle;
+    }
+    if (vehicle_class >= 0) {
+        return VehicleKind::Ground;
+    }
+    return VehicleKind::Unknown;
+}
 
 } // namespace detail
 
@@ -348,37 +381,47 @@ inline bool Reader::poll(PlayerState& out) noexcept {
         }
     }
     if (out.vehicle.valid()) {
-        vise::NativeCall c;
-        push_entity(c, out.vehicle);
-        if (api.invoke_native(detail::kNGetVehicleClass, c) == VISE_OK) {
-            out.vehicle_class = c.return_i32(0);
-            if (out.vehicle_class == detail::kVehicleClassBoat) {
-                out.vehicle_kind = VehicleKind::Boat;
-            } else if (out.vehicle_class == detail::kVehicleClassHelicopter ||
-                       out.vehicle_class == detail::kVehicleClassPlane) {
-                out.vehicle_kind = VehicleKind::Aircraft;
-            } else if (out.vehicle_class >= 0) {
-                out.vehicle_kind = VehicleKind::Ground;
-            } else {
-                out.vehicle_kind = VehicleKind::Unknown;
+        {
+            vise::NativeCall c;
+            push_entity(c, out.vehicle);
+            if (api.invoke_native(detail::kNGetVehicleClass, c) == VISE_OK) {
+                out.vehicle_class = c.return_i32(0);
             }
         }
 
         // 自行车 / 摩托用类号区分（实测 1.0.2.1：自行车 = 13、摩托 = 8）。
-        // IS_THIS_MODEL_A_BICYCLE 对玩家自行车返回 false，所以模型哈希只留作日志。
+        // IS_THIS_MODEL_A_BICYCLE 对玩家自行车返回 false；模型哈希用于机型判断。
         if (out.vehicle_class == detail::kVehicleClassBicycle) {
             out.is_bicycle = true;
-            out.vehicle_kind = VehicleKind::Bicycle;
         } else if (out.vehicle_class == detail::kVehicleClassMotorcycle) {
             out.is_motorcycle = true;
         }
+
+        // eVehicleClass 会把战斗机等军用飞机归到 MILITARY/新类，不能靠 15/16 判断。
+        // GET_ENTITY_MODEL 在 1.0.2.1 返回 64 位模型哈希，再用模型谓词补充判断。
+        bool model_is_plane = false;
+        bool model_is_heli = false;
         {
             vise::NativeCall model_call;
             push_entity(model_call, out.vehicle);
             if (api.invoke_native(detail::kNGetEntityModel, model_call) == VISE_OK) {
-                out.vehicle_model = model_call.return_u32(0);
+                out.vehicle_model = model_call.return_u64(0);
+                if (out.vehicle_model != 0u) {
+                    vise::NativeCall plane_call;
+                    plane_call.push_u64(out.vehicle_model);
+                    if (api.invoke_native(detail::kNIsThisModelAPlane, plane_call) == VISE_OK) {
+                        model_is_plane = plane_call.return_bool(0);
+                    }
+                    vise::NativeCall heli_call;
+                    heli_call.push_u64(out.vehicle_model);
+                    if (api.invoke_native(detail::kNIsThisModelAHeli, heli_call) == VISE_OK) {
+                        model_is_heli = heli_call.return_bool(0);
+                    }
+                }
             }
         }
+        out.vehicle_kind = detail::classify_vehicle_kind(
+            out.vehicle_class, model_is_plane, model_is_heli);
     } else {
         out.vehicle_kind = VehicleKind::None;
     }
