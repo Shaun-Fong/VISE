@@ -1076,10 +1076,10 @@ void gfx_test_letters(int width, std::vector<std::vector<GfxPoint>>& contours) {
     }
 }
 
-// 读 SymbolClass 表（只支持唯一一张表，就是图标影片里的那张）。
+// 读 SymbolClass 表（一个影片可以有多张，全部合并解析）。
 bool gfx_symbol_classes(const std::vector<std::uint8_t>& bytes, const std::vector<GfxTag>& tags,
                         std::size_t& class_index, std::vector<GfxClass>& out) {
-    // 一个影片可以有多张 SymbolClass 表（vodka 也是另加一张），全部合并解析。
+    // vodka 也是另加一张 SymbolClass 表，全部合并解析。
     std::size_t found = 0;
     for (std::size_t i = 0; i < tags.size(); ++i) {
         if (tags[i].code != kTagSymbolClass) {
@@ -1114,6 +1114,56 @@ bool gfx_symbol_classes(const std::vector<std::uint8_t>& bytes, const std::vecto
         }
     }
     return found != 0;
+}
+
+// 读 ExportAssets 表（tag 56）。游戏按类名查 getDefinition 实际用的是导出表；
+// 启动器影片里有些主按键类只登记在这里、没进 SymbolClass（0.17.12 的 LB/RB 就是）。
+bool gfx_export_classes(const std::vector<std::uint8_t>& bytes, const std::vector<GfxTag>& tags,
+                        std::vector<GfxClass>& out) {
+    for (const GfxTag& tag : tags) {
+        if (tag.code != kTagExportAssets) {
+            continue;
+        }
+        if (tag.end - tag.body < 2) {
+            return false;
+        }
+        const std::uint16_t count = gfx_u16(bytes, tag.body);
+        std::size_t at = tag.body + 2;
+        for (std::uint16_t entry = 0; entry < count; ++entry) {
+            if (at + 2 > tag.end) {
+                return false;
+            }
+            const std::uint16_t id = gfx_u16(bytes, at);
+            at += 2;
+            const std::size_t start = at;
+            while (at < tag.end && bytes[at] != 0) {
+                ++at;
+            }
+            if (at >= tag.end) {
+                return false;
+            }
+            out.push_back(GfxClass{id, std::string(reinterpret_cast<const char*>(bytes.data() + start),
+                                                   at - start)});
+            ++at;
+        }
+    }
+    return true;  // 没有导出表不算错；老的自检影片只有 SymbolClass。
+}
+
+// 把 ExportAssets 中独有的类并入 SymbolClass 列表；保持 SymbolClass 的原有顺序。
+void gfx_merge_classes(std::vector<GfxClass>& classes, std::vector<GfxClass>& extra) {
+    for (GfxClass& entry : extra) {
+        bool exists = false;
+        for (const GfxClass& have : classes) {
+            if (have.id == entry.id && have.name == entry.name) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            classes.push_back(std::move(entry));
+        }
+    }
 }
 
 // 求某个字符（图标）的横向宽度：先直接找 shape，再找 sprite 里摆放的第一个 shape。
@@ -1285,6 +1335,11 @@ bool icon_art_is_movie(const std::vector<std::uint8_t>& bytes, std::size_t& icon
     if (!gfx_symbol_classes(copy, tags, class_index, classes)) {
         return false;
     }
+    std::vector<GfxClass> exported;
+    if (!gfx_export_classes(copy, tags, exported)) {
+        return false;
+    }
+    gfx_merge_classes(classes, exported);
     icons = icon_class_count(classes);
     if (icons == 0) {
         return false;
@@ -1499,6 +1554,13 @@ bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
         out.error = "找不到唯一的 SymbolClass 表";
         return false;
     }
+    std::vector<GfxClass> exported;
+    if (!gfx_export_classes(input, tags, exported)) {
+        out.error = "ExportAssets 表不可解析";
+        return false;
+    }
+    gfx_merge_classes(classes, exported);
+    trace_fmt("aug:classes %zu exported=%zu", classes.size(), exported.size());
     for (const GfxClass& entry : classes) {
         note_gfx_class_name(entry.name);
     }
@@ -1554,6 +1616,7 @@ bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
     // 以及影片里其它非图标类——用来解释“还有图标没变”。
     std::vector<std::string> unshapeable;
     std::vector<std::string> other_classes;
+    std::vector<std::string> seen_icon_names;
     for (std::size_t i = 0; i < classes.size(); ++i) {
         const std::string& name = classes[i].name;
         if (name.size() <= prefix_len || name.compare(0, prefix_len, kIconClassPrefix) != 0) {
@@ -1572,9 +1635,19 @@ bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
         if (!digits) {
             continue;
         }
-        std::uint16_t character = classes[i].id;
-        // 只要求这个 id 在影片里有 shape/sprite 定义；宽度读不出来时用默认尺寸，
-        // 别让“量不到边界”把整类图标漏掉（不同版本的摆放 tag 布局不一样）。
+        bool already = false;
+        for (const std::string& seen_name : seen_icon_names) {
+            if (seen_name == name) {
+                already = true;
+                break;
+            }
+        }
+        if (already) {
+            continue;
+        }
+        seen_icon_names.push_back(name);
+        // 只要求某个同名登记（SymbolClass 或 ExportAssets）在影片里有 shape/sprite 定义；
+        // 宽度读不出来时用默认尺寸，别让“量不到边界”把整类图标漏掉（不同版本的摆放 tag 布局不一样）。
         const auto defines = [&tags, &input](std::uint16_t id) {
             if (id == 0) {
                 return false;
@@ -1587,13 +1660,11 @@ bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
             }
             return false;
         };
-        if (!defines(character)) {
-            character = 0;
-            for (std::size_t j = 0; j < classes.size(); ++j) {
-                if (j != i && classes[j].name == classes[i].name && defines(classes[j].id)) {
-                    character = classes[j].id;
-                    break;
-                }
+        std::uint16_t character = 0;
+        for (const GfxClass& entry : classes) {
+            if (entry.name == name && defines(entry.id)) {
+                character = entry.id;
+                break;
             }
         }
         if (character == 0) {
@@ -2135,7 +2206,7 @@ bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
     rebuilt[6] = static_cast<std::uint8_t>((length >> 16) & 0xFFu);
     rebuilt[7] = static_cast<std::uint8_t>((length >> 24) & 0xFFu);
 
-    // 自检：改写后的影片必须还能解析，且新类名都在 SymbolClass 里。
+    // 自检：改写后的影片必须还能解析，且新类名都在 SymbolClass / ExportAssets 里。
     std::size_t check_first = 0;
     std::vector<GfxTag> check_tags;
     if (!gfx_split_movie(rebuilt, check_first, check_tags)) {
@@ -2148,6 +2219,11 @@ bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
         out.error = "改写后的 SymbolClass 不可解析";
         return false;
     }
+    std::vector<GfxClass> check_exports;
+    if (!gfx_export_classes(rebuilt, check_tags, check_exports)) {
+        out.error = "改写后的 ExportAssets 不可解析";
+        return false;
+    }
     for (const auto& [id, name] : new_classes) {
         bool present = false;
         for (const GfxClass& entry : check_classes) {
@@ -2158,6 +2234,19 @@ bool gfx_augment_icon_movie(std::vector<std::uint8_t> input, IconTestMovie& out,
         }
         if (!present) {
             out.error = "改写后的测试类名缺失";
+            return false;
+        }
+    }
+    for (const auto& [id, name] : new_exports) {
+        bool present = false;
+        for (const GfxClass& entry : check_exports) {
+            if (entry.name == name) {
+                present = true;
+                break;
+            }
+        }
+        if (!present) {
+            out.error = "改写后的导出类名缺失";
             return false;
         }
     }
@@ -2202,12 +2291,27 @@ bool gfx_self_test() {
     std::vector<std::uint8_t> sprite_body;
     gfx_make_wrapper_sprite(20, 10, sprite_body);
     gfx_append_tag(movie, kTagDefineSprite, sprite_body);
+    // 第二份美术只登记在 ExportAssets（游戏实际影片的 38 个基础图标类就是这种形态）。
+    std::vector<std::uint8_t> export_shape_body;
+    if (!gfx_make_shape(11, rect, export_shape_body)) {
+        return false;
+    }
+    gfx_append_tag(movie, kTagDefineShape3, export_shape_body);
+    std::vector<std::uint8_t> export_sprite_body;
+    gfx_make_wrapper_sprite(21, 11, export_sprite_body);
+    gfx_append_tag(movie, kTagDefineSprite, export_sprite_body);
     std::vector<std::uint8_t> class_body;
     gfx_put_u16(class_body, 1);
     gfx_put_u16(class_body, 20);
     const char icon_name[] = "platform_xbsx.input_icons.Main_Button_4";
     class_body.insert(class_body.end(), icon_name, icon_name + sizeof(icon_name));
     gfx_append_tag(movie, kTagSymbolClass, class_body);
+    std::vector<std::uint8_t> export_body;
+    gfx_put_u16(export_body, 1);
+    gfx_put_u16(export_body, 21);
+    const char export_name[] = "platform_xbsx.input_icons.Main_Button_34";
+    export_body.insert(export_body.end(), export_name, export_name + sizeof(export_name));
+    gfx_append_tag(movie, kTagExportAssets, export_body);
     gfx_append_tag(movie, kTagEnd, std::vector<std::uint8_t>{});
     const std::uint32_t length = static_cast<std::uint32_t>(movie.size());
     movie[4] = static_cast<std::uint8_t>(length & 0xFFu);
@@ -2228,7 +2332,18 @@ bool gfx_self_test() {
         log("图标测试: 改写器自检失败 —— %s", result.error.c_str());
         return false;
     }
-    log("图标测试: 改写器自检通过（合成影片 %zu -> %zu 字节，测试类 %zu 个，原地替换 %zu 个）",
+    bool saw_export_variant = false;
+    for (const std::string& name : result.class_names) {
+        if (name == "vise_test.input_icons.Main_Button_34_Space") {
+            saw_export_variant = true;
+            break;
+        }
+    }
+    if (!saw_export_variant) {
+        log("图标测试: 改写器自检失败 —— ExportAssets-only 的 Main_Button_34 没有被识别");
+        return false;
+    }
+    log("图标测试: 改写器自检通过（合成影片 %zu -> %zu 字节，测试类 %zu 个，含 ExportAssets-only 图标，原地替换 %zu 个）",
         movie.size(), result.bytes.size(), result.class_names.size(), result.replaced);
     return true;
 }
