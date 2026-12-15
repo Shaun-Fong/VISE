@@ -103,12 +103,14 @@
 
 日志里能看到每个图标的映射结果：`按键图标: platform_xbsx.input_icons.Main_Button_32 (on_foot) -> 按钮 X -> 键 R -> icon\R.png 32x32`；没图时是 `按键图标: platform_xbsx.input_icons.Main_Button_32 (on_foot) -> 按钮 X -> 键 R，但 …\advance_control\icon\ 里没有 R.png（保持原版图标）`。
 
-**为什么图标一点没变**：0.17.0 起“没有图 = 保持原版”，插进去的图才会被画（以前那张统一的测试图已经不做了）。所以换上新版 `.asi` 后，`advance_control\icon\` 里必须真的放图。诊断文件 `advance_control\advance_control-keymap.txt` 里专门留了三组行，一眼能看出卡在哪：
+**为什么图标一点没变**：0.17.0 起“没有图 = 保持原版”，插进去的图才会被画（以前那张统一的测试图已经不做了）。所以换上新版 `.asi` 后，`advance_control\icon\` 里必须真的放图。诊断文件 `advance_control\advance_control-keymap.txt` 里专门留了以下几组行，一眼能看出卡在哪：
 
 - `icon: hook=1 ready=1 redirect=1 …`：`hook=1` 才说明接管了影片地址槽（`=0` 就是钩子没装上，看 `vise.log` 里 `图标: …跳过图标接管` 的原因）；`ready=1` 是影片改写器自检通过；`redirect=1` 是 `getDefinition` 重定向已装上；
 - `icon_keys[menu]: X=E(有) A=Space(缺) …`（0.17.6 起方括号里是当前有效状态；启动主菜单阶段通常是 `menu`）：每个手柄按钮在这个状态下取的是**哪个键**的图、这个文件在不在——`(缺)` 的地方照名字往 `icon\` 里补 `<键名>.png` 就行（没绑定的按钮显示 `(无绑定)`）；
 - `icon_class: platform_xbsx.input_icons.Main_Button_30, …`：影片里**真实的**符号类名（不同版本 / 不同启动器前缀可能不一样，这里能直接看出来）；
 - `icon_map: …Main_Button_32 (on_foot) -> 按钮 X -> 键 R -> icon\R.png 32x32`：游戏真的来要影片以后，一个图标类一行地记着映射结果（没来的话这几行就不出现；组合图标会写“编号没有对应的手柄按钮”；括号里是解析用的状态）。
+- `icon_flow:`（0.17.19）：按 keymap 状态累计图标流程计数，只列非零状态——`req`（按名请求 `input_icons` 影片，kind 3）、`build`（按该状态新建改写影片变体，kind 0/3 都计）、`getdef`（开启高级控制时，游戏查询 `platform_xbsx.input_icons.Main_Button_*` 类的次数）、`hit`/`miss`（该类查询命中/落空改写变体）；行尾 `getdef_all/hit_all/miss_all` 是全部类查询与替代类命中/落空累计。计数从进程启动累计、不随诊断分块清零，用相邻两块的差值看变化。
+- `icon_event:`（0.17.19）：最近 8 条图标流程事件，格式 `HH:MM:SS.mmm req/build/getdef(状态) 影片名或类名`（`build` 详情为 `kind0` / `kind3`），用来核对图标影片请求、按状态建变体、`getDefinition` 类查询分别发生在哪次状态切换前后。`icon_keys` 只是当前状态的配置，不代表游戏已经缓存并画在屏幕上的旧影片。
 
 ### 2.5 原版美术的截获
 
@@ -315,3 +317,4 @@ build-zhc\tmp\keymap_test.exe
 | 0.17.16 | 修“取消手机锁定 / 关闭手机界面后手里还拿着手机，状态却掉回 on_foot”：`phone_in_use()` 新增 `PED::IS_PED_RUNNING_MOBILE_PHONE_TASK`（VI 1.0.2.1 hash `0x7D0DA88AD501AD08`，第二参数 `FALSE`），从拿出手机到收起持续为真，取消锁定后 `ps:` 只剩 `步行 搬运` 时也识别为 `phone`；`poll_keymap_state()` 以 `phone_in_use() || phone_lock_mode()` 压过 `[menu]`，仍复用 `[phone]`、不新增映射状态；`ps:` 诊断改为显示 `手机任务=1 手机=0(状态N)` |
 | 0.17.17 | 修“手机锁定 / AI爽窥时图标和按键状态来回变、显示 phone 但按键不是 phone 表”：图标有效状态直接取 `ac_keymap::state()`，与输入绑定同源，不再单独按 phone UI/world_ready/g_menu_open 提前切表；`phone_in_use()` 加入 `MOBILE::_IS_CELL_CAM_ACTIVE_FOR_PED`（VI 1.0.2.1 hash `0xE2EB7E2EB1B8BA6C`，签名 `Ped->BOOL`，手机相机 / AI爽窥激活时为真）；同一 `IS_PED_RUNNING_MOBILE_PHONE_TASK` 传 `TRUE` 的宽松结果和 `_GET_PLAYER_MOBILE_PHONE_MODE` 只写诊断、不参与判定；`ps:` 增加 `手机相机=… 手机模式=…` 与不一致时的 `任务宽松=…`；每次状态切换都写完整 keymap 诊断（不再被 2 秒日志节流吞掉）；新状态 toast 发送后取消上一条状态 toast |
 | 0.17.18 | 修“搬运物品 + 锁定被误判成 AI爽窥，状态和 aiming 每 150ms 来回震荡”：移除 `phone_lock_mode()`（步行 + 锁定 + 搬运）兜底及 `poll_keymap_state()` / `keymap_state_for()` 对它的使用；该兜底会在普通手持物 + 瞄准时切到 `[phone]`，使 LT 从 Mouse2 变成别的键、锁定消失后又切回 on_foot，循环往复。改在 `PlayerState::poll()` 中比较 `MOBILE::_GET_MOBILE_PHONE_MODEL_FOR_PED` 与 `GET_ENTITY_MODEL(_GET_CURRENTLY_HELD_ENTITY / _GET_FIRST_ENTITY_PED_IS_CARRYING)`，模型匹配时置 `phone_prop_held`（不依赖瞄准标志）并加入 `phone_in_use()`；诊断增加 `手机道具=…`、`手机模型=…`、`手持模型=…`、`搬运模型=…`（64 位模型哈希） |
+| 0.17.19 | 为“有时掏出手机启动 AI爽窥时只有图标不对、按键映射正常”增加图标流程诊断（不改状态判定和图标选择）：`icon_flow:` 按 keymap 状态累计 `req`（按名请求 `input_icons` 影片）、`build`（新建改写影片变体，kind 0/3 都计）、`getdef`（图标类 `getDefinition` 查询）、`hit`/`miss`（变体命中/落空）以及 `getdef_all/hit_all/miss_all`；`icon_event:` 保留最近 8 条本地时间的 req/build/getdef 事件及详情，用于核对图标请求/类查询发生在哪次状态切换前后。`icon_keys` 只表示当前状态配置，不表示游戏已缓存并画在屏幕上的旧影片 |

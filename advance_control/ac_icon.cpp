@@ -59,6 +59,73 @@ IconRequestSample g_icon_samples[kIconNameSamples]{};
 std::atomic<int> g_icon_name_sample_count{0};
 std::atomic<bool> g_icon_names_logged{false};
 
+// 0.17.19 图标流程诊断：按 keymap 状态统计图标影片请求 / 新建变体 / 图标类查询，
+// 并保留最近几条带时间的流程事件。用于排查“状态和映射都对，但屏幕图标偶尔是旧图标”：
+// 日志里的 icon_keys 是当前状态的配置，不等于游戏此刻正在画的那份影片。
+namespace {
+constexpr int kIconFlowEventCapacity = 8;
+
+enum class IconFlowKind : int {
+    Request = 0,
+    Build = 1,
+    GetDef = 2,
+};
+
+struct IconFlowEvent {
+    char when[16]{};
+    int kind = 0;
+    int state = -1;
+    char detail[64]{};
+};
+
+std::mutex g_icon_flow_mutex;
+IconFlowEvent g_icon_flow_events[kIconFlowEventCapacity];
+int g_icon_flow_count = 0;
+int g_icon_flow_next = 0;
+std::atomic<unsigned long long> g_icon_movie_req_by_state[ac_keymap::kStateCount]{};
+std::atomic<unsigned long long> g_icon_movie_build_by_state[ac_keymap::kStateCount]{};
+std::atomic<unsigned long long> g_icon_getdef_by_state[ac_keymap::kStateCount]{};
+std::atomic<unsigned long long> g_icon_getdef_hit_by_state[ac_keymap::kStateCount]{};
+std::atomic<unsigned long long> g_icon_getdef_miss_by_state[ac_keymap::kStateCount]{};
+
+void icon_flow_bump(std::atomic<unsigned long long>* counters, int state) {
+    if (counters == nullptr || state < 0 || state >= ac_keymap::kStateCount) {
+        return;
+    }
+    counters[state].fetch_add(1, std::memory_order_relaxed);
+}
+
+void icon_flow_record(IconFlowKind kind, int state, const char* detail) {
+    IconFlowEvent event;
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    std::snprintf(event.when, sizeof(event.when), "%02u:%02u:%02u.%03u",
+                  static_cast<unsigned>(now.wHour), static_cast<unsigned>(now.wMinute),
+                  static_cast<unsigned>(now.wSecond), static_cast<unsigned>(now.wMilliseconds));
+    event.kind = static_cast<int>(kind);
+    event.state = state;
+    if (detail != nullptr) {
+        std::snprintf(event.detail, sizeof(event.detail), "%s", detail);
+    }
+    std::lock_guard<std::mutex> lock(g_icon_flow_mutex);
+    g_icon_flow_events[g_icon_flow_next] = event;
+    g_icon_flow_next = (g_icon_flow_next + 1) % kIconFlowEventCapacity;
+    if (g_icon_flow_count < kIconFlowEventCapacity) {
+        ++g_icon_flow_count;
+    }
+}
+
+void icon_flow_record_getdef(int state, const char* name, std::uint32_t len) {
+    char detail[64]{};
+    if (name != nullptr && len > 0) {
+        const std::size_t copy = len < sizeof(detail) - 1 ? len : sizeof(detail) - 1;
+        std::memcpy(detail, name, copy);
+        detail[copy] = '\0';
+    }
+    icon_flow_record(IconFlowKind::GetDef, state, detail);
+}
+}  // namespace
+
 // location 的布局：+0x00 = kind（u32），+0x08 = UiString 名字。
 // UiString：指针低 2 位是标志，块地址 = 指针 & ~3，文本在块 + 0x0C。
 bool read_movie_name(const void* location, std::uint32_t& kind, char* out, std::size_t capacity) {
@@ -654,6 +721,31 @@ void flush_icon_probes() {
     }
 }
 
+void append_icon_state_counts(std::string& out, const char* label,
+                              const std::atomic<unsigned long long>* counters) {
+    bool any = false;
+    for (int i = 0; i < ac_keymap::kStateCount; ++i) {
+        const unsigned long long value = counters[i].load(std::memory_order_relaxed);
+        if (value == 0) {
+            continue;
+        }
+        if (!any) {
+            out += " ";
+            out += label;
+            out += "[";
+            any = true;
+        } else {
+            out += " ";
+        }
+        out += ac_keymap::state_name(static_cast<ac_keymap::State>(i));
+        out += "=";
+        out += std::to_string(value);
+    }
+    if (any) {
+        out += "]";
+    }
+}
+
 std::string icon_diag_text() {
     std::string out;
     char line[512];
@@ -680,6 +772,50 @@ std::string icon_diag_text() {
                   static_cast<unsigned long long>(g_art_hits.load(std::memory_order_relaxed)),
                   static_cast<unsigned long long>(g_art_misses.load(std::memory_order_relaxed)));
     out += line;
+    out += "  icon_flow:";
+    append_icon_state_counts(out, "req", g_icon_movie_req_by_state);
+    append_icon_state_counts(out, "build", g_icon_movie_build_by_state);
+    append_icon_state_counts(out, "getdef", g_icon_getdef_by_state);
+    append_icon_state_counts(out, "hit", g_icon_getdef_hit_by_state);
+    append_icon_state_counts(out, "miss", g_icon_getdef_miss_by_state);
+    std::snprintf(line, sizeof(line), " getdef_all=%lld hit_all=%lld miss_all=%lld\n",
+                  static_cast<long long>(g_getdef_calls.load(std::memory_order_relaxed)),
+                  static_cast<long long>(g_test_redirect_hits.load(std::memory_order_relaxed)),
+                  static_cast<long long>(g_test_redirect_misses.load(std::memory_order_relaxed)));
+    out += line;
+    {
+        std::lock_guard<std::mutex> guard(g_icon_flow_mutex);
+        if (g_icon_flow_count > 0) {
+            out += "  icon_event:";
+            const int first = (g_icon_flow_next - g_icon_flow_count + kIconFlowEventCapacity) %
+                              kIconFlowEventCapacity;
+            for (int i = 0; i < g_icon_flow_count; ++i) {
+                const IconFlowEvent& event =
+                    g_icon_flow_events[(first + i) % kIconFlowEventCapacity];
+                const char* kind = event.kind == static_cast<int>(IconFlowKind::Request)
+                                       ? "req"
+                                       : (event.kind == static_cast<int>(IconFlowKind::Build)
+                                              ? "build"
+                                              : "getdef");
+                out += " ";
+                out += event.when;
+                out += " ";
+                out += kind;
+                out += "(";
+                if (event.state >= 0 && event.state < ac_keymap::kStateCount) {
+                    out += ac_keymap::state_name(static_cast<ac_keymap::State>(event.state));
+                } else {
+                    out += "?";
+                }
+                out += ")";
+                if (event.detail[0] != '\0') {
+                    out += " ";
+                    out += event.detail;
+                }
+            }
+            out += "\n";
+        }
+    }
     // 每个手柄按钮取的是哪个键的图：缺的就照这张表往 icon 文件夹里放图。
     const int icon_state = icon_effective_state();
     out += "  icon_keys[";
@@ -918,6 +1054,7 @@ void serve_test_movie(void* out, const char* movie_name) {
     const bool inplace = true;
     const int state = icon_effective_state();
     IconTestMovie* movie = nullptr;
+    bool built = false;
     {
         std::lock_guard<std::recursive_mutex> lock(g_test_mutex);
         movie = find_movie_locked(source, source_len, inplace, state);
@@ -956,7 +1093,12 @@ void serve_test_movie(void* out, const char* movie_name) {
                 mark_test_name_failed(movie_name);
                 return;
             }
+            built = movie->ok;
         }
+    }
+    if (built) {
+        icon_flow_bump(g_icon_movie_build_by_state, state);
+        icon_flow_record(IconFlowKind::Build, state, movie_name != nullptr ? movie_name : "kind0");
     }
     if (movie_name == nullptr) {
         // kind 0 交接：只缓存改写结果，不改答案。实测这个版本的游戏之后确实会发
@@ -1022,6 +1164,7 @@ void serve_cached_movie(void* out, const char* movie_name) {
     // 只拿指针：IconTestMovie 由 g_test_movies 里的 unique_ptr 常驻持有，字节在那之后
     // 不再改动，把副本留在局部 vector 里会让加载器读到已释放的内存。
     const std::vector<std::uint8_t>* bytes = nullptr;
+    bool built = false;
     {
         std::lock_guard<std::recursive_mutex> lock(g_test_mutex);
         IconTestMovie* movie = nullptr;
@@ -1035,12 +1178,17 @@ void serve_cached_movie(void* out, const char* movie_name) {
                     movie = build_movie_locked(*original, g_icon_movie_source,
                                                g_icon_movie_source_len, inplace, movie_name,
                                                state);
+                    built = movie != nullptr && movie->ok;
                 }
             }
         }
         if (movie != nullptr) {
             bytes = &movie->bytes;
         }
+    }
+    if (built) {
+        icon_flow_bump(g_icon_movie_build_by_state, state);
+        icon_flow_record(IconFlowKind::Build, state, movie_name != nullptr ? movie_name : "kind3");
     }
     if (bytes == nullptr) {
         return;
@@ -1151,6 +1299,15 @@ void detour_get_definition(void* vm, void* domain, void* out, const char* name, 
         return;
     }
     g_getdef_calls.fetch_add(1, std::memory_order_relaxed);
+    const std::size_t icon_prefix_len = sizeof(kIconClassPrefix) - 1;
+    const bool icon_class_query =
+        name != nullptr && len > icon_prefix_len &&
+        std::memcmp(name, kIconClassPrefix, icon_prefix_len) == 0;
+    const int flow_state = icon_class_query ? icon_effective_state() : -1;
+    if (icon_class_query && g_icon_block.load(std::memory_order_relaxed)) {
+        icon_flow_bump(g_icon_getdef_by_state, flow_state);
+        icon_flow_record_getdef(flow_state, name, len);
+    }
     int trace_index = -1;
     if (name != nullptr) {
         const int index = g_getdef_name_count.load(std::memory_order_relaxed);
@@ -1218,6 +1375,9 @@ void detour_get_definition(void* vm, void* domain, void* out, const char* name, 
                                   static_cast<std::uint32_t>(alternate.size()));
             if (value_is_class(out)) {
                 g_test_redirect_hits.fetch_add(1, std::memory_order_relaxed);
+                if (icon_class_query) {
+                    icon_flow_bump(g_icon_getdef_hit_by_state, flow_state);
+                }
                 note_vm_lookup(vm, true);
                 if (trace_index >= 0) {
                     trace_value("alt-hit", trace_index, out);
@@ -1225,6 +1385,9 @@ void detour_get_definition(void* vm, void* domain, void* out, const char* name, 
                 return;
             }
             g_test_redirect_misses.fetch_add(1, std::memory_order_relaxed);
+            if (icon_class_query) {
+                icon_flow_bump(g_icon_getdef_miss_by_state, flow_state);
+            }
             note_vm_lookup(vm, false);
             if (trace_index >= 0) {
                 trace_value("alt", trace_index, out);
@@ -1426,6 +1589,9 @@ void detour_movie_address(void* self, void* out, const void* location) {
     if (is_icon) {
         g_icon_request_count.fetch_add(1, std::memory_order_relaxed);
         g_icon_request_total.fetch_add(1, std::memory_order_relaxed);
+        const int flow_state = icon_effective_state();
+        icon_flow_bump(g_icon_movie_req_by_state, flow_state);
+        icon_flow_record(IconFlowKind::Request, flow_state, name);
         const int index = g_icon_name_sample_count.load(std::memory_order_relaxed);
         if (index < kIconNameSamples) {
             int expected = index;
