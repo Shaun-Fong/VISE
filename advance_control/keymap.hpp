@@ -25,7 +25,7 @@ enum class State : int {
     Swimming,
     Parachute,
     Menu,  // 启动器主菜单 / 游戏内暂停菜单（光标可见时）
-    Phone, // 角色把手机拿出来时
+    Phone, // 角色把手机拿出来时（手机锁定也复用这张表）
     Count
 };
 
@@ -86,6 +86,8 @@ const std::wstring& path();
 void set_state(State state);
 State state();
 const char* state_name(State state);
+// 状态在 keymap.ini 里的段名（on_foot/menu/phone…），用于状态 toast 前缀；越界返回 "unknown"。
+const char* state_key(State state);
 
 // 滚轮事件（正=向上），由 raw input 钩子线程调用；update() 每帧取走一次。
 void feed_wheel(int delta);

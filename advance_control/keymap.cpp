@@ -753,6 +753,14 @@ const char* state_name(State state) {
     return kStateNames[index];
 }
 
+const char* state_key(State state) {
+    const int index = static_cast<int>(state);
+    if (index < 0 || index >= kStateCount) {
+        return "unknown";
+    }
+    return kStateKeys[index];
+}
+
 void feed_wheel(int delta) {
     if (delta != 0) {
         g_wheel_accum.fetch_add(delta, std::memory_order_relaxed);

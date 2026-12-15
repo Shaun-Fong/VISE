@@ -271,8 +271,16 @@ void uninstall_gameui_bridge() {
     g_state_text_seen = false;
 }
 
-void gameui_note_state_text(const std::string& compact_state) {
-    std::string text = "状态：";
+void gameui_note_state_text(const char* mapping_key, const std::string& compact_state) {
+    // 开头附当前映射状态的 keymap 段名（[on_foot] / [menu] / [phone] …），
+    // 一眼看出这次用的是哪张映射表；映射状态或玩家状态文字任一项变化都算新文本。
+    std::string text = "[";
+    if (mapping_key != nullptr && mapping_key[0] != '\0') {
+        text += mapping_key;
+    } else {
+        text += "unknown";
+    }
+    text += "] 状态：";
     text += compact_state;
     if (!g_state_text_seen) {
         g_state_text_seen = true;

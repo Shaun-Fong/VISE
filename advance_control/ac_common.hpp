@@ -369,9 +369,11 @@ std::string compact_player_state(const vise_ps::PlayerState& st);
 
 // GameUI 原生桥（ac_gameui.cpp）：从现有 vise_core.dll 定位已初始化的
 // vise_gameui_api_v1 表，在 script tick 线程用 notice_show(toast) 播报状态变化。
+// mapping_key 是 keymap.ini 的当前状态段名（on_foot/menu/phone…），文本以
+// "[<mapping_key>] 状态：…" 开头，让 toast 直接显示当前用的映射表。
 bool install_gameui_bridge();
 void uninstall_gameui_bridge();
-void gameui_note_state_text(const std::string& compact_state);
+void gameui_note_state_text(const char* mapping_key, const std::string& compact_state);
 std::string gameui_diag_text();
 
 // ---------------------------------------------------------------------------
