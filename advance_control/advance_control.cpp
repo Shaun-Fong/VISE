@@ -223,8 +223,9 @@ void update_vehicle_kind() {
 }
 
 // ---------------------------------------------------------------------------
-// 按键映射：把玩家状态折算成 10 张键位表里的一张。
-// 优先级：手机 > 跳伞 > 游泳 > 自行车 > 载具（空中 / 地面）> 瞄准 > 近战 > 步行。
+// 按键映射：把玩家状态折算成 11 张键位表里的一张。
+// 优先级：手机 > 菜单 > 电台（允许的表里按住 DpadLeft 时，松开退出）>
+//         跳伞 > 游泳 > 自行车 > 载具（空中 / 地面）> 瞄准 > 近战 > 步行。
 // 瞄准 / 近战只在步行时生效：坐在载具里按 LT 仍然是载具那一套。
 // 手机排最前：手机 UI 打开时输入全归手机（在车里、跳伞前掏手机都一样），
 // 手机拿在手上的判断全部由 PlayerState 负责（手机任务 / 手机相机 / 旧原生 / 手机道具）。
@@ -256,6 +257,21 @@ ac_keymap::State keymap_state_for(const vise_ps::PlayerState& st) {
         return ac_keymap::State::Melee;
     }
     return ac_keymap::State::OnFoot;
+}
+
+// 按住 DpadLeft 会打开电台界面的基态。瞄准时 DpadLeft 是换肩、菜单/手机里是导航、
+// 自行车没有电台，这些状态不能触发 [radio]。
+bool radio_base_allowed(ac_keymap::State state) {
+    switch (state) {
+        case ac_keymap::State::OnFoot:
+        case ac_keymap::State::VehicleLand:
+        case ac_keymap::State::VehicleAir:
+        case ac_keymap::State::Swimming:
+        case ac_keymap::State::Parachute:
+            return true;
+        default:
+            return false;
+    }
 }
 
 // 游戏菜单检测（不是 F4 那个 VISE 菜单）：启动器主菜单和游戏内暂停菜单通常会让
@@ -357,7 +373,7 @@ bool detect_menu_open(bool state_ok) {
     return probe_menu(state_ok).open;
 }
 
-void poll_keymap_state() {
+void poll_keymap_state(bool allow_radio_enter) {
     vise_ps::PlayerState st;
     const bool state_ok = g_rt.state_reader.poll(st);
     if (state_ok) {
@@ -382,6 +398,9 @@ void poll_keymap_state() {
     //   所以手机进出改为每个 tick 用 poll_phone 快速探测，不再等 150ms 轮询。
     const bool phone_held = state_ok && st.phone_table_active();
     const bool phone_open = phone_ui_open() || phone_held;
+    const ac_keymap::State current = ac_keymap::state();
+    const ac_keymap::State base =
+        state_ok ? keymap_state_for(st) : ac_keymap::State::OnFoot;
     ac_keymap::State next = ac_keymap::State::OnFoot;
     if (phone_open) {
         g_menu_open.store(false, std::memory_order_relaxed);
@@ -389,7 +408,18 @@ void poll_keymap_state() {
     } else if (menu_open) {
         next = ac_keymap::State::Menu;
     } else if (state_ok) {
-        next = keymap_state_for(st);
+        next = base;
+        const bool dpad_left = ac_keymap::sampled_button_down(ac_keymap::kDpadLeft);
+        if (current == ac_keymap::State::Radio && dpad_left && radio_base_allowed(base)) {
+            // DpadLeft 还按着：电台界面没关，继续用进入时的基态表，不能切回载具表
+            // 把 DpadLeft 换掉。
+            next = ac_keymap::State::Radio;
+        } else if (current != ac_keymap::State::Radio && allow_radio_enter && dpad_left &&
+                   !g_rt.menu_visible.load(std::memory_order_relaxed) &&
+                   radio_base_allowed(base)) {
+            ac_keymap::set_radio_base_state(base);
+            next = ac_keymap::State::Radio;
+        }
     }
     ac_keymap::set_state(next);
     if (state_ok) {
@@ -506,7 +536,7 @@ std::string process_image_name(DWORD pid) {
 
 // 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
 // 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
-constexpr char kDiagHeader[] = "# advance_control 0.17.20";
+constexpr char kDiagHeader[] = "# advance_control 0.17.21";
 
 void write_keymap_diag(const char* reason) {
     if (!g_rt.debug.load(std::memory_order_relaxed)) {
@@ -877,8 +907,9 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         }
     }
 
-    // 每帧采样键盘，手柄 detour 直接读这份结果；除手机外，其它状态表仍 150ms 更新一次。
-    // 手机进出和图标查询在同一帧内赛跑，0.17.20 起改为每个 tick 快速探测。
+    // 每帧采样键盘，手柄 detour 直接读这份结果；除手机/电台切换外，其它状态表仍
+    // 150ms 更新一次。手机进出和图标查询在同一帧内赛跑，0.17.20 起改为每个 tick
+    // 快速探测；电台由 DpadLeft 的按下/松开边缘立即切换，不用等 150ms 轮询。
     ac_keymap::update();
     if (g_rt.clock >= g_rt.next_menu_vis) {
         g_rt.next_menu_vis = g_rt.clock + 0.15;
@@ -888,14 +919,26 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         const bool phone_now = fast_phone_active();
         const ac_keymap::State current = ac_keymap::state();
         if (phone_now != (current == ac_keymap::State::Phone)) {
-            poll_keymap_state();
+            poll_keymap_state(false);
             note_keymap_state_change();
             g_rt.next_keymap_state_poll = g_rt.clock + 0.15;
         }
     }
+    {
+        const bool radio_dpad_now = ac_keymap::sampled_button_down(ac_keymap::kDpadLeft);
+        if (radio_dpad_now != g_rt.radio_dpad_down) {
+            g_rt.radio_dpad_down = radio_dpad_now;
+            // 按下时立即尝试进入电台；松开时只有当前确实在电台才需要重新判定状态。
+            if (radio_dpad_now || ac_keymap::state() == ac_keymap::State::Radio) {
+                poll_keymap_state(radio_dpad_now);
+                note_keymap_state_change();
+                g_rt.next_keymap_state_poll = g_rt.clock + 0.15;
+            }
+        }
+    }
     if (g_rt.clock >= g_rt.next_keymap_state_poll) {
         g_rt.next_keymap_state_poll = g_rt.clock + 0.15;
-        poll_keymap_state();
+        poll_keymap_state(false);
         note_keymap_state_change();
     }
     if (g_rt.clock >= g_rt.next_keymap_reload) {
@@ -1057,7 +1100,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.20", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.21", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

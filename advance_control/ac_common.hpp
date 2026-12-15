@@ -155,6 +155,8 @@ struct Runtime {
 
     // 按键映射：当前生效的状态表、采样节奏、热重载与日志节流。
     ac_keymap::State keymap_state = ac_keymap::State::OnFoot;
+    // 上一 tick 采样到的 DpadLeft，用来在按下/松开边缘立即进出电台状态。
+    bool radio_dpad_down = false;
     double next_keymap_state_poll = 0.0;
     double next_keymap_reload = 0.0;
     double next_keymap_log = 0.0;

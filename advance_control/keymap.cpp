@@ -98,6 +98,7 @@ constexpr int kFallback[kStateCount] = {
     static_cast<int>(State::OnFoot),      // parachute
     static_cast<int>(State::Menu),        // menu（主菜单/暂停菜单，缺省时自己兜底）
     static_cast<int>(State::OnFoot),      // phone（手机 UI：缺省时沿用步行表，写了的逐键覆盖）
+    static_cast<int>(State::OnFoot),      // radio（实际基态由 set_radio_base_state 动态指定）
 };
 
 std::mutex g_mutex;
@@ -107,7 +108,24 @@ std::wstring g_loaded_path;
 FILETIME g_loaded_stamp{};
 
 std::atomic<int> g_state{0};
+// 电台状态进入前所在的表。getDefinition/图标查询会在非 tick 线程读，所以用原子量。
+std::atomic<int> g_radio_base_state{static_cast<int>(State::OnFoot)};
 KeyStateFn g_key_state = nullptr;
+
+// 任一状态的回退目标；电台状态不用静态 kFallback，改用进入时冻结的基态。
+int radio_fallback_index(int state) {
+    if (state == static_cast<int>(State::Radio)) {
+        const int base = g_radio_base_state.load(std::memory_order_relaxed);
+        if (base >= 0 && base < kStateCount && base != static_cast<int>(State::Radio)) {
+            return base;
+        }
+        return static_cast<int>(State::OnFoot);
+    }
+    if (state < 0 || state >= kStateCount) {
+        return 0;
+    }
+    return kFallback[state];
+}
 
 std::atomic<std::uint32_t> g_pad_bits{0};
 std::atomic<std::uint64_t> g_pad_axes{0};
@@ -152,12 +170,13 @@ void set_log(std::string message) {
 }
 
 const char kStateNames[kStateCount][16] = {
-    "步行", "瞄准", "近战", "地面载具", "空中载具", "自行车", "游泳", "降落伞", "菜单", "手机",
+    "步行", "瞄准", "近战", "地面载具", "空中载具", "自行车", "游泳", "降落伞", "菜单", "手机", "电台",
 };
 
 const char kStateKeys[kStateCount][16] = {
     "on_foot", "aiming",   "melee",     "vehicle_land", "vehicle_air",
     "bicycle", "swimming", "parachute", "menu",         "phone",
+    "radio",
 };
 
 std::string trim(const std::string& text) {
@@ -375,6 +394,10 @@ int state_from_name(const std::string& raw) {
     if (name == "PHONE" || name == "MOBILE" || name == "CELL" || name == "CELLPHONE" ||
         name == "HANDSET") {
         return static_cast<int>(State::Phone);
+    }
+    if (name == "RADIO" || name == "RADIOMENU" || name == "RADIOWHEEL" || name == "STATION" ||
+        name == "STATIONS") {
+        return static_cast<int>(State::Radio);
     }
     return -1;
 }
@@ -761,6 +784,18 @@ const char* state_key(State state) {
     return kStateKeys[index];
 }
 
+void set_radio_base_state(State state) {
+    const int next = static_cast<int>(state);
+    if (next < 0 || next >= kStateCount || state == State::Radio) {
+        return;
+    }
+    g_radio_base_state.store(next, std::memory_order_relaxed);
+}
+
+State radio_base_state() {
+    return static_cast<State>(radio_fallback_index(static_cast<int>(State::Radio)));
+}
+
 void feed_wheel(int delta) {
     if (delta != 0) {
         g_wheel_accum.fetch_add(delta, std::memory_order_relaxed);
@@ -873,6 +908,15 @@ ResolvedBinding resolve_binding(int table_index, int button) {
     if (table_index < 0 || table_index >= kStateCount || button < 0 || button >= kButtonCount) {
         return {};
     }
+    if (table_index == static_cast<int>(State::Radio)) {
+        // 电台界面里按着的是 DpadLeft 本身：切换状态时不能把它换掉，始终沿用进入前
+        // 的基态绑定。View/Menu 用来关界面/导航，也没必要参与重映射，直接不给键。
+        if (button == kDpadLeft) {
+            table_index = radio_fallback_index(table_index);
+        } else if (button == kView || button == kMenu) {
+            return {};
+        }
+    }
     int walk = table_index;
     for (int guard = 0; guard < kStateCount; ++guard) {
         const Binding& candidate = g_layout.tables[walk].bindings[button];
@@ -882,7 +926,7 @@ ResolvedBinding resolve_binding(int table_index, int button) {
         if (!candidate.empty()) {
             return {&candidate, walk};
         }
-        const int next = kFallback[walk];
+        const int next = radio_fallback_index(walk);
         if (next == walk) {
             break;
         }
@@ -908,7 +952,7 @@ ResolvedBinding resolve_stick(int table_index, int direction) {
         if (!candidate.empty()) {
             return {&candidate, walk};
         }
-        const int next = kFallback[walk];
+        const int next = radio_fallback_index(walk);
         if (next == walk) {
             break;
         }
@@ -955,11 +999,19 @@ std::string describe() {
     };
 
     int table_index = current;
-    while (!g_layout.present[table_index] && kFallback[table_index] != table_index) {
-        table_index = kFallback[table_index];
+    while (!g_layout.present[table_index]) {
+        const int next = radio_fallback_index(table_index);
+        if (next == table_index) {
+            break;
+        }
+        table_index = next;
     }
     out += " table=";
     out += kStateKeys[table_index];
+    if (current == static_cast<int>(State::Radio)) {
+        out += " radio_base=";
+        out += kStateKeys[radio_fallback_index(current)];
+    }
     out += "\n  cfg: mouse_rs=";
     out += g_layout.mouse.right_stick ? "1" : "0";
     out += " sens=";
@@ -1256,6 +1308,17 @@ void update() {
     g_pad_bits.store(bits, std::memory_order_relaxed);
     g_pad_axes.store(axes, std::memory_order_relaxed);
     g_stick_active.store(frame_data.stick_active, std::memory_order_relaxed);
+}
+
+bool sampled_button_down(int button) {
+    if (button < 0 || button >= kButtonCount) {
+        return false;
+    }
+    const std::uint32_t bit = kButtonBits[button];
+    if (bit == 0) {
+        return false;
+    }
+    return (g_pad_bits.load(std::memory_order_relaxed) & bit) != 0;
 }
 
 PadFrame frame() {

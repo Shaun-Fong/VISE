@@ -1,8 +1,8 @@
 // 按键映射（键盘 → Xbox 手柄）的解析与采样。
 //
 // keymap.ini 把每个 Xbox 按钮/摇杆方向映射到一组键盘按键（逗号分隔，可写多个）。
-// 表格按游戏状态分成 10 张：步行、瞄准、近战、地面载具（含水）、空中载具、自行车、
-// 游泳、降落伞、菜单、手机；同一时刻只有一张生效。输入钩子每帧调用 update() 采样键盘，
+// 表格按游戏状态分成 11 张：步行、瞄准、近战、地面载具（含水）、空中载具、自行车、
+// 游泳、降落伞、菜单、手机、电台；同一时刻只有一张生效。输入钩子每帧调用 update() 采样键盘，
 // 把结果打包成 PadFrame，再把手柄状态叠加进去。
 //
 // 这个模块不依赖 SDK，也不打日志：调用方用 take_log() 取走待输出的提示。
@@ -26,6 +26,7 @@ enum class State : int {
     Parachute,
     Menu,  // 启动器主菜单 / 游戏内暂停菜单（光标可见时）
     Phone, // 角色把手机拿出来时（手机锁定也复用这张表）
+    Radio, // 按住 DpadLeft 打开的电台菜单/电台操作界面
     Count
 };
 
@@ -86,8 +87,17 @@ const std::wstring& path();
 void set_state(State state);
 State state();
 const char* state_name(State state);
-// 状态在 keymap.ini 里的段名（on_foot/menu/phone…），用于状态 toast 前缀；越界返回 "unknown"。
+// 状态在 keymap.ini 里的段名（on_foot/menu/phone/radio…），用于状态 toast 前缀；越界返回 "unknown"。
 const char* state_key(State state);
+
+// 电台状态的基态：进入 [radio] 前所处的那张表。电台里没写的按钮（以及 DpadLeft）
+// 继续沿用基态；View/Menu 在电台状态里始终不映射。不是 Radio 自身时才会被接受。
+void set_radio_base_state(State state);
+State radio_base_state();
+
+// 最近一次 update() 采样出的“按下类”按钮是否按着（扳机不在内；不触发重采样）。
+// 只在 tick 线程调用；用来判断进入/退出电台时 DpadLeft 是否仍被按住。
+bool sampled_button_down(int button);
 
 // 滚轮事件（正=向上），由 raw input 钩子线程调用；update() 每帧取走一次。
 void feed_wheel(int delta);
