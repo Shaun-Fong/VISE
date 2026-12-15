@@ -93,7 +93,10 @@ struct PlayerState {
     int parachute_state = -1;           // GET_PED_PARACHUTE_STATE 原始值
     bool phone_active = false;          // MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE（举起手机的瞬间为 1）
     int phone_state = -1;               // MOBILE::_GET_MOBILE_PHONE_STATE_FOR_PED 原始值（手机界面开着时实测为 9）
-    bool phone_task_running = false;    // PED::IS_PED_RUNNING_MOBILE_PHONE_TASK（手机拿在手里，锁定/未锁定都为 1）
+    bool phone_task_running = false;    // PED::IS_PED_RUNNING_MOBILE_PHONE_TASK（第二参数 FALSE）
+    bool phone_task_loose = false;      // 同一原生第二参数 TRUE，仅作诊断（检查更宽松）
+    bool phone_cam_active = false;      // MOBILE::_IS_CELL_CAM_ACTIVE_FOR_PED（0.17.17：手机相机激活）
+    int phone_mode = -1;                // MOBILE::_GET_PLAYER_MOBILE_PHONE_MODE（0.17.17，仅作诊断）
     VehicleKind vehicle_kind = VehicleKind::None;
     std::uint32_t flags = 0u;           // PFlag 位掩码
     Entity interaction;                 // 当前可交互 / 拾取目标（invalid = 没有）
@@ -109,11 +112,13 @@ struct PlayerState {
     // _GET_MOBILE_PHONE_STATE_FOR_PED 只在手机界面打开时为 9（收起后回 0/-1）；
     // 0.17.16 起主判据是 PED::IS_PED_RUNNING_MOBILE_PHONE_TASK：从拿出手机到收起持续为 1，
     // 取消锁定、关闭手机界面后仍为 1（实机这时 ps 可能只剩 步行 + 搬运）。
+    // 0.17.17 起把 _IS_CELL_CAM_ACTIVE_FOR_PED 也算进来：手机相机 / AI爽窥激活时即使
+    // 手机任务暂时读不到，仍按手机处理；手机模式只用于诊断，暂不参与判定。
     bool phone_in_use() const noexcept {
-        return phone_task_running || phone_active || phone_state > 0;
+        return phone_task_running || phone_cam_active || phone_active || phone_state > 0;
     }
 
-    // 拿出手机并锁定目标（AI爽窥 / 车辆解锁）：手机任务原生暂时读不到时的兜底。
+    // 拿出手机并锁定目标（AI爽窥 / 车辆解锁）：手机任务与 cell cam 都读不到时的兜底。
     // 该场景实机同时出现 步行 + 锁定 + 搬运；用这三个标志识别，键盘/图标复用 [phone] 表。
     bool phone_lock_mode() const noexcept {
         return on_foot() && has(kTargeting) && has(kCarrying);
@@ -204,6 +209,11 @@ inline constexpr std::uint64_t kNGetEntityPedIsInteractingWith = 0x060CE1CFB5EC3
 inline constexpr std::uint64_t kNIsPedMobilePhoneActive = 0x7030AF245D52AA90ull;
 inline constexpr std::uint64_t kNGetMobilePhoneStateForPed = 0xA0567FFC02A30D36ull;
 inline constexpr std::uint64_t kNIsPedRunningMobilePhoneTask = 0x7D0DA88AD501AD08ull;
+// 0.17.17：1.0.2.1 vi-natives 研究确认的签名（Ped -> BOOL / int）。
+// _IS_CELL_CAM_ACTIVE_FOR_PED：手机相机任务激活时为真（手机拿在手里看相机时用）。
+// _GET_PLAYER_MOBILE_PHONE_MODE：手机组件 +0x90 的模式，脚本使用 0..2；只做诊断。
+inline constexpr std::uint64_t kNIsCellCamActiveForPed = 0xE2EB7E2EB1B8BA6Cull;
+inline constexpr std::uint64_t kNGetPlayerMobilePhoneMode = 0xEE08AEB317290C94ull;
 // 1.0.2.1 的模型谓词（u64 模型哈希 -> BOOL）；名称以 profiles/natives.1.0.2.1.json
 // 和 scripts/sync-vi-natives.py 的二进制校验修正为准，不要用旧截图里的错名。
 inline constexpr std::uint64_t kNIsThisModelAPlane = 0x535078529427C5E3ull;
@@ -270,11 +280,18 @@ inline std::string PlayerState::describe() const {
         }
     }
 
-    if (phone_task_running || phone_active || phone_state > 0) {
-        char buf[64]{};
-        std::snprintf(buf, sizeof(buf), " | 手机任务=%d 手机=%d(状态%d)",
-                      phone_task_running ? 1 : 0, phone_active ? 1 : 0, phone_state);
+    if (phone_task_running || phone_task_loose || phone_cam_active || phone_active ||
+        phone_state > 0 || phone_mode > 0) {
+        char buf[160]{};
+        std::snprintf(buf, sizeof(buf),
+                      " | 手机任务=%d 手机相机=%d 手机=%d(状态%d) 手机模式=%d",
+                      phone_task_running ? 1 : 0, phone_cam_active ? 1 : 0,
+                      phone_active ? 1 : 0, phone_state, phone_mode);
         out += buf;
+        if (phone_task_loose != phone_task_running) {
+            std::snprintf(buf, sizeof(buf), " 任务宽松=%d", phone_task_loose ? 1 : 0);
+            out += buf;
+        }
     }
     if (vehicle.valid()) {
         char buf[64]{};
@@ -320,7 +337,7 @@ inline bool Reader::poll(PlayerState& out) noexcept {
         c.push_u64(e.hi);
     };
 
-    // 实体参数固定占两个 qword，追加参数排在后面：1 = BOOL false，2 = i32 0。
+    // 实体参数固定占两个 qword，追加参数排在后面：1 = BOOL false，2 = i32 0，3 = BOOL true。
     auto bool_native = [&api, &push_entity, &out](std::uint64_t hash, int extra) -> int {
         vise::NativeCall c;
         push_entity(c, out.ped);
@@ -328,6 +345,8 @@ inline bool Reader::poll(PlayerState& out) noexcept {
             c.push_bool(false);
         } else if (extra == 2) {
             c.push_i32(0);
+        } else if (extra == 3) {
+            c.push_bool(true);
         }
         if (api.invoke_native(hash, c) != VISE_OK) {
             return -1;
@@ -460,6 +479,19 @@ inline bool Reader::poll(PlayerState& out) noexcept {
     // bool_native 的 extra=1 会在实体后推入 BOOL FALSE，对应 1.0.2.1 的第二参数。
     out.phone_task_running =
         bool_native(detail::kNIsPedRunningMobilePhoneTask, 1) == 1;
+    // 0.17.17：同一原生传 TRUE 的宽松结果只写诊断，先不参与判定（防止误报 phone）。
+    out.phone_task_loose =
+        bool_native(detail::kNIsPedRunningMobilePhoneTask, 3) == 1;
+    // 0.17.17：手机相机 / AI爽窥：相机任务激活时手机还拿在手里，哪怕手机任务暂时读不到。
+    out.phone_cam_active =
+        bool_native(detail::kNIsCellCamActiveForPed, 0) == 1;
+    {
+        vise::NativeCall phone_mode_call;
+        push_entity(phone_mode_call, out.ped);
+        if (api.invoke_native(detail::kNGetPlayerMobilePhoneMode, phone_mode_call) == VISE_OK) {
+            out.phone_mode = phone_mode_call.return_i32(0);
+        }
+    }
 
     // 搬运 / 交互目标。
     if (bool_native(detail::kNGetIsCarryingSomething, 0) == 1) {

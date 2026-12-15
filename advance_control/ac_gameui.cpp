@@ -44,6 +44,8 @@ std::atomic<bool> g_gameui_send_failure_logged{false};
 // 只在 script tick 线程读写（poll_keymap_state -> gameui_note_state_text）。
 std::string g_last_state_text;
 bool g_state_text_seen = false;
+// 上一条状态 toast 的 message id：发送新状态前取消它，避免快速切换时旧状态还挂在屏幕上。
+std::uint32_t g_last_toast_id = 0;
 
 bool parse_core_image(CoreImage& out) {
     HMODULE module = GetModuleHandleW(L"vise_core.dll");
@@ -235,6 +237,13 @@ bool send_toast(const std::string& raw_text) {
         api->ctx, VISE_GAMEUI_NOTICE_TOAST, text.c_str(), "", 0, 0.0f, nullptr, 0,
         &message_id);
     if (status == VISE_OK) {
+        // 先显示新 toast，再取消上一条状态 toast：映射状态快速切换时屏幕上只保留
+        // 当前状态，不会出现“界面还显示 [phone]、实际按键已是 on_foot”的旧提示。
+        const std::uint32_t previous = g_last_toast_id;
+        g_last_toast_id = message_id;
+        if (previous != 0u && previous != message_id && api->notice_cancel != nullptr) {
+            api->notice_cancel(api->ctx, previous);
+        }
         g_gameui_toasts.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
@@ -269,6 +278,7 @@ void uninstall_gameui_bridge() {
     g_gameui_api.store(nullptr, std::memory_order_release);
     g_last_state_text.clear();
     g_state_text_seen = false;
+    g_last_toast_id = 0;
 }
 
 void gameui_note_state_text(const char* mapping_key, const std::string& compact_state) {
