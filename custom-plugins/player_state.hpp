@@ -148,6 +148,11 @@ public:
     // 读一次状态。成功返回 true；没读到玩家 / 原生不可用返回 false。
     bool poll(PlayerState& out) noexcept;
 
+    // 只读手机相关字段，供每个脚本 tick 快速判断要不要切换 [phone] 表。
+    // 不读取载具、瞄准/搬运等其它状态；不写诊断字段（手机模式、宽松任务）。
+    // 原生必须在脚本 tick 线程调用，不能在 getDefinition / 渲染回调里调。
+    bool poll_phone(PlayerState& out) noexcept;
+
     // 最近一次失败原因（中文），没有失败时返回空串。
     const char* last_error() const noexcept { return error_; }
 
@@ -245,6 +250,88 @@ inline constexpr int kVehicleClassPlane = 16;
 inline bool phone_model_matches(std::uint64_t entity_model,
                                 std::uint64_t phone_model) noexcept {
     return entity_model != 0u && phone_model != 0u && entity_model == phone_model;
+}
+
+// 手机相关的 BOOL 原生：实体后按 extra 追加参数（0=无，1=BOOL false，3=BOOL true）。
+inline int phone_bool_native(const vise::Host& api, const Entity& ped, std::uint64_t hash,
+                             int extra) noexcept {
+    vise::NativeCall call;
+    call.push_u64(ped.lo);
+    call.push_u64(ped.hi);
+    if (extra == 1) {
+        call.push_bool(false);
+    } else if (extra == 3) {
+        call.push_bool(true);
+    }
+    if (api.invoke_native(hash, call) != VISE_OK) {
+        return -1;
+    }
+    return call.return_bool(0) ? 1 : 0;
+}
+
+// 读取手机判定所需字段。diagnostics=true 时同时读“手机模式”和宽松手机任务，
+// 这两个字段只用于诊断，不参与 phone_in_use()。
+inline void read_phone_fields(const vise::Host& api, const Entity& ped, PlayerState& out,
+                              bool diagnostics) noexcept {
+    out.phone_active = phone_bool_native(api, ped, kNIsPedMobilePhoneActive, 0) == 1;
+
+    {
+        vise::NativeCall call;
+        call.push_u64(ped.lo);
+        call.push_u64(ped.hi);
+        if (api.invoke_native(kNGetMobilePhoneStateForPed, call) == VISE_OK) {
+            out.phone_state = call.return_i32(0);
+        }
+    }
+
+    out.phone_task_running = phone_bool_native(api, ped, kNIsPedRunningMobilePhoneTask, 1) == 1;
+    out.phone_cam_active = phone_bool_native(api, ped, kNIsCellCamActiveForPed, 0) == 1;
+
+    if (diagnostics) {
+        out.phone_task_loose =
+            phone_bool_native(api, ped, kNIsPedRunningMobilePhoneTask, 3) == 1;
+        vise::NativeCall mode_call;
+        mode_call.push_u64(ped.lo);
+        mode_call.push_u64(ped.hi);
+        if (api.invoke_native(kNGetPlayerMobilePhoneMode, mode_call) == VISE_OK) {
+            out.phone_mode = mode_call.return_i32(0);
+        }
+    }
+
+    // 只有当前手持/搬运的实体模型确实是手机模型，才把“拿着手机”当成独立信号。
+    {
+        vise::NativeCall model_call;
+        model_call.push_u64(ped.lo);
+        model_call.push_u64(ped.hi);
+        if (api.invoke_native(kNGetMobilePhoneModelForPed, model_call) == VISE_OK) {
+            out.phone_model = model_call.return_u64(0);
+        }
+    }
+    auto entity_model = [&api, &ped](std::uint64_t entity_native) -> std::uint64_t {
+        vise::NativeCall entity_call;
+        entity_call.push_u64(ped.lo);
+        entity_call.push_u64(ped.hi);
+        if (api.invoke_native(entity_native, entity_call) != VISE_OK) {
+            return 0u;
+        }
+        Entity item;
+        item.lo = entity_call.return_u64(0);
+        item.hi = entity_call.return_u64(1);
+        if (!item.valid()) {
+            return 0u;
+        }
+        vise::NativeCall model_call;
+        model_call.push_u64(item.lo);
+        model_call.push_u64(item.hi);
+        if (api.invoke_native(kNGetEntityModel, model_call) != VISE_OK) {
+            return 0u;
+        }
+        return model_call.return_u64(0);
+    };
+    out.held_model = entity_model(kNGetCurrentlyHeldEntity);
+    out.carried_model = entity_model(kNGetFirstEntityPedIsCarrying);
+    out.phone_prop_held = phone_model_matches(out.held_model, out.phone_model) ||
+                          phone_model_matches(out.carried_model, out.phone_model);
 }
 
 inline VehicleKind classify_vehicle_kind(int vehicle_class, bool model_is_plane,
@@ -491,65 +578,8 @@ inline bool Reader::poll(PlayerState& out) noexcept {
     }
 
     // 手机：角色把手机拿出来时 UI 打开，键位要换成 [phone]。
-    out.phone_active = bool_native(detail::kNIsPedMobilePhoneActive, 0) == 1;
-    {
-        vise::NativeCall phone_call;
-        push_entity(phone_call, out.ped);
-        if (api.invoke_native(detail::kNGetMobilePhoneStateForPed, phone_call) == VISE_OK) {
-            out.phone_state = phone_call.return_i32(0);
-        }
-    }
-    // 0.17.16：手机拿在手里的可靠信号（取消锁定 / 手机界面关闭后仍为 1）。
-    // bool_native 的 extra=1 会在实体后推入 BOOL FALSE，对应 1.0.2.1 的第二参数。
-    out.phone_task_running =
-        bool_native(detail::kNIsPedRunningMobilePhoneTask, 1) == 1;
-    // 0.17.17：同一原生传 TRUE 的宽松结果只写诊断，先不参与判定（防止误报 phone）。
-    out.phone_task_loose =
-        bool_native(detail::kNIsPedRunningMobilePhoneTask, 3) == 1;
-    // 0.17.17：手机相机 / AI爽窥：相机任务激活时手机还拿在手里，哪怕手机任务暂时读不到。
-    out.phone_cam_active =
-        bool_native(detail::kNIsCellCamActiveForPed, 0) == 1;
-    {
-        vise::NativeCall phone_mode_call;
-        push_entity(phone_mode_call, out.ped);
-        if (api.invoke_native(detail::kNGetPlayerMobilePhoneMode, phone_mode_call) == VISE_OK) {
-            out.phone_mode = phone_mode_call.return_i32(0);
-        }
-    }
-    // 0.17.18：只有当前手持/搬运的实体模型确实是手机模型，才把“拿着手机”当成独立信号。
-    // 这样普通物品 + 瞄准锁定不会再被当成 AI爽窥/车辆解锁。
-    {
-        vise::NativeCall phone_model_call;
-        push_entity(phone_model_call, out.ped);
-        if (api.invoke_native(detail::kNGetMobilePhoneModelForPed, phone_model_call) == VISE_OK) {
-            out.phone_model = phone_model_call.return_u64(0);
-        }
-    }
-    auto entity_model_of_ped_item = [&api, &push_entity, &out](std::uint64_t entity_native)
-        -> std::uint64_t {
-        vise::NativeCall entity_call;
-        push_entity(entity_call, out.ped);
-        if (api.invoke_native(entity_native, entity_call) != VISE_OK) {
-            return 0u;
-        }
-        Entity item;
-        item.lo = entity_call.return_u64(0);
-        item.hi = entity_call.return_u64(1);
-        if (!item.valid()) {
-            return 0u;
-        }
-        vise::NativeCall model_call;
-        push_entity(model_call, item);
-        if (api.invoke_native(detail::kNGetEntityModel, model_call) != VISE_OK) {
-            return 0u;
-        }
-        return model_call.return_u64(0);
-    };
-    out.held_model = entity_model_of_ped_item(detail::kNGetCurrentlyHeldEntity);
-    out.carried_model = entity_model_of_ped_item(detail::kNGetFirstEntityPedIsCarrying);
-    out.phone_prop_held =
-        detail::phone_model_matches(out.held_model, out.phone_model) ||
-        detail::phone_model_matches(out.carried_model, out.phone_model);
+    // 0.17.20 起完整轮询和每帧快速轮询共用同一份手机字段读取逻辑。
+    detail::read_phone_fields(api, out.ped, out, true);
 
     // 搬运 / 交互目标。
     if (bool_native(detail::kNGetIsCarryingSomething, 0) == 1) {
@@ -563,6 +593,32 @@ inline bool Reader::poll(PlayerState& out) noexcept {
             out.interaction.hi = c.return_u64(1);
         }
     }
+    return true;
+}
+
+inline bool Reader::poll_phone(PlayerState& out) noexcept {
+    out = PlayerState{};
+    if (host_ == nullptr) {
+        return fail("player_state: host 为空");
+    }
+    vise::Host api(host_);
+    if (!api.has_natives()) {
+        return fail("player_state: 原生不可用（不在游戏线程 / 核心未加载）");
+    }
+
+    vise::NativeCall call;
+    if (api.invoke_native(detail::kNPlayerPedId, call) != VISE_OK) {
+        return fail("player_state: PLAYER_PED_ID 调用失败");
+    }
+    out.ped.lo = call.return_u64(0);
+    out.ped.hi = call.return_u64(1);
+    if (!out.ped.valid()) {
+        return fail("player_state: 玩家还没生成");
+    }
+
+    out.valid = true;
+    error_ = "";
+    detail::read_phone_fields(api, out.ped, out, false);
     return true;
 }
 

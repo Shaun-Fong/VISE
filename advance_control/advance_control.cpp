@@ -378,6 +378,8 @@ void poll_keymap_state() {
     // - 0.17.18：实机旧兜底把“搬运 + 锁定”误当成手机，而且切到 [phone] 后 Mouse2(LT)
     //   不再映射到瞄准，锁定标志消失又切回 on_foot，形成 150ms 级震荡。移除该兜底，
     //   改用“当前手持/搬运实体的模型 == 手机模型”的持久手机道具信号。
+    // - 0.17.20：手机图标在 0.17.19 日志里仍会在状态轮询前 14-45ms 被查询，
+    //   所以手机进出改为每个 tick 用 poll_phone 快速探测，不再等 150ms 轮询。
     const bool phone_held = state_ok && st.phone_table_active();
     const bool phone_open = phone_ui_open() || phone_held;
     ac_keymap::State next = ac_keymap::State::OnFoot;
@@ -395,6 +397,38 @@ void poll_keymap_state() {
         // 开头附映射状态在 keymap.ini 里的段名（如 [on_foot] / [menu] / [phone]）。
         gameui_note_state_text(ac_keymap::state_key(next), compact_player_state(st));
     }
+}
+
+// 把状态切换写进日志和诊断文件。快速手机探测绕过了 150ms 轮询，也必须走这里，
+// 否则新日志里会看不到手机切换发生在图标查询之前还是之后。
+void note_keymap_state_change() {
+    const ac_keymap::State current = ac_keymap::state();
+    if (current == g_rt.keymap_state) {
+        return;
+    }
+    g_rt.keymap_state = current;
+    if (g_rt.clock >= g_rt.next_keymap_log) {
+        g_rt.next_keymap_log = g_rt.clock + 2.0;
+        log("按键映射: 状态表 → %s", ac_keymap::state_name(current));
+    }
+    // 每次切换都写完整诊断。原来 write_keymap_diag("state") 也在上面的 2 秒
+    // 日志节流里，0.15s 一次的 phone/on_foot 来回切换会被吞掉，事后看文件会
+    // 误以为状态一直没变（0.17.16 实机日志里手机状态只零星出现，就是这个原因）。
+    write_keymap_diag("state");
+}
+
+// 每个 tick 都探测手机：AI爽窥打开时手机任务/手机道具会先于图标查询出现，
+// 150ms 轮询会让同一批图标有的按步行解析、有的按手机解析（0.17.19 实机日志）。
+// 只读手机字段，且只在脚本 tick 线程调用；getDefinition 钩子里绝对不能调原生。
+bool fast_phone_active() {
+    if (phone_ui_open()) {
+        return true;
+    }
+    vise_ps::PlayerState st;
+    if (!g_rt.state_reader.poll_phone(st)) {
+        return false;
+    }
+    return st.phone_table_active();
 }
 
 // 按键映射诊断：把“当前状态表 / 合成出来的手柄状态 / 每条绑定按键的按下情况”
@@ -472,7 +506,7 @@ std::string process_image_name(DWORD pid) {
 
 // 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
 // 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
-constexpr char kDiagHeader[] = "# advance_control 0.17.19";
+constexpr char kDiagHeader[] = "# advance_control 0.17.20";
 
 void write_keymap_diag(const char* reason) {
     if (!g_rt.debug.load(std::memory_order_relaxed)) {
@@ -843,27 +877,26 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         }
     }
 
-    // 每帧采样键盘，手柄 detour 直接读这份结果；状态表 150ms 更新一次。
+    // 每帧采样键盘，手柄 detour 直接读这份结果；除手机外，其它状态表仍 150ms 更新一次。
+    // 手机进出和图标查询在同一帧内赛跑，0.17.20 起改为每个 tick 快速探测。
     ac_keymap::update();
     if (g_rt.clock >= g_rt.next_menu_vis) {
         g_rt.next_menu_vis = g_rt.clock + 0.15;
         refresh_menu_visibility();
     }
+    {
+        const bool phone_now = fast_phone_active();
+        const ac_keymap::State current = ac_keymap::state();
+        if (phone_now != (current == ac_keymap::State::Phone)) {
+            poll_keymap_state();
+            note_keymap_state_change();
+            g_rt.next_keymap_state_poll = g_rt.clock + 0.15;
+        }
+    }
     if (g_rt.clock >= g_rt.next_keymap_state_poll) {
         g_rt.next_keymap_state_poll = g_rt.clock + 0.15;
         poll_keymap_state();
-        const ac_keymap::State current = ac_keymap::state();
-        if (current != g_rt.keymap_state) {
-            g_rt.keymap_state = current;
-            if (g_rt.clock >= g_rt.next_keymap_log) {
-                g_rt.next_keymap_log = g_rt.clock + 2.0;
-                log("按键映射: 状态表 → %s", ac_keymap::state_name(current));
-            }
-            // 每次切换都写完整诊断。原来 write_keymap_diag("state") 也在上面的 2 秒
-            // 日志节流里，0.15s 一次的 phone/on_foot 来回切换会被吞掉，事后看文件会
-            // 误以为状态一直没变（0.17.16 实机日志里手机状态只零星出现，就是这个原因）。
-            write_keymap_diag("state");
-        }
+        note_keymap_state_change();
     }
     if (g_rt.clock >= g_rt.next_keymap_reload) {
         g_rt.next_keymap_reload = g_rt.clock + 1.0;
@@ -1024,7 +1057,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.19", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.20", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
