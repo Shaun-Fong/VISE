@@ -459,6 +459,18 @@ void reset_trace_file();
 void flush_movie_names();
 
 // ---------------------------------------------------------------------------
+// 游戏内菜单探测（ac_game_menu.cpp）
+// ---------------------------------------------------------------------------
+
+// game_menu_screen_mask() 的返回值位：游戏 HUD Screen Table 中对应屏幕当前可见。
+constexpr unsigned kGameMenuScreenShop = 1u << 0;
+constexpr unsigned kGameMenuScreenPause = 1u << 1;
+
+// 读 HUD Screen Table，返回当前可见的游戏内菜单屏幕掩码；读不到或未显示返回 0。
+// 仅作游戏菜单判定的显式证据，不改动现有光标/相机/ECS 判据。
+unsigned game_menu_screen_mask();
+
+// ---------------------------------------------------------------------------
 // 菜单（ac_menu.cpp）
 // ---------------------------------------------------------------------------
 

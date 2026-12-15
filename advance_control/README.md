@@ -11,6 +11,7 @@
 | `ac_icon.cpp` | 图标影片接管、按 `icon\<键名>` 替换图标、原片缓存 |
 | `ac_phone.cpp` | 手机 UI 状态追踪（phone home 注册/注销钩子） |
 | `ac_gameui.cpp` | VISE GameUI 桥定位、玩家状态变化 toast |
+| `ac_game_menu.cpp` | 读取 HUD Screen Table，判定 ShopMenu/PauseMenu 可见性（0.17.11 游戏菜单显式信号） |
 | `ac_gfx.cpp` | GFX 字节层：tag 解析、克隆原版字符、TEST/色块拼图、PNG 解码 |
 | `ac_camera.cpp` | 相机自动回正、原生 1:1 鼠标瞄准（`look_pull`） |
 | `ac_state.cpp` | 玩家/载具 ECS 状态 |
@@ -127,8 +128,8 @@
 - **可以不重启就开关**（0.12.5 起默认 `virtual_pad=1`）：映射表加载后，0 号槽从游戏启动第一帧起就报“已连接的标准手柄”，所以游戏初始化输入时一定绑得上；之后菜单里开关高级控制立刻生效（开会喂映射表、关会喂中立）。把 ini 里 `virtual_pad=0` 可退回旧行为：只有高级控制打开时才伪造已连接，此时**必须启动前就打开高级控制**，否则游戏不会重新识别手柄。
 - 每帧在 tick 线程跑 `ac_keymap::update()`：按当前状态表把按键状态打包成按钮位 / 扳机 / 摇杆（`std::atomic`），XInput detour 直接用这一帧**替换**返回给游戏的手柄状态；屏蔽打开时 0 号槽报“已连接的标准手柄”（`XInputGetCapabilities` 也一起伪造），其它槽报未连接，真实手柄读不到。白名单调用方（菜单 / 启动器 / 本插件）始终读真实状态。
 - 摇杆 Y 方向以**本作实测**为准：**正值 = 上（前进 / 抬头）**、负值 = 下（后退 / 低头）。0.12.2 曾按部分 XInput 文档改成“负=上”，结果 W 变成往回走；0.12.4 改回正值向上。左右方向不变（X 正 = 右）。
-- 状态每 0.15 秒从 `player_state.hpp` 采一次：`phone（手机 UI 打开，0.17.7 起最高） > menu（光标可见） > parachute(伞 1..2) > swimming > bicycle > vehicle_air > vehicle_land > aiming > melee > on_foot`；坐载具时瞄准 / 近战不单独算状态。
-- **菜单状态**（0.14.0）：主菜单 / 暂停菜单和游戏内是两张不同的表。检测判据是“系统光标可见 + 前台窗口属于本进程 + 光标落在该窗口矩形内”（`CURSORINFO` + `GetForegroundWindow` + `GetWindowRect`/`PtInRect`），命中就切到 `[menu]`（0.17.7 起 `[phone]` 优先于它）。这样启动器把鼠标左键当成手柄 A 的行为在【高级控制】打开时被挡掉，用户可以在 `[menu]` 里把 A 绑到回车（`A = Enter`）用键盘确认菜单。`[menu]` 没有状态回退：不写这一段，菜单里的按钮都不映射；摇杆方向留空仍用全局 `[sticks]` 兜底，写 `none` 关闭。0.14.4 起只认游戏自己的菜单（主菜单 / 暂停菜单），F4 的 VISE 菜单不算——诊断 `gmenu:` 行给出 `open/show/inside/fg_ours/state_ok` 与 `cam_stall/cam_idle`。
+- 状态每 0.15 秒从 `player_state.hpp` 采一次：`phone（手机 UI 打开，0.17.7 起最高） > menu（游戏菜单，0.17.11 起读 HUD 屏幕表） > parachute(伞 1..2) > swimming > bicycle > vehicle_air > vehicle_land > aiming > melee > on_foot`；坐载具时瞄准 / 近战不单独算状态。
+- **菜单状态**（0.14.0，0.17.11 增强）：主菜单 / 暂停菜单和游戏内是两张不同的表。0.17.11 起另直接读取游戏自己的 HUD Screen Table，判断 `ShopMenu`（`0x4CE02008`） / `PauseMenu`（`0x01C46AD2`）是否可见（`1.0.2.1`：manager 指针 `base+0x0999ABD8`，manager `+0x20` 是 16 字节 entry 数组、`+0x28` 是 u16 数量，entry 的 hash / component 指针在 `+0x0` / `+0x8`；component 需满足 `vtable+0x28 == base+0x04DF8430`、`+0x3A == 2`、`+0x38 == 0`、`(vis&2) || !(vis&1)`）；全部用 `read_guarded` 只读、不调用游戏函数，任一屏幕可见就作为 `[menu]` 的显式信号，`[phone]` 仍优先。旧的光标可见（`CURSORINFO` + `GetForegroundWindow` + `GetWindowRect`/`PtInRect`）、相机更新停滞 >700ms、ECS 读不到玩家仍保留作后备。启动器把鼠标左键当成手柄 A 的行为在【高级控制】打开时被挡掉，用户可以在 `[menu]` 里把 A 绑到回车（`A = Enter`）用键盘确认。`[menu]` 没有状态回退：不写这一段，菜单里的按钮都不映射；摇杆方向留空仍用全局 `[sticks]` 兜底，写 `none` 关闭。F4 的 VISE 菜单不算游戏菜单。诊断 `gmenu:` 行给出 `open/show/inside/fg_ours/state_ok/cam_stall/cam_idle/cursor_menu/hud_shop/hud_pause`。
 - **手机状态**（0.16.0 新增，0.17.7 重做）：手机 UI 打开时切到 `[phone]`，且优先级高于菜单检测和 `!state_ok` 回退。0.17.7 起改用可靠的 UI 信号：直接监听游戏把 phone home 对象注册/注销的 `_REGISTER_OBJECT`（RVA `0x044CCEE0`）/`_DATABINDING_UNREGISTER_OBJECT`（RVA `0x044CE460`），name `0x5AF9E133` 且 class type `0x910D6A0F` 时置“手机打开”，注销同一对象时清掉；插件用 MinHook 套在 core 已有的 E9 钩子外面，两边自然串联，卸载不会破坏 core 的 GameUI 功能。钩子装不上时才退回 `phone_active || phone_state > 0` 原生判断（0.16.1 的旧逻辑，会随手机任务相位时好时坏）。诊断 `phone:` 行给出 `hooks/mh/ui/home/calls`；`ps:` 行的 `手机=1(状态N)` 仍保留原生原始值。手机界面的“返回 / 收起手机”是手柄 B，模板里默认 `B = Backspace`；`[phone]` 里没写的键沿用 `[on_foot]`，写了的逐键覆盖，要禁用就写 `none`。
 - 文件名：优先 `advance_control\keymap.ini`（0.17.0 起的统一数据目录），其次 `.asi` 同目录的 `keymap.ini` / `advance_control-keymap.ini`。启动时一个都没找到的话，tick 每秒重试一次（不会刷日志），后放进去的文件不用重启游戏就能生效。
 - 格式是 `[sticks]` + 十个状态段 + `按钮 = 键1, 键2`（状态段里还能写 `LSUp` / `LSDown` / `LSLeft` / `LSRight` / `RSUp` / `RSDown` / `RSLeft` / `RSRight`）；解析器容忍 BOM、注释（`;` / `#` / `//`）、大小写、段名下划线；未知按钮 / 键名会让整份文件**加载失败并保留上一份**（避免手滑清空绑定），未知段只告警。
@@ -306,3 +307,4 @@ build-zhc\tmp\keymap_test.exe
 | 0.17.8 | 摇杆支持按状态覆盖：十个状态段都能写 `LSUp/LSDown/LSLeft/LSRight/RSUp/RSDown/RSLeft/RSRight`，留空沿状态回退链继承，链走完用全局 `[sticks]` 兜底，`= none` 可关闭全局兜底；解决全局 WASD 左摇杆与载具 W/S 油门/倒车冲突。模板每个状态段都列出 8 个摇杆方向；诊断 `sticks:` 按当前状态解析并标注继承/全局来源 |
 | 0.17.9 | 所有日志输出统一由 `advance_control.ini` 的 `debug` 控制：默认 0（没写也是 0），只有明确写 `debug=1` 才向宿主输出日志，并生成诊断文件、trace 和输入影片 dump；`debug=0` 时这些文件不再写入（旧文件不删）。配置加载提前到插件入口最前面，`advance_control-original-icons.gfx` 作为功能缓存始终保留 |
 | 0.17.10 | 移除菜单里的只读玩家状态行（`状态：…`），改为玩家状态文字变化时通过 VISE GameUI 发 toast（`vise_gameui_api_v1.notice_show`，kind = TOAST）：插件在当前 `vise_core.dll` 的可读数据节里定位并校验已初始化的 GameUI 表，不依赖 Luau、不修改 core；首次采样只作基线，找不到桥时仅在 `debug=1` 下记一条日志；新增 `gameui:` 诊断行，移除 `state_debug` 配置 |
+| 0.17.11 | 修改装车等游戏内界面 `[menu]` 状态时有时无：在原有光标/相机/ECS 判据之外，直接读取 GTA VI 1.0.2.1 HUD Screen Table 的 ShopMenu/PauseMenu 可见性，复刻游戏自己的 vtable/状态/可见位判断并作为显式菜单条件；全部 `read_guarded` 只读、不调用游戏函数，读失败静默回退。诊断 `gmenu:` 加 `hud_shop/hud_pause` |

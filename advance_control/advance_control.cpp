@@ -255,9 +255,10 @@ ac_keymap::State keymap_state_for(const vise_ps::PlayerState& st) {
     return ac_keymap::State::OnFoot;
 }
 
-// 游戏菜单检测（不是 F4 那个 VISE 菜单）：启动器主菜单和游戏内暂停菜单都会把系统
-// 光标显示出来并放开裁剪区；正常游玩时游戏把光标藏起来并锁在窗口里。
-// 判据 = 光标可见 + 落在一个属于本进程的可见窗口里；VISE 菜单开着时不算游戏菜单。
+// 游戏菜单检测（不是 F4 那个 VISE 菜单）：启动器主菜单和游戏内暂停菜单通常会让
+// 系统光标显示出来，但改装车等游戏内自绘界面不一定；相机是否停滞、ECS 是否读到
+// 玩家也只是启发式。0.17.11 起再直接读 HUD Screen Table 的 ShopMenu / PauseMenu
+// 可见性，作为 [menu] 的显式证据；原有光标 / 相机 / ECS 判据保留，VISE 菜单开着时不算。
 // 每个条件都记进诊断文件，哪条不满足能直接看出来。
 std::atomic<bool> g_menu_open{false};
 std::atomic<unsigned> g_gmenu_bits{0};
@@ -328,9 +329,12 @@ MenuProbe probe_menu(bool state_ok) {
     const bool world_ready = state_ok;
     const bool camera_stalled = g_cam_hooked && (last_cam == 0 || cam_idle > 700ull);
     const bool cursor_menu = probe.shown && probe.inside && probe.win_visible;
+    // 游戏自己的暂停/商店菜单屏幕：直接读 HUD Screen Table，不依赖系统光标和相机。
+    const unsigned screen_mask = game_menu_screen_mask();
+    const bool screen_menu = (screen_mask & (kGameMenuScreenShop | kGameMenuScreenPause)) != 0;
     // F4 菜单开着时不切到游戏菜单状态：两个菜单归两套逻辑。
     probe.open = !g_rt.menu_visible.load(std::memory_order_relaxed) &&
-                 (!world_ready || camera_stalled || cursor_menu);
+                 (!world_ready || camera_stalled || cursor_menu || screen_menu);
     unsigned bits = 0;
     bits |= probe.shown ? 1u : 0u;
     bits |= probe.inside ? 2u : 0u;
@@ -339,6 +343,8 @@ MenuProbe probe_menu(bool state_ok) {
     bits |= state_ok ? 16u : 0u;
     bits |= camera_stalled ? 32u : 0u;
     bits |= cursor_menu ? 64u : 0u;
+    bits |= (screen_mask & kGameMenuScreenShop) != 0 ? 128u : 0u;
+    bits |= (screen_mask & kGameMenuScreenPause) != 0 ? 256u : 0u;
     g_gmenu_bits.store(bits, std::memory_order_relaxed);
     g_gmenu_cam_idle.store(cam_idle, std::memory_order_relaxed);
     return probe;
@@ -456,7 +462,7 @@ std::string process_image_name(DWORD pid) {
 
 // 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
 // 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
-constexpr char kDiagHeader[] = "# advance_control 0.17.10";
+constexpr char kDiagHeader[] = "# advance_control 0.17.11";
 
 void write_keymap_diag(const char* reason) {
     if (!g_rt.debug.load(std::memory_order_relaxed)) {
@@ -568,6 +574,7 @@ void write_keymap_diag(const char* reason) {
                    "#        fg_ours=前台窗口属于本进程 state_ok=ECS 玩家状态读到了\n"
                    "#        cam_stall=相机更新停了（暂停/菜单）cam_idle=距上次相机更新的毫秒数\n"
                    "#        cursor_menu=光标可见+在窗口内；F4 的 VISE 菜单不算\n"
+                   "#        hud_shop/hud_pause=HUD Screen Table 中 ShopMenu/PauseMenu 可见（0.17.11 起任一为真）\n"
                    "# hooks: ok=输入钩子装上 failed=装失败 msgs=窗口消息过滤器装上 menu_mod=认出菜单模块\n"
                    "#        menu_vis=菜单自己说它开着（开着时所有输入都放行，HUD 与菜单都能正常操作）\n"
                    "# input: kb=键盘 API 调用总次数 kb_block=其中被挡掉的次数（都 0 = 游戏根本没读键盘）\n"
@@ -718,16 +725,18 @@ void write_keymap_diag(const char* reason) {
     std::fprintf(file, "  mods: %s\n", input_module_list().c_str());
     // 游戏菜单检测的每个条件分开写：open=1 才会切到 [menu] 表。show 是系统光标是否
     // 显示，inside 是光标是否在游戏窗口里，fg_ours 是前台窗口是否属于本进程，
-    // state_ok 是 ECS 玩家状态是否读到了。F4 的 VISE 菜单不算游戏菜单。
+    // state_ok 是 ECS 玩家状态是否读到了。HUD 屏幕表的 ShopMenu/PauseMenu 任一可见也会
+    // 判成菜单（0.17.11）；F4 的 VISE 菜单不算游戏菜单。
     const unsigned gmenu = g_gmenu_bits.load(std::memory_order_relaxed);
     std::fprintf(file,
                  "  gmenu: open=%d show=%d inside=%d fg_ours=%d state_ok=%d cam_stall=%d "
-                 "cam_idle=%llums cursor_menu=%d\n",
+                 "cam_idle=%llums cursor_menu=%d hud_shop=%d hud_pause=%d\n",
                  (gmenu & 8u) != 0 ? 1 : 0, (gmenu & 1u) != 0 ? 1 : 0,
                  (gmenu & 2u) != 0 ? 1 : 0, (gmenu & 4u) != 0 ? 1 : 0,
                  (gmenu & 16u) != 0 ? 1 : 0, (gmenu & 32u) != 0 ? 1 : 0,
                  g_gmenu_cam_idle.load(std::memory_order_relaxed),
-                 (gmenu & 64u) != 0 ? 1 : 0);
+                 (gmenu & 64u) != 0 ? 1 : 0, (gmenu & 128u) != 0 ? 1 : 0,
+                 (gmenu & 256u) != 0 ? 1 : 0);
     // menu_mod=1 表示认出了菜单模块（菜单自己的 GetAsyncKeyState 才不会被挡）；
     // 另外 F4 / Insert 属于菜单热键，任何情况下都放行。
     std::fprintf(file, "  hooks: ok=%d failed=%d msgs=%d menu_mod=%d menu_vis=%d world=%d\n",
@@ -987,7 +996,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.10", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.11", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
