@@ -1,9 +1,13 @@
-// HUD Screen Table（GTA VI 1.0.2.1）里的游戏内菜单可见性。
+// HUD Screen Table（GTA VI 1.0.2.1）与 Out-of-Play 标志里的游戏内菜单可见性。
 //
 // 原来的 [menu] 判定只看系统光标是否可见、ECS 是否读到玩家、相机是否停止更新。
 // 改装车等游戏内自绘界面可能把系统光标藏起来，同时相机仍在更新，于是同一场景会
 // 时而判成菜单、时而判成普通状态。这里直接读取游戏自己判断暂停/商店菜单用的 HUD
 // Screen Table，复刻它的可见性条件，作为 [menu] 的显式条件。
+//
+// 0.17.25 起还会读取游戏 Out-of-Play 暂停/前端标志（地址来自
+// docs/architecture/gta6-scarlett-ecs-reference.md）：打开地图/暂停等界面时这些标志
+// 会立即非零，不必等 HUD PauseMenu 可见或相机停滞 >700ms；全部 read_guarded 只读。
 //
 // 反汇编（base 0x140000000，GTA VI 1.0.2.1）：
 //   0x144EC8B50        return [0x14999ABD8];           // manager，全局指针
@@ -39,6 +43,15 @@ constexpr std::uintptr_t kScreenBitsOff = 0x34ull;    // 子对象 +0x1C
 constexpr std::uint32_t kHashPauseMenu = 0x01C46AD2u;
 constexpr std::uint32_t kHashShopMenu = 0x4CE02008u;
 constexpr std::uint32_t kMaxScreens = 4096u;
+
+// Out-of-Play 暂停/前端标志（docs/architecture/gta6-scarlett-ecs-reference.md 的地址，均相对游戏基址）。
+constexpr std::uintptr_t kOopFrontEndRva = 0x09848C01ull;
+constexpr std::uintptr_t kOopUserPauseRva = 0x0ABBE2E0ull;
+constexpr std::uintptr_t kOopMenuPauseRva = 0x0ABBE2E1ull;
+constexpr std::uintptr_t kOopSystemPauseRva = 0x07446278ull;
+constexpr std::uintptr_t kOopExtraPauseRva = 0x07453ED0ull;
+constexpr std::uintptr_t kOopModalPtrRva = 0x09E24DF8ull;
+constexpr std::uintptr_t kOopModalStateOff = 0x14ull;
 
 std::atomic<std::uintptr_t> g_screen_base{0};
 std::atomic<unsigned long long> g_base_retry_ms{0};
@@ -146,6 +159,36 @@ unsigned read_visible_screens(std::uintptr_t image_base) {
     return visible;
 }
 
+unsigned read_out_of_play_flags(std::uintptr_t image_base) {
+    unsigned mask = 0;
+    std::uint8_t byte = 0;
+    if (read_value(image_base + kOopFrontEndRva, byte) && byte != 0) {
+        mask |= kGameMenuOutOfPlayFrontEnd;
+    }
+    if (read_value(image_base + kOopUserPauseRva, byte) && byte != 0) {
+        mask |= kGameMenuOutOfPlayUserPause;
+    }
+    if (read_value(image_base + kOopMenuPauseRva, byte) && byte != 0) {
+        mask |= kGameMenuOutOfPlayMenuPause;
+    }
+    if (read_value(image_base + kOopSystemPauseRva, byte) && byte != 0) {
+        mask |= kGameMenuOutOfPlaySystemPause;
+    }
+    std::uint32_t extra = 0;
+    if (read_value(image_base + kOopExtraPauseRva, extra) && extra != 0) {
+        mask |= kGameMenuOutOfPlayExtraPause;
+    }
+    std::uint64_t modal_ptr = 0;
+    if (read_value(image_base + kOopModalPtrRva, modal_ptr) && modal_ptr != 0) {
+        std::uint32_t modal = 0;
+        if (read_value(static_cast<std::uintptr_t>(modal_ptr) + kOopModalStateOff, modal) &&
+            modal != 0) {
+            mask |= kGameMenuOutOfPlayModal;
+        }
+    }
+    return mask;
+}
+
 }  // namespace
 
 unsigned game_menu_screen_mask() {
@@ -154,4 +197,12 @@ unsigned game_menu_screen_mask() {
         return 0;
     }
     return read_visible_screens(reinterpret_cast<std::uintptr_t>(base));
+}
+
+unsigned game_menu_out_of_play_mask() {
+    std::uint8_t* base = screen_image_base();
+    if (base == nullptr) {
+        return 0;
+    }
+    return read_out_of_play_flags(reinterpret_cast<std::uintptr_t>(base));
 }

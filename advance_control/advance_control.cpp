@@ -277,10 +277,12 @@ bool radio_base_allowed(ac_keymap::State state) {
 // 游戏菜单检测（不是 F4 那个 VISE 菜单）：启动器主菜单和游戏内暂停菜单通常会让
 // 系统光标显示出来，但改装车等游戏内自绘界面不一定；相机是否停滞、ECS 是否读到
 // 玩家也只是启发式。0.17.11 起再直接读 HUD Screen Table 的 ShopMenu / PauseMenu
-// 可见性，作为 [menu] 的显式证据；原有光标 / 相机 / ECS 判据保留，VISE 菜单开着时不算。
+// 可见性，作为 [menu] 的显式证据；0.17.25 起再读 Out-of-Play 暂停/前端标志（地图等
+// 不一定让 HUD 菜单屏幕可见）。原有光标 / 相机 / ECS 判据保留，VISE 菜单开着时不算。
 // 每个条件都记进诊断文件，哪条不满足能直接看出来。
 std::atomic<bool> g_menu_open{false};
 std::atomic<unsigned> g_gmenu_bits{0};
+std::atomic<unsigned> g_gmenu_oop_mask{0};
 std::atomic<unsigned long long> g_gmenu_cam_idle{0};
 
 struct MenuProbe {
@@ -351,9 +353,12 @@ MenuProbe probe_menu(bool state_ok) {
     // 游戏自己的暂停/商店菜单屏幕：直接读 HUD Screen Table，不依赖系统光标和相机。
     const unsigned screen_mask = game_menu_screen_mask();
     const bool screen_menu = (screen_mask & (kGameMenuScreenShop | kGameMenuScreenPause)) != 0;
+    // 0.17.25：地图/暂停界面不一定让 PauseMenu 屏幕可见；Out-of-Play 暂停标志非零也直接判菜单。
+    const unsigned oop_mask = game_menu_out_of_play_mask();
+    const bool oop_menu = oop_mask != 0;
     // F4 菜单开着时不切到游戏菜单状态：两个菜单归两套逻辑。
     probe.open = !g_rt.menu_visible.load(std::memory_order_relaxed) &&
-                 (!world_ready || camera_stalled || cursor_menu || screen_menu);
+                 (!world_ready || camera_stalled || cursor_menu || screen_menu || oop_menu);
     unsigned bits = 0;
     bits |= probe.shown ? 1u : 0u;
     bits |= probe.inside ? 2u : 0u;
@@ -365,6 +370,7 @@ MenuProbe probe_menu(bool state_ok) {
     bits |= (screen_mask & kGameMenuScreenShop) != 0 ? 128u : 0u;
     bits |= (screen_mask & kGameMenuScreenPause) != 0 ? 256u : 0u;
     g_gmenu_bits.store(bits, std::memory_order_relaxed);
+    g_gmenu_oop_mask.store(oop_mask, std::memory_order_relaxed);
     g_gmenu_cam_idle.store(cam_idle, std::memory_order_relaxed);
     return probe;
 }
@@ -461,12 +467,16 @@ bool fast_phone_active() {
     return st.phone_table_active();
 }
 
-// 游戏暂停/商店菜单屏幕（设置菜单位于暂停菜单里）用 HUD Screen Table 的显式信号
-// 每帧快速探测。图标影片在菜单打开时就会按当前状态取键，等 0.15s 完整轮询会被烤成
-// 进入菜单前的按钮；手机在 0.17.20 已改为每帧快检，菜单同理。F4 的 VISE 菜单不算。
+// 游戏暂停/商店菜单屏幕（设置菜单位于暂停菜单里）和 Out-of-Play 暂停/前端标志用
+// 每帧显式探测。图标影片在菜单打开时就会按当前状态取键，等 0.15s 完整轮询会被烤成
+// 进入菜单前的按钮；手机在 0.17.20、HUD 菜单屏幕在 0.17.23、Out-of-Play 标志在
+// 0.17.25 起每 tick 快检。F4 的 VISE 菜单不算。
 bool fast_game_menu_screen_open() {
     if (g_rt.menu_visible.load(std::memory_order_relaxed)) {
         return false;
+    }
+    if (game_menu_out_of_play_mask() != 0) {
+        return true;
     }
     const unsigned mask = game_menu_screen_mask();
     return (mask & (kGameMenuScreenShop | kGameMenuScreenPause)) != 0;
@@ -547,7 +557,7 @@ std::string process_image_name(DWORD pid) {
 
 // 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
 // 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
-constexpr char kDiagHeader[] = "# advance_control 0.17.24";
+constexpr char kDiagHeader[] = "# advance_control 0.17.25";
 
 void write_keymap_diag(const char* reason) {
     if (!g_rt.debug.load(std::memory_order_relaxed)) {
@@ -573,6 +583,7 @@ void write_keymap_diag(const char* reason) {
         mix(phone_ui_open() ? 1ull : 0ull);
         mix(phone_hooks_active() ? 1ull : 0ull);
         mix(g_gmenu_bits.load(std::memory_order_relaxed));
+        mix(g_gmenu_oop_mask.load(std::memory_order_relaxed));
         for (const char c : ac_keymap::describe()) {
             mix(static_cast<unsigned char>(c));
         }
@@ -669,6 +680,9 @@ void write_keymap_diag(const char* reason) {
                    "#        cam_stall=相机更新停了（暂停/菜单）cam_idle=距上次相机更新的毫秒数\n"
                    "#        cursor_menu=光标可见+在窗口内；F4 的 VISE 菜单不算\n"
                    "#        hud_shop/hud_pause=HUD Screen Table 中 ShopMenu/PauseMenu 可见（0.17.11 起任一为真）\n"
+                   "#        oop=Out-of-Play 暂停/前端标志掩码（0.17.25，任一非零也算菜单）：\n"
+                   "#            bit0 front end, bit1 user pause, bit2 menu pause, bit3 system pause,\n"
+                   "#            bit4 extra pause, bit5 modal/alert screen\n"
                    "# hooks: ok=输入钩子装上 failed=装失败 msgs=窗口消息过滤器装上 menu_mod=认出菜单模块\n"
                    "#        menu_vis=菜单自己说它开着（开着时所有输入都放行，HUD 与菜单都能正常操作）\n"
                    "# input: kb=键盘 API 调用总次数 kb_block=其中被挡掉的次数（都 0 = 游戏根本没读键盘）\n"
@@ -693,6 +707,7 @@ void write_keymap_diag(const char* reason) {
                    "#             发生在哪次状态切换前后；icon_keys 只是当前状态配置，不代表屏幕上的旧影片\n"
                    "# 0.17.24 起电台状态摇杆优先：bind: 行里被同键摇杆占用的按钮键后标 (摇杆占用)，\n"
                    "#   这些键不再触发按钮、不计入 stat:，图标按键也跳过它们（DpadLeft 始终保留）\n"
+                   "# 0.17.25 起 Out-of-Play 暂停/前端标志非零也立即按菜单切换状态表，gmenu: 多 oop= 掩码\n"
                    "# 最新的一块在最下面；文件超过 1 MB 会自动清空重写\n",
                    file);
     }
@@ -832,13 +847,14 @@ void write_keymap_diag(const char* reason) {
     const unsigned gmenu = g_gmenu_bits.load(std::memory_order_relaxed);
     std::fprintf(file,
                  "  gmenu: open=%d show=%d inside=%d fg_ours=%d state_ok=%d cam_stall=%d "
-                 "cam_idle=%llums cursor_menu=%d hud_shop=%d hud_pause=%d\n",
+                 "cam_idle=%llums cursor_menu=%d hud_shop=%d hud_pause=%d oop=0x%02X\n",
                  (gmenu & 8u) != 0 ? 1 : 0, (gmenu & 1u) != 0 ? 1 : 0,
                  (gmenu & 2u) != 0 ? 1 : 0, (gmenu & 4u) != 0 ? 1 : 0,
                  (gmenu & 16u) != 0 ? 1 : 0, (gmenu & 32u) != 0 ? 1 : 0,
                  g_gmenu_cam_idle.load(std::memory_order_relaxed),
                  (gmenu & 64u) != 0 ? 1 : 0, (gmenu & 128u) != 0 ? 1 : 0,
-                 (gmenu & 256u) != 0 ? 1 : 0);
+                 (gmenu & 256u) != 0 ? 1 : 0,
+                 g_gmenu_oop_mask.load(std::memory_order_relaxed));
     // menu_mod=1 表示认出了菜单模块（菜单自己的 GetAsyncKeyState 才不会被挡）；
     // 另外 F4 / Insert 属于菜单热键，任何情况下都放行。
     std::fprintf(file, "  hooks: ok=%d failed=%d msgs=%d menu_mod=%d menu_vis=%d world=%d\n",
@@ -926,10 +942,10 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         }
     }
 
-    // 每帧采样键盘，手柄 detour 直接读这份结果；除手机、暂停/商店菜单屏幕边缘和
-    // 电台切换外，其它状态表仍 150ms 更新一次。手机、菜单屏幕的进出会和图标查询在
-    // 同一帧内赛跑，0.17.20/0.17.23 起改为每个 tick 快速探测；电台由 DpadLeft 的
-    // 按下/松开边缘立即切换，不用等 150ms 轮询。
+    // 每帧采样键盘，手柄 detour 直接读这份结果；除手机、游戏菜单屏幕/暂停标志边缘和
+    // 电台切换外，其它状态表仍 150ms 更新一次。手机、菜单的进出会和图标查询在
+    // 同一帧内赛跑，0.17.20 手机 / 0.17.23 菜单屏幕 / 0.17.25 Out-of-Play 标志起
+    // 改为每个 tick 快速探测；电台由 DpadLeft 的按下/松开边缘立即切换，不用等 150ms 轮询。
     ac_keymap::update();
     // 菜单可见性每帧刷新：0.17.22 的电台肩键保护只在菜单未打开时生效，F4 打开菜单后
     // 必须尽快恢复肩键读取，不能再等 0.15 秒的状态轮询。
@@ -947,8 +963,9 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         const bool menu_screen_now = fast_game_menu_screen_open();
         if (menu_screen_now != g_rt.game_menu_screen_open) {
             g_rt.game_menu_screen_open = menu_screen_now;
-            // 菜单屏幕出现/隐藏或 F4 菜单遮住/露出它时，立即完整采样一次，让图标取键
-            // 和输入表切换落在同一帧，不再等 0.15 秒轮询（0.17.23）。
+            // 显式菜单信号（HUD 屏幕或 Out-of-Play 暂停标志）出现/隐藏或 F4 菜单遮住/露出它时，
+            // 立即完整采样一次，让图标取键和输入表切换落在同一帧，不再等 0.15 秒轮询
+            // （0.17.23 菜单屏幕；0.17.25 加入 Out-of-Play 标志）。
             poll_keymap_state(false);
             note_keymap_state_change();
             g_rt.next_keymap_state_poll = g_rt.clock + 0.15;
@@ -1132,7 +1149,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.24", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.25", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

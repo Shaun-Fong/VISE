@@ -157,8 +157,8 @@ struct Runtime {
     ac_keymap::State keymap_state = ac_keymap::State::OnFoot;
     // 上一 tick 采样到的 DpadLeft，用来在按下/松开边缘立即进出电台状态。
     bool radio_dpad_down = false;
-    // 上一 tick 的暂停/商店菜单屏幕可见性（已排除 F4 的 VISE 菜单）。设置菜单在打开时
-    // 就可能请求按钮图标，需要在屏幕边缘立即切到 [menu]，不能等 0.15 秒完整轮询。
+    // 上一 tick 的显式游戏菜单信号（HUD 菜单屏幕或 Out-of-Play 暂停标志，已排除 F4 的
+    // VISE 菜单）。设置/地图/暂停界面在打开时请求按钮图标，需要在边缘立即切到 [menu]。
     bool game_menu_screen_open = false;
     double next_keymap_state_poll = 0.0;
     double next_keymap_reload = 0.0;
@@ -480,6 +480,19 @@ constexpr unsigned kGameMenuScreenPause = 1u << 1;
 // 读 HUD Screen Table，返回当前可见的游戏内菜单屏幕掩码；读不到或未显示返回 0。
 // 仅作游戏菜单判定的显式证据，不改动现有光标/相机/ECS 判据。
 unsigned game_menu_screen_mask();
+
+// game_menu_out_of_play_mask() 的返回值位：游戏 Out-of-Play 暂停/前端标志非零。
+// 打开地图/暂停菜单时这些标志会立即非零，用作 [menu] 的显式信号（不等相机停滞）。
+constexpr unsigned kGameMenuOutOfPlayFrontEnd = 1u << 0;
+constexpr unsigned kGameMenuOutOfPlayUserPause = 1u << 1;
+constexpr unsigned kGameMenuOutOfPlayMenuPause = 1u << 2;
+constexpr unsigned kGameMenuOutOfPlaySystemPause = 1u << 3;
+constexpr unsigned kGameMenuOutOfPlayExtraPause = 1u << 4;
+constexpr unsigned kGameMenuOutOfPlayModal = 1u << 5;
+
+// 读游戏的 Out-of-Play 暂停/前端标志，返回当前非零标志的位掩码；读不到或都为零返回 0。
+// 全部 read_guarded 只读，不调用游戏函数。
+unsigned game_menu_out_of_play_mask();
 
 // ---------------------------------------------------------------------------
 // 菜单（ac_menu.cpp）
