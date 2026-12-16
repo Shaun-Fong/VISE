@@ -1,5 +1,6 @@
 // 输入屏蔽：键盘 / 鼠标原始输入 / XInput / GameInput 的钩子。
 #include "ac_common.hpp"
+#include "ac_radio_guard.hpp"
 
 
 // ---------------------------------------------------------------------------
@@ -15,6 +16,14 @@ XInputGetStateFn g_real_xinput_get_state = nullptr;
 XInputGetStateFn g_real_xinput_get_state_ex = nullptr;
 XInputGetKeystrokeFn g_real_xinput_get_keystroke = nullptr;
 XInputGetCapabilitiesFn g_real_xinput_get_capabilities = nullptr;
+// 0.17.22 电台菜单保护：vise-menu 的 XInput 直连路径会用这个 VISE 导出拿到真实手柄，
+// 它绕过 XInputGetState 的 detour；要拦菜单的组合键就必须把它也挂上。
+XInputGetStateFn g_real_xinput_get_raw_state = nullptr;
+using SdlGetGamepadButtonFn = bool (*)(void*, int);
+SdlGetGamepadButtonFn g_real_sdl_get_gamepad_button = nullptr;
+std::atomic<unsigned long long> g_radio_guard_blocks{0};
+std::atomic<bool> g_radio_guard_raw_hooked{false};
+std::atomic<bool> g_radio_guard_sdl_hooked{false};
 
 std::atomic<std::uint32_t> g_packet{1};
 // 诊断计数：游戏（非白名单调用方）在屏蔽中读手柄的次数，以及真正叠上映射的次数。
@@ -152,20 +161,60 @@ bool is_mouse_button_vk(int vk) {
     return vk >= VK_LBUTTON && vk <= VK_XBUTTON2;
 }
 
-bool is_allowed_caller(void* address) {
+HMODULE module_for_address(void* address) {
     if (address == nullptr) {
-        return false;
+        return nullptr;
     }
     HMODULE module = nullptr;
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCWSTR>(address), &module) == 0 ||
         module == nullptr) {
+        return nullptr;
+    }
+    return module;
+}
+
+bool is_allowed_caller(void* address) {
+    const HMODULE module = module_for_address(address);
+    if (module == nullptr) {
         return false;
     }
     return module == g_rt.menu_module.load(std::memory_order_relaxed) ||
            module == g_rt.core_module.load(std::memory_order_relaxed) ||
            module == g_self_module;
+}
+
+// 0.17.22：电台状态一直按住 DpadLeft，而切电台的 RB 常被映射成键盘键（用户是 E）。
+// VISE 菜单同时把 RB+DpadLeft 当作开关热键、LB+DpadRight 当作备用开关，如果菜单能读
+// 到真实手柄，切一次电台就会弹出菜单，状态被切到 [menu]，[radio] 的摇杆配置也随之
+// 失效。这里只在“电台状态 + 菜单未打开 + 调用方是菜单模块”时屏蔽肩键，游戏照常拿到
+// RB/LB；F4 打开菜单后 menu_visible=true，菜单内的肩键导航不受影响。
+bool radio_menu_guard_active() {
+    return ac_keymap::state() == ac_keymap::State::Radio &&
+           !g_rt.menu_visible.load(std::memory_order_relaxed);
+}
+
+bool is_radio_menu_caller(void* caller) {
+    if (!radio_menu_guard_active()) {
+        return false;
+    }
+    const HMODULE menu = g_rt.menu_module.load(std::memory_order_relaxed);
+    return menu != nullptr && module_for_address(caller) == menu;
+}
+
+void clear_radio_guard_xinput_shoulders(void* state, void* caller) {
+    if (state == nullptr || !is_radio_menu_caller(caller)) {
+        return;
+    }
+    auto* buttons = reinterpret_cast<std::uint16_t*>(static_cast<std::uint8_t*>(state) + 4);
+    const std::uint16_t before = *buttons;
+    const std::uint16_t after = ac_radio_guard::clear_xinput_shoulders(before);
+    if (after == before) {
+        return;
+    }
+    *buttons = after;
+    g_radio_guard_blocks.fetch_add(1, std::memory_order_relaxed);
 }
 
 // 菜单开关热键（vise-menu 的 toggle_vk 默认 F4，Insert 作备用）永远放行：
@@ -526,6 +575,9 @@ DWORD WINAPI detour_xinput_get_state(DWORD index, void* state) {
     const DWORD result = g_real_xinput_get_state != nullptr
                              ? g_real_xinput_get_state(index, state)
                              : ERROR_DEVICE_NOT_CONNECTED;
+    if (result == ERROR_SUCCESS) {
+        clear_radio_guard_xinput_shoulders(state, caller);
+    }
     if (result != ERROR_SUCCESS && !allowed && index == 0 && virtual_pad_active()) {
         if (state != nullptr) {
             std::memset(state, 0, 16);
@@ -556,6 +608,9 @@ DWORD WINAPI detour_xinput_get_state_ex(DWORD index, void* state) {
     const DWORD result = g_real_xinput_get_state_ex != nullptr
                              ? g_real_xinput_get_state_ex(index, state)
                              : ERROR_DEVICE_NOT_CONNECTED;
+    if (result == ERROR_SUCCESS) {
+        clear_radio_guard_xinput_shoulders(state, caller);
+    }
     if (result != ERROR_SUCCESS && !allowed && index == 0 && virtual_pad_active()) {
         if (state != nullptr) {
             std::memset(state, 0, 16);
@@ -605,6 +660,35 @@ DWORD WINAPI detour_xinput_get_capabilities(DWORD index, DWORD flags, void* caps
     return result;
 }
 
+// VISE 导出的“原始 XInput 状态”（vise_xinput_get_raw_state）：菜单的 XInput 直连路径
+// 优先走它，绕过上面的 XInputGetState detour，所以它也要做一次电台肩键过滤。
+DWORD WINAPI detour_xinput_get_raw_state(DWORD index, void* state) {
+    void* caller = _ReturnAddress();
+    const DWORD result = g_real_xinput_get_raw_state != nullptr
+                             ? g_real_xinput_get_raw_state(index, state)
+                             : ERROR_DEVICE_NOT_CONNECTED;
+    if (result == ERROR_SUCCESS) {
+        clear_radio_guard_xinput_shoulders(state, caller);
+    }
+    return result;
+}
+
+// SDL3 手柄读取：函数本体在 SDL3.dll，但菜单路径是 vise-menu.asi 直接调用它，所以
+// _ReturnAddress() 落在菜单模块内，is_radio_menu_caller 认得出；这条路径读的是 SDL 按钮枚举。
+bool detour_sdl_get_gamepad_button(void* gamepad, int button) {
+    void* caller = _ReturnAddress();
+    const bool radio = ac_keymap::state() == ac_keymap::State::Radio;
+    const bool menu_visible = g_rt.menu_visible.load(std::memory_order_relaxed);
+    if (ac_radio_guard::block_sdl_button(button, radio, menu_visible) &&
+        is_radio_menu_caller(caller)) {
+        g_radio_guard_blocks.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    return g_real_sdl_get_gamepad_button != nullptr
+               ? g_real_sdl_get_gamepad_button(gamepad, button)
+               : false;
+}
+
 bool hook_export(HMODULE module, const char* name, void* detour, void** original) {
     if (module == nullptr) {
         return false;
@@ -625,6 +709,29 @@ bool hook_export(HMODULE module, const char* name, void* detour, void** original
     return true;
 }
 
+// 可选钩子：导出不存在时不报错（例如没有 VISE 输入代理的 xinput1_4 就没有 raw 导出）。
+bool hook_export_optional(HMODULE module, const char* name, void* detour, void** original) {
+    if (module == nullptr) {
+        return false;
+    }
+    void* target = reinterpret_cast<void*>(GetProcAddress(module, name));
+    if (target == nullptr) {
+        return false;
+    }
+    const MH_STATUS status = MH_CreateHook(target, detour, original);
+    if (status != MH_OK) {
+        log("advance_control: 可选钩子 %s 失败（MinHook %d）", name, static_cast<int>(status));
+        return false;
+    }
+    if (g_hook_target_count >= 24) {
+        MH_RemoveHook(target);
+        log("advance_control: 钩子目标已满，跳过 %s", name);
+        return false;
+    }
+    g_hook_targets[g_hook_target_count++] = target;
+    return true;
+}
+
 bool ensure_minhook() {
     const MH_STATUS init = MH_Initialize();
     if (init == MH_OK) {
@@ -636,6 +743,40 @@ bool ensure_minhook() {
     }
     log("advance_control: MinHook 初始化失败（%d）", static_cast<int>(init));
     return false;
+}
+
+// SDL3 可能在插件初始化之后才被菜单加载，所以每次 tick 都检查一次；已挂上就早退。
+// MinHook 在 install_hooks() 里已初始化，hooks_ok 为真才尝试。
+void ensure_menu_guard_hooks() {
+    if (!g_rt.hooks_ok || g_radio_guard_sdl_hooked.load(std::memory_order_relaxed)) {
+        return;
+    }
+    HMODULE sdl = GetModuleHandleW(L"SDL3.dll");
+    if (sdl == nullptr) {
+        return;
+    }
+    void* target = reinterpret_cast<void*>(GetProcAddress(sdl, "SDL_GetGamepadButton"));
+    if (target == nullptr) {
+        return;
+    }
+    if (g_hook_target_count >= 24) {
+        return;
+    }
+    const MH_STATUS status =
+        MH_CreateHook(target, reinterpret_cast<void*>(&detour_sdl_get_gamepad_button),
+                      reinterpret_cast<void**>(&g_real_sdl_get_gamepad_button));
+    if (status != MH_OK) {
+        static std::atomic<bool> failure_logged{false};
+        if (!failure_logged.exchange(true, std::memory_order_relaxed)) {
+            log("advance_control: 电台菜单保护挂钩 SDL_GetGamepadButton 失败（MinHook %d）",
+                static_cast<int>(status));
+        }
+        return;
+    }
+    g_hook_targets[g_hook_target_count++] = target;
+    MH_EnableHook(target);
+    g_radio_guard_sdl_hooked.store(true, std::memory_order_relaxed);
+    log("advance_control: 电台菜单保护：已挂钩 SDL_GetGamepadButton");
 }
 
 bool install_hooks() {
@@ -676,6 +817,7 @@ bool install_hooks() {
     bool pad_state_ex = false;
     bool pad_keys = false;
     bool pad_caps = false;
+    bool pad_raw = false;
     if (xinput != nullptr) {
         pad_state = hook_export(xinput, "XInputGetState",
                                 reinterpret_cast<void*>(&detour_xinput_get_state),
@@ -696,6 +838,9 @@ bool install_hooks() {
         pad_caps = hook_export(xinput, "XInputGetCapabilities",
                                reinterpret_cast<void*>(&detour_xinput_get_capabilities),
                                reinterpret_cast<void**>(&g_real_xinput_get_capabilities));
+        pad_raw = hook_export_optional(xinput, "vise_xinput_get_raw_state",
+                                       reinterpret_cast<void*>(&detour_xinput_get_raw_state),
+                                       reinterpret_cast<void**>(&g_real_xinput_get_raw_state));
     }
 
     // 有些游戏 / 启动器还在用老接口；加载了就顺手挂上。
@@ -737,6 +882,7 @@ bool install_hooks() {
     }
     g_rt.hooks_ok = true;
     g_rt.hooks_failed = false;
+    g_radio_guard_raw_hooked.store(pad_raw, std::memory_order_relaxed);
     ac_keymap::set_key_state_fn(g_real_get_async_key);
     log("advance_control: 输入钩子已安装（键鼠 %d/5，手柄 %d/5，能力钩子=%d）",
         (keys_async ? 1 : 0) + (keys_state ? 1 : 0) + (keyboard ? 1 : 0) + (raw_data ? 1 : 0) +
@@ -761,6 +907,8 @@ void uninstall_hooks() {
     }
     g_rt.block.store(false, std::memory_order_relaxed);
     g_rt.hooks_ok = false;
+    g_radio_guard_raw_hooked.store(false, std::memory_order_relaxed);
+    g_radio_guard_sdl_hooked.store(false, std::memory_order_relaxed);
     // 只拆卸输入钩子：相机钩子独立存在，MH_DisableHook(MH_ALL_HOOKS) 会把它一起关掉。
     for (int i = 0; i < g_hook_target_count; ++i) {
         MH_DisableHook(g_hook_targets[i]);

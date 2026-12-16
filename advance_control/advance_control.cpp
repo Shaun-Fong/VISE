@@ -536,7 +536,7 @@ std::string process_image_name(DWORD pid) {
 
 // 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
 // 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
-constexpr char kDiagHeader[] = "# advance_control 0.17.21";
+constexpr char kDiagHeader[] = "# advance_control 0.17.22";
 
 void write_keymap_diag(const char* reason) {
     if (!g_rt.debug.load(std::memory_order_relaxed)) {
@@ -834,6 +834,12 @@ void write_keymap_diag(const char* reason) {
                  g_rt.menu_module.load(std::memory_order_relaxed) != nullptr ? 1 : 0,
                  g_rt.menu_visible.load(std::memory_order_relaxed) ? 1 : 0,
                  g_rt.world_ready.load(std::memory_order_relaxed) ? 1 : 0);
+    // 0.17.22 电台菜单保护：raw=1 表示挂上了 VISE 的原始 XInput 导出，sdl=1 表示挂上了
+    // SDL_GetGamepadButton；blocks 是真正从菜单读到的肩键里清掉/拦下的次数。
+    std::fprintf(file, "  radio_guard: raw=%d sdl=%d blocks=%llu\n",
+                 g_radio_guard_raw_hooked.load(std::memory_order_relaxed) ? 1 : 0,
+                 g_radio_guard_sdl_hooked.load(std::memory_order_relaxed) ? 1 : 0,
+                 g_radio_guard_blocks.load(std::memory_order_relaxed));
     // 原生 1:1 瞄准：hook=1 才说明 look_pull 挂上了；applied 是真正注入鼠标位移的帧数。
     std::fprintf(file,
                  "  native: hook=%d src=%d mh=%d calls=%llu applied=%llu sens_x=%.5f sens_y=%.5f "
@@ -911,10 +917,9 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
     // 150ms 更新一次。手机进出和图标查询在同一帧内赛跑，0.17.20 起改为每个 tick
     // 快速探测；电台由 DpadLeft 的按下/松开边缘立即切换，不用等 150ms 轮询。
     ac_keymap::update();
-    if (g_rt.clock >= g_rt.next_menu_vis) {
-        g_rt.next_menu_vis = g_rt.clock + 0.15;
-        refresh_menu_visibility();
-    }
+    // 菜单可见性每帧刷新：0.17.22 的电台肩键保护只在菜单未打开时生效，F4 打开菜单后
+    // 必须尽快恢复肩键读取，不能再等 0.15 秒的状态轮询。
+    refresh_menu_visibility();
     {
         const bool phone_now = fast_phone_active();
         const ac_keymap::State current = ac_keymap::state();
@@ -941,6 +946,8 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         poll_keymap_state(false);
         note_keymap_state_change();
     }
+    // SDL3 可能在插件初始化之后才被菜单加载；每 tick 检查一次，加载后立即挂钩。
+    ensure_menu_guard_hooks();
     if (g_rt.clock >= g_rt.next_keymap_reload) {
         g_rt.next_keymap_reload = g_rt.clock + 1.0;
         if (ac_keymap::loaded()) {
@@ -1100,7 +1107,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.21", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.22", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

@@ -166,7 +166,6 @@ struct Runtime {
 
     double clock = 0.0;
     double next_menu_check = 0.0;
-    double next_menu_vis = 0.0;
     double next_status = 0.0;
     double next_hotkey = 0.0;
     double next_context = 0.0;
@@ -284,6 +283,10 @@ extern std::atomic<unsigned long long> g_msg_dropped;
 extern std::atomic<bool> g_msg_filter_installed;
 extern std::atomic<bool> g_gi_hooked;
 extern bool g_minhook_owner;
+// 0.17.22 电台状态下的 VISE 菜单组合键保护（ac_input.cpp）。
+extern std::atomic<unsigned long long> g_radio_guard_blocks;
+extern std::atomic<bool> g_radio_guard_raw_hooked;
+extern std::atomic<bool> g_radio_guard_sdl_hooked;
 
 // 诊断：游戏看到的按钮位变化次数与最近 8 次的时刻（毫秒，steady_clock）。
 unsigned pad_change_count();
@@ -300,6 +303,7 @@ extern CallerSlot g_kb_callers[8];
 
 bool install_hooks();
 void uninstall_hooks();
+void ensure_menu_guard_hooks();
 bool install_message_filter();
 void feed_wheel_from_raw(const RAWINPUT* input);
 void feed_native_mouse(int dx, int dy);
