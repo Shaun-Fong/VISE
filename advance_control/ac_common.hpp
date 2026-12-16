@@ -157,6 +157,9 @@ struct Runtime {
     ac_keymap::State keymap_state = ac_keymap::State::OnFoot;
     // 上一 tick 采样到的 DpadLeft，用来在按下/松开边缘立即进出电台状态。
     bool radio_dpad_down = false;
+    // 上一 tick 的暂停/商店菜单屏幕可见性（已排除 F4 的 VISE 菜单）。设置菜单在打开时
+    // 就可能请求按钮图标，需要在屏幕边缘立即切到 [menu]，不能等 0.15 秒完整轮询。
+    bool game_menu_screen_open = false;
     double next_keymap_state_poll = 0.0;
     double next_keymap_reload = 0.0;
     double next_keymap_log = 0.0;

@@ -620,6 +620,8 @@ void note_art_probe(const std::string& class_name, int state, int button,
 // “按键实际用的表”永远同源。0.17.17 之前这里又单独按 phone_ui_open() / g_menu_open()
 // 提前判断，手机开关时会出现图标已显示手机、按键还是步行表（poll 每 150ms 才更新）
 // 的不一致；现在手机/菜单的优先级都已由 poll_keymap_state() 写进 ac_keymap::state()。
+// 手机在 0.17.20、暂停/商店菜单屏幕在 0.17.23 起由 on_tick() 每帧快检后立即调
+// poll_keymap_state()，图标仍只读这一份状态，不再自己重复判断。
 // 启动阶段 init() 已把 keymap 状态设成 Menu，所以也不再需要 world_ready 特判。
 int icon_effective_state() {
     return static_cast<int>(ac_keymap::state());

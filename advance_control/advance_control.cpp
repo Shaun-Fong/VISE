@@ -461,6 +461,17 @@ bool fast_phone_active() {
     return st.phone_table_active();
 }
 
+// 游戏暂停/商店菜单屏幕（设置菜单位于暂停菜单里）用 HUD Screen Table 的显式信号
+// 每帧快速探测。图标影片在菜单打开时就会按当前状态取键，等 0.15s 完整轮询会被烤成
+// 进入菜单前的按钮；手机在 0.17.20 已改为每帧快检，菜单同理。F4 的 VISE 菜单不算。
+bool fast_game_menu_screen_open() {
+    if (g_rt.menu_visible.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    const unsigned mask = game_menu_screen_mask();
+    return (mask & (kGameMenuScreenShop | kGameMenuScreenPause)) != 0;
+}
+
 // 按键映射诊断：把“当前状态表 / 合成出来的手柄状态 / 每条绑定按键的按下情况”
 // 追加写到 advance_control-keymap.txt，不用猜日志就能确认映射有没有生效。
 // 进程里已加载的输入相关模块（诊断用）：名字里带 input/hid/sdl/steam/x360 的都列出来。
@@ -536,7 +547,7 @@ std::string process_image_name(DWORD pid) {
 
 // 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
 // 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
-constexpr char kDiagHeader[] = "# advance_control 0.17.22";
+constexpr char kDiagHeader[] = "# advance_control 0.17.23";
 
 void write_keymap_diag(const char* reason) {
     if (!g_rt.debug.load(std::memory_order_relaxed)) {
@@ -913,9 +924,10 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         }
     }
 
-    // 每帧采样键盘，手柄 detour 直接读这份结果；除手机/电台切换外，其它状态表仍
-    // 150ms 更新一次。手机进出和图标查询在同一帧内赛跑，0.17.20 起改为每个 tick
-    // 快速探测；电台由 DpadLeft 的按下/松开边缘立即切换，不用等 150ms 轮询。
+    // 每帧采样键盘，手柄 detour 直接读这份结果；除手机、暂停/商店菜单屏幕边缘和
+    // 电台切换外，其它状态表仍 150ms 更新一次。手机、菜单屏幕的进出会和图标查询在
+    // 同一帧内赛跑，0.17.20/0.17.23 起改为每个 tick 快速探测；电台由 DpadLeft 的
+    // 按下/松开边缘立即切换，不用等 150ms 轮询。
     ac_keymap::update();
     // 菜单可见性每帧刷新：0.17.22 的电台肩键保护只在菜单未打开时生效，F4 打开菜单后
     // 必须尽快恢复肩键读取，不能再等 0.15 秒的状态轮询。
@@ -924,6 +936,17 @@ void VISE_CALL on_tick(void*, double dt_seconds) {
         const bool phone_now = fast_phone_active();
         const ac_keymap::State current = ac_keymap::state();
         if (phone_now != (current == ac_keymap::State::Phone)) {
+            poll_keymap_state(false);
+            note_keymap_state_change();
+            g_rt.next_keymap_state_poll = g_rt.clock + 0.15;
+        }
+    }
+    {
+        const bool menu_screen_now = fast_game_menu_screen_open();
+        if (menu_screen_now != g_rt.game_menu_screen_open) {
+            g_rt.game_menu_screen_open = menu_screen_now;
+            // 菜单屏幕出现/隐藏或 F4 菜单遮住/露出它时，立即完整采样一次，让图标取键
+            // 和输入表切换落在同一帧，不再等 0.15 秒轮询（0.17.23）。
             poll_keymap_state(false);
             note_keymap_state_change();
             g_rt.next_keymap_state_poll = g_rt.clock + 0.15;
@@ -1107,7 +1130,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.22", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.23", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);
