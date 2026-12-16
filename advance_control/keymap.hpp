@@ -132,7 +132,8 @@ std::string take_log();
 std::string button_name(int button);
 
 // 按指定状态解析某个手柄按钮的第一个绑定键（沿状态回退链；[menu] 不回退，
-// 菜单表里没写的按钮在菜单里就是没有）。没有绑定或显式禁用返回 false。
+// 菜单表里没写的按钮在菜单里就是没有）。电台状态下跳过被当前摇杆方向占用的键
+// （0.17.24；DpadLeft 始终保留）。没有绑定或显式禁用返回 false。
 bool first_key_for_button_in_state(int state, int button, std::string& label);
 
 // 当前状态（g_state）下某个手柄按钮的第一个绑定键。图标替换用它决定这个按钮

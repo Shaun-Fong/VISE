@@ -547,7 +547,7 @@ std::string process_image_name(DWORD pid) {
 
 // 诊断文件表头的第一行。版本变了就把旧日志清掉重写：一直往旧文件追加的话，
 // 表头会永远停在装第一版时的版本号上，看日志的人会以为跑的还在老版本。
-constexpr char kDiagHeader[] = "# advance_control 0.17.23";
+constexpr char kDiagHeader[] = "# advance_control 0.17.24";
 
 void write_keymap_diag(const char* reason) {
     if (!g_rt.debug.load(std::memory_order_relaxed)) {
@@ -691,6 +691,8 @@ void write_keymap_diag(const char* reason) {
                    "#            （方括号内是 状态=次数，只列非零）；getdef_all/hit_all/miss_all=全部类查询/命中/落空\n"
                    "# icon_event: 最近 8 条图标流程事件（本地时间 类型(状态) 详情），核对图标请求/查询\n"
                    "#             发生在哪次状态切换前后；icon_keys 只是当前状态配置，不代表屏幕上的旧影片\n"
+                   "# 0.17.24 起电台状态摇杆优先：bind: 行里被同键摇杆占用的按钮键后标 (摇杆占用)，\n"
+                   "#   这些键不再触发按钮、不计入 stat:，图标按键也跳过它们（DpadLeft 始终保留）\n"
                    "# 最新的一块在最下面；文件超过 1 MB 会自动清空重写\n",
                    file);
     }
@@ -1130,7 +1132,7 @@ void load_keymap_file() {
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
-    if (vise::fill_info(info, "advance_control", "0.17.23", "ShaunFong") != VISE_OK) {
+    if (vise::fill_info(info, "advance_control", "0.17.24", "ShaunFong") != VISE_OK) {
         return VISE_ERR_INVALID_ARG;
     }
     vise::Host api(host);

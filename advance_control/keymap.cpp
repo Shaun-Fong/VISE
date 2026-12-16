@@ -965,6 +965,29 @@ ResolvedBinding resolve_stick(int table_index, int direction) {
     return {&fallback, kGlobalStickSource};
 }
 
+// 0.17.24：电台状态里摇杆方向优先。同一键如果既被当前电台的某个摇杆方向使用，又绑定
+// 了按钮，按钮侧就不再响应它——例如 [vehicle_land] 的 W/S 继承成 RT/LT，而 [radio]
+// 又把 W/S 写成 RSUp/RSDown，之前一次按键会同时压扳机和推摇杆。DpadLeft 是按住打开/
+// 保持电台的那个键，始终按基态解析，不参与这个屏蔽。
+bool button_key_allowed_in_state(int table_index, int button, int vk) {
+    if (table_index != static_cast<int>(State::Radio) || button == kDpadLeft || vk == 0) {
+        return true;
+    }
+    for (int direction = 0; direction < kStickCount; ++direction) {
+        const ResolvedBinding resolved = resolve_stick(table_index, direction);
+        const Binding* binding = resolved.binding;
+        if (binding == nullptr || binding->empty()) {
+            continue;
+        }
+        for (const int stick_key : binding->keys) {
+            if (stick_key == vk) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 std::string describe() {
     const PadFrame pad = frame();
     int current = g_state.load();
@@ -1098,6 +1121,9 @@ std::string describe() {
             first = false;
             out += key_label(vk);
             out += down(vk) ? "(1)" : "(0)";
+            if (!button_key_allowed_in_state(current, i, vk)) {
+                out += "(摇杆占用)";
+            }
         }
         if (resolved.source != current) {
             out += " (继承)";
@@ -1174,6 +1200,9 @@ void update() {
                 }
                 bool pressed = false;
                 for (const int vk : binding->keys) {
+                    if (!button_key_allowed_in_state(current, button, vk)) {
+                        continue;
+                    }
                     if (down(vk)) {
                         pressed = true;
                         break;
@@ -1372,8 +1401,14 @@ bool first_key_for_button_in_state(int state, int button, std::string& label) {
     if (resolved.binding == nullptr || resolved.binding->keys.empty()) {
         return false;
     }
-    label = key_label(resolved.binding->keys.front());
-    return true;
+    for (const int vk : resolved.binding->keys) {
+        if (!button_key_allowed_in_state(state, button, vk)) {
+            continue;
+        }
+        label = key_label(vk);
+        return true;
+    }
+    return false;
 }
 
 bool first_key_for_button(int button, std::string& label) {
